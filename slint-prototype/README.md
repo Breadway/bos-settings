@@ -7,17 +7,23 @@ it writes back through those commands on the pages listed under write coverage.
 ```sh
 cargo build --offline
 ./target/debug/bos-settings-slint --page updates
+./target/debug/bos-settings-slint --page updates --width 960 --screenshot /tmp/updates.png
 ```
 
 Without `--page` it opens on Home. `--page` accepts any sidebar id, including
 the hub ids (`desktop`, `keyboard`, `privacy`, `restore`, `getapps`, `about`).
+`--width` renders at that width (same aspect as the 1280x840 window) and
+`--screenshot` writes one PNG after the page has loaded and exits. The shipping
+app's second-instance navigation is not ported yet.
 
 ## Parity check
 
 `parity-capture.sh` renders the shipping app and the prototype at 1920, 960 and
 860 wide on the headless sway output, and `scripts/pixel-diff.py` compares them.
 A pixel counts as different when its luma differs by more than 40; a page fails
-when more than 1% of its pixels differ.
+when more than 1% of its pixels differ. The target is geometry parity: cards,
+controls, spacing and icons lining up. Pixel parity is not claimed, and the
+strict 1% limit is not met on text-heavy pages at 960 and 860 (see below).
 
 ```sh
 ./parity-capture.sh
@@ -61,30 +67,44 @@ app at the pixel level.
   `ui/spec.slint` with the shipping app's Group, Row, Hero, chip and device
   pieces, instead of one Svelte component per view. Shared geometry is therefore
   identical across pages, and a shipping layout change is a data change here.
-- **Write coverage.** These controls now run the shipping command and reload the
-  page from the system: Network (Wi-Fi radio, VPN up/down), Bluetooth (power,
-  connect, disconnect, forget), Sound (default output and input), Power
-  (brightness on release, power profile), Memory (mode, allowed actions,
-  profiles, protected scopes and additions, backends and their fields, jobs,
-  pause), Mouse & touchpad (speed, scroll, tap, natural scrolling, click method,
-  disable while typing), Accessibility (text size, cursor size, stronger
-  borders, reduce motion) and Lock screen (background mode, clock, seconds,
-  font). Memory reads and writes `~/.config/breadram/breadram.toml` through a
-  comment-preserving TOML edit with an atomic write and a `.bak`, and refuses to
-  write a file it cannot parse. Mouse and accessibility use the same managed
-  Lua include, JSON and GTK sizes as the shipping app. Lock screen edits
-  `breadlock/breadlock.toml` and keeps its unmodelled keys. Startup toggles
-  `Hidden=true` in the login `.desktop` entry and its Edit button opens the
-  file. Displays night light writes the saved state and starts or stops
-  `hyprsunset` with an autostart entry (Always mode; the shipping page's
-  schedule modes and temperature control are not ported yet). Notifications
-  writes do-not-disturb, schedule, lock-screen, sound and per-app policies back
-  to the bar's D-Bus API, preserving unknown keys. Privacy writes the breadbug
-  upload and notify flags in `bread/breadbug.toml`, and Keyboard cycles the
-  compositor layout through `hypr/settings.json` and reloads it.
-  Every other toggle, select, slider and chip still only remembers its position
-  in `~/.local/state/bos-settings-slint/state.toml`. Failures appear under the
-  page lede instead of being swallowed.
+- **Write coverage.** These controls run the shipping command and reload the
+  page from the system: Network (Wi-Fi radio, VPN up/down, saved networks and
+  their passwords), Bluetooth (power, connect, disconnect, forget), Sound
+  (default output and input), Power (brightness on release, power profile),
+  Memory (mode, allowed actions, profiles, protected scopes and additions,
+  backends and their fields, jobs, pause), Mouse & touchpad (speed, scroll,
+  tap, natural scrolling, click method, disable while typing), Accessibility
+  (text size, cursor size, stronger borders, reduce motion), Lock screen
+  (background mode, clock, seconds, font) and Updates (system packages through
+  `pkexec pacman -Syu`, bread apps, firmware, each after a best-effort
+  snapshot). Memory reads and writes `~/.config/breadram/breadram.toml`
+  through a comment-preserving TOML edit with an atomic write and a `.bak`, and
+  refuses to write a file it cannot parse. Saved networks go to
+  `breadcrumbs/networks.toml`: 0600, written through a temp file, unknown
+  per-network keys carried over, and a file that does not parse is left alone.
+  Mouse and accessibility use the same managed Lua include, JSON and GTK sizes
+  as the shipping app. Lock screen edits `breadlock/breadlock.toml` and keeps
+  its unmodelled keys. Startup toggles `Hidden=true` in the login `.desktop`
+  entry and its Edit button opens the file. Displays night light writes the
+  saved state and starts or stops `hyprsunset` with an autostart entry (Always
+  mode; the shipping page's schedule modes and temperature control are not
+  ported yet). Notifications writes do-not-disturb, schedule, lock-screen,
+  sound and per-app policies back to the bar's D-Bus API, preserving unknown
+  keys. Privacy writes the breadbug upload and notify flags in
+  `bread/breadbug.toml`, and Keyboard cycles the compositor layout through
+  `hypr/settings.json` and reloads it. Home's airplane mode remembers which
+  radios were already off and restores them when it is turned back off.
+  A toggle, select, slider or chip with no write path behind it keeps what was
+  asked for in `~/.local/state/bos-settings-slint/state.toml`, but only when the
+  reloaded page shows that nothing changed: a control that really writes to the
+  system never falls back to remembered state. Failures appear under the page
+  lede instead of being swallowed.
+- **Updates run in-process.** `pacman` goes through `pkexec pacman -Syu
+  --noconfirm` (a polkit prompt, as in the shipping app) and bakery and fwupd
+  run directly, with the output captured and its tail shown under the page
+  lede on failure. Nothing is handed to a terminal window, so updating does not
+  depend on which terminal is installed; live per-package progress is not shown
+  while it runs.
 - **Memory refresh.** Live daemon values, effective rules, capabilities and
   history load when the page opens and after an action; the shipping page also
   refreshes them every ten seconds.
@@ -96,8 +116,13 @@ app at the pixel level.
   prototype uses. An icon the subset does not know renders blank rather than
   as a wrong glyph.
 - **Keyboard shortcuts.** Laid out as label and key-binding rows in the same
-  groups, not as the shipping app's filterable table with kbd chips. The data
-  comes from the same `~/.config/hypr/binds.json`.
+  groups, not as the shipping app's filterable table with kbd chips. There is
+  no category filter here, so no chip row is drawn for one. The data comes from
+  the same `~/.config/hypr/binds.json`.
+- **Accessibility.** The Slint build enables its `accessibility` feature, so the
+  window exposes an a11y tree to Orca like the shipping WebKitGTK window does.
+- **Closing quits.** The close button stops the event loop; the prototype has
+  no tray, so hiding the only window would leave it running with no way back.
 - **Get apps.** Shows the recommended entries and the installed package count;
   there is no live repository search, because the search belongs to the write
   path.

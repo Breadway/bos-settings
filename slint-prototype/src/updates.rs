@@ -91,25 +91,8 @@ pub fn bakery_updates() -> Result<Vec<Pending>, String> {
         .collect())
 }
 
-fn strip_ansi(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch == '\u{1b}' {
-            if chars.peek() == Some(&'[') {
-                chars.next();
-                for next in chars.by_ref() {
-                    if next.is_ascii_alphabetic() {
-                        break;
-                    }
-                }
-            }
-        } else {
-            out.push(ch);
-        }
-    }
-    out
-}
+// The escaping strip lives in util; a second copy here could drift from it.
+use crate::util::strip_ansi;
 
 pub fn firmware() -> Vec<Firmware> {
     let Some((_, body)) = text("fwupdmgr", &["get-devices", "--json"]) else {
@@ -150,52 +133,102 @@ pub fn firmware() -> Vec<Firmware> {
         .unwrap_or_default()
 }
 
-pub fn update(kind: &str, name: &str) -> Result<(), String> {
-    let args: Vec<String> = match kind {
-        "pacman" => vec!["-Syu".into()],
-        "bakery" if name.is_empty() => vec!["update".into(), "--all".into()],
-        "bakery" => vec!["update".into(), name.into()],
-        "firmware" => vec!["update".into()],
+/// What an update runs, kept apart from running it so the arguments can be
+/// checked without touching the system.
+fn plan_update(kind: &str, name: &str) -> Result<(&'static str, Vec<String>), String> {
+    Ok(match kind {
+        // The shipping app's shape: pacman authenticates through polkit (a GUI
+        // prompt) and never waits on a terminal. yay used to be started in a
+        // terminal window, which made updating depend on kitty being
+        // installed and left no result the app could read.
+        "pacman" => (
+            "pkexec",
+            vec!["pacman".into(), "-Syu".into(), "--noconfirm".into()],
+        ),
+        "bakery" if name.is_empty() => ("bakery", vec!["update".into(), "--all".into()]),
+        "bakery" if crate::util::valid_pkg_name(name) => {
+            ("bakery", vec!["update".into(), name.into()])
+        }
+        "bakery" => return Err(format!("invalid bakery package name '{name}'")),
+        "firmware" => ("fwupdmgr", vec!["update".into(), "-y".into()]),
         _ => return Err("Unknown update kind".into()),
-    };
-    let program = match kind {
-        "pacman" | "bakery" => "yay",
-        _ => "fwupdmgr",
-    };
-    Command::new("kitty")
-        .arg("-e")
-        .arg(program)
-        .args(&args)
-        .spawn()
-        .map(|_| ())
-        .map_err(|error| error.to_string())
+    })
+}
+
+pub struct Outcome {
+    pub ok: bool,
+    pub output: String,
+}
+
+/// Run a package tool to completion, keeping everything it printed. The result
+/// is reported under the page lede instead of scrolling past in a terminal.
+fn run_captured(program: &str, args: &[&str]) -> Result<Outcome, String> {
+    let out = Command::new(program)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|error| format!("{program}: {error}"))?;
+    let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
+    text.push_str(&String::from_utf8_lossy(&out.stderr));
+    Ok(Outcome {
+        ok: out.status.success(),
+        output: strip_ansi(&text),
+    })
+}
+
+/// The last few non-empty lines, for a one-line status under the page lede.
+fn tail_lines(text: &str, count: usize) -> String {
+    let lines: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    lines[lines.len().saturating_sub(count)..].join(" · ")
+}
+
+fn finish(outcome: Outcome, what: &str) -> Result<(), String> {
+    if outcome.ok {
+        return Ok(());
+    }
+    let tail = tail_lines(&outcome.output, 6);
+    Err(if tail.is_empty() {
+        format!("{what} failed.")
+    } else {
+        format!("{what} failed: {tail}")
+    })
+}
+
+pub fn update(kind: &str, name: &str) -> Result<(), String> {
+    let (program, args) = plan_update(kind, name)?;
+    if kind == "pacman" {
+        // The page promises a snapshot before every update. Snapper may not be
+        // configured, which is not a reason to block the update.
+        let _ = crate::backup::create_update_snapshot();
+    }
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    finish(run_captured(program, &refs)?, "The update")
 }
 
 pub fn pacman_install(packages: &[String]) -> Result<(), String> {
     let allowed = crate::util::allowed_pacman_packages(packages)?;
-    Command::new("kitty")
-        .args(["-e", "pacman", "-S"])
-        .args(&allowed)
-        .spawn()
-        .map(|_| ())
-        .map_err(|error| error.to_string())
+    let mut args: Vec<String> = vec![
+        "pacman".into(),
+        "-S".into(),
+        "--noconfirm".into(),
+        "--".into(),
+    ];
+    args.extend(allowed);
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    finish(run_captured("pkexec", &refs)?, "The install")
 }
 
 pub fn bakery_install(name: &str) -> Result<(), String> {
     crate::util::allowed_bakery_install(name)?;
-    Command::new("kitty")
-        .args(["-e", "bakery", "install", name])
-        .spawn()
-        .map(|_| ())
-        .map_err(|error| error.to_string())
+    finish(run_captured("bakery", &["install", name])?, "The install")
 }
 
 pub fn firmware_refresh() -> Result<(), String> {
-    Command::new("kitty")
-        .args(["-e", "fwupdmgr", "refresh"])
-        .spawn()
-        .map(|_| ())
-        .map_err(|error| error.to_string())
+    finish(run_captured("fwupdmgr", &["refresh"])?, "The firmware check")
 }
 
 pub fn track() -> Result<String, String> {
@@ -262,5 +295,33 @@ mod tests {
     fn track_line_wins() {
         assert_eq!(parse_track("current track: dev\n"), "dev");
         assert_eq!(parse_track("beta"), "beta");
+    }
+
+    #[test]
+    fn updates_go_through_polkit_not_a_terminal() {
+        let (program, args) = plan_update("pacman", "").unwrap();
+        assert_eq!(program, "pkexec");
+        assert_eq!(args, ["pacman", "-Syu", "--noconfirm"]);
+        let (program, args) = plan_update("bakery", "").unwrap();
+        assert_eq!(program, "bakery");
+        assert_eq!(args, ["update", "--all"]);
+        let (program, args) = plan_update("firmware", "").unwrap();
+        assert_eq!(program, "fwupdmgr");
+        assert_eq!(args, ["update", "-y"]);
+        assert!(plan_update("bakery", "--noconfirm").is_err());
+        assert!(plan_update("nonsense", "").is_err());
+    }
+
+    #[test]
+    fn a_failure_shows_the_end_of_the_output() {
+        let outcome = Outcome {
+            ok: false,
+            output: "resolving dependencies...\n\nerror: failed to commit transaction (conflicting files)\n".into(),
+        };
+        let error = finish(outcome, "The update").unwrap_err();
+        assert!(error.starts_with("The update failed: "), "{error}");
+        assert!(error.contains("conflicting files"), "{error}");
+        assert!(matches!(tail_lines("a\nb\nc", 2).as_str(), "b · c"));
+        assert_eq!(tail_lines("  \n\n", 3), "");
     }
 }

@@ -454,7 +454,7 @@ component SpecRowView inherits VerticalLayout {
                 spacing: 6px;
                 alignment: end;
                 if data.action != "": PillButton {
-                    text: data.action;
+                    text: data.action.starts-with("open:") ? "Open" : data.action;
                     primary: data.primary;
                     small: true;
                     ghost: !data.primary;
@@ -520,7 +520,7 @@ component SpecRowView inherits VerticalLayout {
                 spacing: 8px;
                 alignment: end;
                 PillButton {
-                    text: data.action;
+                    text: data.action.starts-with("open:") ? "Open" : data.action;
                     clicked => { root.act("action"); }
                 }
                 if data.tag == "Remove": PillButton {
@@ -567,7 +567,7 @@ component SpecRowView inherits VerticalLayout {
                 spacing: 6px;
                 alignment: end;
                 if data.action != "": PillButton {
-                    text: data.action;
+                    text: data.action.starts-with("open:") ? "Open" : data.action;
                     small: true;
                     ghost: !data.primary;
                     primary: data.primary;
@@ -775,7 +775,7 @@ component SpecRowView inherits VerticalLayout {
                 }
                 Rectangle { width: 12px; height: 1px; }
                 PillButton {
-                    text: data.action;
+                    text: data.action.starts-with("open:") ? "Open" : data.action;
                     small: true;
                     ghost: true;
                     clicked => { root.act("action"); }
@@ -836,7 +836,7 @@ component SpecRowView inherits VerticalLayout {
             horizontal-stretch: 0;
             alignment: center;
             PillButton {
-                text: data.action;
+                text: data.action.starts-with("open:") ? "Open" : data.action;
                 small: true;
                 ghost: true;
                 clicked => { root.act("action"); }
@@ -1003,7 +1003,7 @@ component SpecRowView inherits VerticalLayout {
                     vertical-alignment: center;
                 }
                 if data.kind == "button": PillButton {
-                    text: data.action;
+                    text: data.action.starts-with("open:") ? "Open" : data.action;
                     small: true;
                     ghost: !data.primary;
                     primary: data.primary;
@@ -1043,7 +1043,7 @@ component SpecRowView inherits VerticalLayout {
         padding-left: 2px;
         alignment: start;
         PillButton {
-            text: data.action;
+            text: data.action.starts-with("open:") ? "Open" : data.action;
             icon: data.icon;
             small: true;
             primary: data.primary;
@@ -1153,7 +1153,7 @@ component DevCard inherits Rectangle {
             spacing: 6px;
             alignment: start;
             if data.action != "": PillButton {
-                text: data.action;
+                text: data.action.starts-with("open:") ? "Open" : data.action;
                 small: true;
                 primary: data.primary;
                 ghost: !data.primary;

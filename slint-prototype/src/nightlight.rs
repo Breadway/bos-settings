@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use toml_edit::{value, DocumentMut, Item, Table};
+use toml_edit::{value, DocumentMut, Item};
 
 pub const DEFAULT_TEMP: u32 = 3500;
 
@@ -37,7 +37,7 @@ fn config_dir() -> PathBuf {
 }
 
 fn path() -> PathBuf {
-    config_dir().join("bos-settings/nightlight.toml")
+    crate::util::bos_settings_dir().join("nightlight.toml")
 }
 
 fn autostart_path() -> PathBuf {
@@ -289,14 +289,20 @@ fn desktop_entry_for(cfg: &Config) -> String {
 }
 
 pub fn save(cfg: &Config) -> Result<(), String> {
-    save_to(cfg, &path(), &autostart_path())
+    let schedule = save_config_to(cfg, &path(), &autostart_path(), &conf_path())?;
+    apply_daemon(cfg, schedule.as_ref())
 }
 
-pub fn save_to(
+/// Write the settings, the managed hyprsunset profile and the autostart entry.
+/// Files only: starting or stopping hyprsunset is `apply`'s job, so a test (or
+/// anything else pointing at another config directory) can save without
+/// touching the running session.
+pub fn save_config_to(
     cfg: &Config,
     config_path: &std::path::Path,
     autostart: &std::path::Path,
-) -> Result<(), String> {
+    conf: &std::path::Path,
+) -> Result<Option<(String, String)>, String> {
     let mut doc = config_path
         .exists()
         .then(|| std::fs::read_to_string(config_path).ok())
@@ -308,39 +314,51 @@ pub fn save_to(
     doc.insert("mode", value(&cfg.mode));
     doc.insert("start", value(&cfg.start));
     doc.insert("end", value(&cfg.end));
-    let table: Item = Item::Table(Table::new());
-    let _ = table;
     write_atomic(config_path, &doc.to_string())?;
-    let conf = conf_path();
     let schedule = if cfg.enabled {
         schedule_for(cfg)?
     } else {
         None
     };
     if let Some((start, end)) = &schedule {
-        if std::fs::read_to_string(&conf).is_ok_and(|text| !text.starts_with(CONF_HEADER)) {
+        if std::fs::read_to_string(conf).is_ok_and(|text| !text.starts_with(CONF_HEADER)) {
             return Err(
                 "~/.config/hypr/hyprsunset.conf already exists and is not managed by Settings; move it aside to use a schedule."
                     .into(),
             );
         }
-        write_atomic(&conf, &build_conf(start, end, cfg.temperature))?;
-    } else if std::fs::read_to_string(&conf).is_ok_and(|text| text.starts_with(CONF_HEADER)) {
-        let _ = std::fs::remove_file(&conf);
+        write_atomic(conf, &build_conf(start, end, cfg.temperature))?;
+    } else if std::fs::read_to_string(conf).is_ok_and(|text| text.starts_with(CONF_HEADER)) {
+        let _ = std::fs::remove_file(conf);
     }
     if cfg.enabled {
         write_atomic(autostart, &desktop_entry_for(cfg))?;
-        let _ = std::process::Command::new("pkill").args(["-x", "hyprsunset"]).status();
+    } else {
+        let _ = std::fs::remove_file(autostart);
+    }
+    Ok(schedule)
+}
+
+/// Start or stop hyprsunset so the screen matches what was just saved. Kept
+/// apart from `save_config_to` so writing settings never has to touch the
+/// running session.
+pub fn apply_daemon(cfg: &Config, schedule: Option<&(String, String)>) -> Result<(), String> {
+    if cfg.enabled {
+        let _ = std::process::Command::new("pkill")
+            .args(["-x", "hyprsunset"])
+            .status();
         let mut command = std::process::Command::new("hyprsunset");
         if schedule.is_none() {
             command.args(["-t", &clamp_temp(cfg.temperature).to_string()]);
         }
         command
             .spawn()
+            .map(|_| ())
             .map_err(|error| format!("hyprsunset: {error}"))?;
     } else {
-        let _ = std::fs::remove_file(autostart);
-        let _ = std::process::Command::new("pkill").args(["-x", "hyprsunset"]).status();
+        let _ = std::process::Command::new("pkill")
+            .args(["-x", "hyprsunset"])
+            .status();
     }
     Ok(())
 }
@@ -384,17 +402,21 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let config_path = dir.join("nightlight.toml");
         let autostart = dir.join("hyprsunset.desktop");
+        let conf = dir.join("hyprsunset.conf");
         let cfg = Config {
             enabled: true,
             temperature: 3000,
             ..Config::default()
         };
-        save_to(&cfg, &config_path, &autostart).unwrap();
+        // `save_config_to`, not `save`: the full save starts hyprsunset on the
+        // real compositor, which a test has no business doing.
+        save_config_to(&cfg, &config_path, &autostart, &conf).unwrap();
         let text = std::fs::read_to_string(&config_path).unwrap();
         assert!(text.contains("enabled = true"));
         assert!(text.contains("temperature = 3000"));
         let entry = std::fs::read_to_string(&autostart).unwrap();
         assert!(entry.contains("Exec=hyprsunset -t 3000"));
+        assert!(!conf.exists(), "Always mode writes no schedule profile");
         let loaded = load_from(&config_path);
         assert!(loaded.enabled);
         assert_eq!(loaded.temperature, 3000);
@@ -403,8 +425,65 @@ mod tests {
             temperature: 3000,
             ..Config::default()
         };
-        save_to(&off, &config_path, &autostart).unwrap();
+        save_config_to(&off, &config_path, &autostart, &conf).unwrap();
         assert!(!autostart.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_custom_schedule_writes_the_managed_profile() {
+        let dir = std::env::temp_dir().join(format!(
+            "bos-settings-slint-night-conf-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let config_path = dir.join("nightlight.toml");
+        let autostart = dir.join("hyprsunset.desktop");
+        let conf = dir.join("hyprsunset.conf");
+        let cfg = Config {
+            enabled: true,
+            temperature: 3200,
+            mode: "custom".into(),
+            start: "21:30".into(),
+            end: "06:45".into(),
+        };
+        let schedule = save_config_to(&cfg, &config_path, &autostart, &conf).unwrap();
+        assert_eq!(
+            schedule,
+            Some(("21:30".to_string(), "06:45".to_string()))
+        );
+        let profile = std::fs::read_to_string(&conf).unwrap();
+        assert!(profile.starts_with(CONF_HEADER));
+        assert!(profile.contains("time = 21:30"));
+        assert!(profile.contains("temperature = 3200"));
+        assert!(std::fs::read_to_string(&autostart)
+            .unwrap()
+            .contains("Exec=hyprsunset\n"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_unmanaged_profile_is_not_overwritten() {
+        let dir = std::env::temp_dir().join(format!(
+            "bos-settings-slint-night-guard-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let config_path = dir.join("nightlight.toml");
+        let autostart = dir.join("hyprsunset.desktop");
+        let conf = dir.join("hyprsunset.conf");
+        std::fs::write(&conf, "profile {\n time = 07:00\n}\n").unwrap();
+        let cfg = Config {
+            enabled: true,
+            mode: "custom".into(),
+            ..Config::default()
+        };
+        let error = save_config_to(&cfg, &config_path, &autostart, &conf).unwrap_err();
+        assert!(error.contains("not managed by Settings"), "{error}");
+        assert_eq!(
+            std::fs::read_to_string(&conf).unwrap(),
+            "profile {\n time = 07:00\n}\n"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -8602,27 +8602,11 @@ fn keyboard() -> Page {
 
     let mut keys = group("Shortcuts");
     keys.hint = "Every shortcut on this computer, grouped by what it does.".into();
-    keys.chips = vec![
-        "All".into(),
-        "Apps".into(),
-        "Windows".into(),
-        "Workspaces".into(),
-        "Media".into(),
-    ];
-    keys.rows = std::iter::once(Row {
-        kind: "chips".into(),
-        id: "key-categories".into(),
-        options: vec![
-            "All".into(),
-            "Apps".into(),
-            "Windows".into(),
-            "Workspaces".into(),
-            "Media".into(),
-        ],
-        selected: 0,
-        ..Row::default()
-    })
-    .chain(keybind_rows())
+    // The shipping page filters this table by category. Here the shortcuts are
+    // one list, so there is no filter control: an inert chip row (there used to
+    // be two, drawn twice and wired to nothing) is worse than none.
+    keys.rows = keybind_rows()
+    .into_iter()
     .chain(std::iter::once(Row {
         kind: "input".into(),
         id: "bind-add".into(),
@@ -8964,7 +8948,67 @@ fn run_planned(planned: Option<Planned>) -> Result<(), String> {
 /// Runs the write behind one row control, then reloads the page so the shown
 /// state comes from the system again. Errors are returned in Page.status.
 pub fn apply_action(page: &str, block: usize, row: usize, action: &str) -> Page {
-    let current = load(page);
+    let before = load(page);
+    let old = before
+        .blocks
+        .get(block)
+        .and_then(|b| b.rows.get(row))
+        .map(|r| (r.id.clone(), r.checked, r.selected, r.amount));
+    let mut after = dispatch_action(page, block, row, action, before);
+    if let Some((key, value)) = remember_action(action, old.as_ref(), &after, block, row) {
+        state_put(key, value);
+        let map = state().lock().unwrap().clone();
+        apply_state_with(&map, &mut after);
+    }
+    after
+}
+
+/// A control with no write path flipped back the moment the page reloaded.
+/// When nothing on the page changed and no error was reported, this returns the
+/// state key and value to remember, so the page keeps what was asked for.
+fn remember_action(
+    action: &str,
+    old: Option<&(String, bool, i32, f32)>,
+    after: &Page,
+    block: usize,
+    row: usize,
+) -> Option<(String, String)> {
+    let (id, checked, selected, amount) = old?;
+    if !after.status.is_empty() || after.id == "memory" {
+        return None;
+    }
+    let now = after.blocks.get(block)?.rows.get(row)?;
+    if now.id != *id {
+        return None;
+    }
+    // The system took the change, so there is nothing to remember: the next
+    // load reads the real value.
+    if now.checked != *checked
+        || now.selected != *selected
+        || (now.amount - *amount).abs() > 0.001
+    {
+        return None;
+    }
+    let encoded = match action {
+        "toggle" => (!*checked).to_string(),
+        "select" => {
+            let options = now.options.len();
+            if options == 0 {
+                return None;
+            }
+            ((((*selected).max(0) as usize) + 1) % options).to_string()
+        }
+        // Buttons and text fields carry no remembered value.
+        _ => action
+            .strip_prefix("seg:")
+            .or_else(|| action.strip_prefix("slider:"))
+            .or_else(|| action.strip_prefix("chip:"))?
+            .to_string(),
+    };
+    Some((format!("{}:{}", after.id, id), encoded))
+}
+
+fn dispatch_action(page: &str, block: usize, row: usize, action: &str, current: Page) -> Page {
     if page == "network" {
         if let Some(index) = action
             .strip_prefix("chip:")
@@ -9451,20 +9495,6 @@ pub fn apply_action(page: &str, block: usize, row: usize, action: &str) -> Page 
         }
         return reloaded;
     }
-    if page == "storage" {
-        let id = current
-            .blocks
-            .get(block)
-            .and_then(|b| b.rows.get(row))
-            .map(|r| r.id.clone())
-            .unwrap_or_default();
-        let error = storage_action(&id, action).err();
-        let mut reloaded = load(page);
-        if let Some(message) = error {
-            reloaded.status = format!("Could not free that space: {message}");
-        }
-        return reloaded;
-    }
     if page == "datetime" {
         let id = current
             .blocks
@@ -9827,6 +9857,66 @@ mod action_tests {
     }
 
     #[test]
+    fn a_control_with_no_write_path_remembers_its_value() {
+        let old = ("thing".to_string(), false, 0, 0.0);
+        let unchanged = page("demo", "Section", "Demo", "").rows(
+            "Group",
+            vec![toggle("thing", "Thing", "", false)],
+        );
+        assert_eq!(
+            remember_action("toggle", Some(&old), &unchanged, 0, 0),
+            Some(("demo:thing".to_string(), "true".to_string()))
+        );
+        assert_eq!(
+            remember_action("slider:42", Some(&old), &unchanged, 0, 0),
+            None,
+            "a toggle row is not a slider"
+        );
+
+        // The system took the change: the page shows the new value, so nothing
+        // is remembered and the next load stays authoritative.
+        let accepted = page("demo", "Section", "Demo", "")
+            .rows("Group", vec![toggle("thing", "Thing", "", true)]);
+        assert_eq!(remember_action("toggle", Some(&old), &accepted, 0, 0), None);
+
+        // A reported error is not remembered as if it had worked.
+        let mut failed = page("demo", "Section", "Demo", "")
+            .rows("Group", vec![toggle("thing", "Thing", "", false)]);
+        failed.status = "Could not apply that setting: no".into();
+        assert_eq!(remember_action("toggle", Some(&old), &failed, 0, 0), None);
+
+        // Buttons carry no value.
+        assert_eq!(
+            remember_action("action", Some(&old), &unchanged, 0, 0),
+            None
+        );
+    }
+
+    #[test]
+    fn a_slider_and_a_segment_remember_their_index() {
+        let old = ("brightness".to_string(), false, 0, 50.0);
+        let mut row = toggle("brightness", "Brightness", "", false);
+        row.amount = 50.0;
+        let page_with_slider = page("power", "Section", "Power", "").rows("Group", vec![row]);
+        assert_eq!(
+            remember_action("slider:42", Some(&old), &page_with_slider, 0, 0),
+            Some(("power:brightness".to_string(), "42".to_string()))
+        );
+        let old_seg = ("mode".to_string(), false, 0, 0.0);
+        let mut seg = toggle("mode", "Mode", "", false);
+        seg.options = vec!["A".into(), "B".into(), "C".into()];
+        let page_with_seg = page("power", "Section", "Power", "").rows("Group", vec![seg]);
+        assert_eq!(
+            remember_action("seg:2", Some(&old_seg), &page_with_seg, 0, 0),
+            Some(("power:mode".to_string(), "2".to_string()))
+        );
+        assert_eq!(
+            remember_action("select", Some(&old_seg), &page_with_seg, 0, 0),
+            Some(("power:mode".to_string(), "1".to_string()))
+        );
+    }
+
+    #[test]
     fn hero_add_buttons_do_not_touch_the_radio() {
         for page in ["network", "bluetooth"] {
             assert_eq!(
@@ -9871,6 +9961,7 @@ mod startup_tests {
     }
 }
 
+#[cfg(test)]
 mod link_tests {
     use std::collections::HashSet;
 

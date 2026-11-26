@@ -4,9 +4,10 @@
 //! Run this with `cargo run -p bos-settings-slint` from `slint-prototype/`,
 //! or `cargo run --manifest-path slint-prototype/Cargo.toml`.
 //!
-//! Home and Appearance are live. The rest of the sidebar is the real
-//! navigation, shown so the shell matches, and those pages do not write
-//! anything.
+//! Every sidebar page is rendered. Controls whose page has a write path run
+//! the shipping command; the rest keep their value in the prototype's own
+//! state file (see `pagedata::keep_intent`) instead of pretending to change the
+//! system.
 
 mod apps;
 mod backup;
@@ -221,20 +222,61 @@ fn main() -> anyhow::Result<()> {
         }
     });
 
-    // Same hand-off the shipping app has: `--page appearance` opens on that
-    // page instead of Home.
+    // The same hand-off the shipping app's tooling uses: `--page appearance`
+    // opens on that page instead of Home, `--width` renders at a set width and
+    // `--screenshot <path>` writes one PNG and exits.
+    let mut screenshot: Option<String> = None;
+    let mut width: Option<u32> = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
-        if arg == "--page" {
-            if let Some(page) = args.next() {
-                window.set_page(page.into());
+        match arg.as_str() {
+            "--page" => {
+                if let Some(page) = args.next() {
+                    window.set_page(page.into());
+                }
             }
+            "--screenshot" => screenshot = args.next(),
+            "--width" => width = args.next().and_then(|value| value.parse::<u32>().ok()),
+            _ => {}
         }
     }
 
+    // 1280x840 is the shipping window; a requested width keeps its aspect.
+    let height = width
+        .map(|width| ((width as f64) * (840.0 / 1280.0)).round() as u32)
+        .unwrap_or(840);
     window
         .window()
-        .set_size(slint::PhysicalSize::new(1280, 840));
+        .set_size(slint::PhysicalSize::new(width.unwrap_or(1280), height));
+
+    // Kept alive past this block: a dropped Slint timer stops itself, and the
+    // app would then run forever without ever taking the picture.
+    let mut screenshot_timer: Option<slint::Timer> = None;
+    if let Some(path) = screenshot {
+        // Let the page load (it shells out to nmcli, upower and pacman) and
+        // the first frames render before taking the picture.
+        let weak = window.as_weak();
+        let shot = slint::Timer::default();
+        shot.start(
+            slint::TimerMode::SingleShot,
+            std::time::Duration::from_millis(1500),
+            move || {
+                if let Some(window) = weak.upgrade() {
+                    match window
+                        .window()
+                        .take_snapshot()
+                        .map_err(|error| error.to_string())
+                        .and_then(|frame| save_png(&path, &frame))
+                    {
+                        Ok(()) => println!("wrote {path}"),
+                        Err(error) => eprintln!("screenshot failed: {error}"),
+                    }
+                }
+                let _ = slint::quit_event_loop();
+            },
+        );
+        screenshot_timer = Some(shot);
+    }
 
     // Slint has no resize callback, so poll the window size the way the CSS
     // media queries react. Cheap: two property writes only when it changes.
@@ -532,6 +574,10 @@ fn main() -> anyhow::Result<()> {
     window.window().on_close_requested(move || {
         let _ = weak.upgrade();
         displays::revert_on_exit();
+        // Closing must quit. Slint only offers hide-or-keep here, and hiding
+        // the only window left the process running with no way back, so stop
+        // the event loop as well.
+        let _ = slint::quit_event_loop();
         slint::CloseRequestResponse::HideWindow
     });
     window.run()?;
@@ -554,6 +600,12 @@ fn apply_page(window: &AppWindow, page: pagedata::Page) {
     window.set_page_blocks(slint::ModelRc::new(slint::VecModel::from(
         pagedata::spec_blocks(blocks),
     )));
+}
+
+fn save_png(path: &str, frame: &slint::SharedPixelBuffer<slint::Rgba8Pixel>) -> Result<(), String> {
+    let image = image::RgbaImage::from_raw(frame.width(), frame.height(), frame.as_bytes().to_vec())
+        .ok_or_else(|| "the rendered frame could not be read".to_string())?;
+    image.save(path).map_err(|error| error.to_string())
 }
 
 fn apply_palette(window: &AppWindow) {

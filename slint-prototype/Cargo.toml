@@ -14,7 +14,11 @@ toml_edit = "0.25"
 regex = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# `accessibility` is one of Slint's default features; taking default-features
+# off dropped the a11y tree, so screen readers had nothing to read even though
+# this app installs and enables Orca.
 slint = { version = "1.18", default-features = false, features = [
+    "accessibility",
     "compat-1-2",
     "std",
     "backend-winit",

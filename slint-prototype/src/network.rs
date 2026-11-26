@@ -152,29 +152,43 @@ pub fn parse_networks(text: &str) -> Vec<SavedNetwork> {
         .collect()
 }
 
+/// Per-network keys this editor owns. Anything else a saved network carries (a
+/// breadcrumbs field this app does not model, or one added by hand) is copied
+/// across untouched, the same merge the shipping backend does.
+const MANAGED_NETWORK_KEYS: [&str; 3] = ["ssid", "password", "hidden"];
+
 fn write_networks(networks: &[SavedNetwork], passwords: &[(String, String)]) -> Result<(), String> {
-    let path = networks_path();
-    let mut doc = std::fs::read_to_string(&path)
-        .unwrap_or_default()
-        .parse::<toml_edit::DocumentMut>()
-        .unwrap_or_default();
-    let existing: Vec<(String, String)> = doc
+    write_networks_at(&networks_path(), networks, passwords)
+}
+
+fn write_networks_at(
+    path: &std::path::Path,
+    networks: &[SavedNetwork],
+    passwords: &[(String, String)],
+) -> Result<(), String> {
+    // This file holds Wi-Fi passwords. A file that does not parse is left
+    // exactly as it is: writing over it would throw away every saved network
+    // and every field this editor does not know about.
+    let mut doc = match std::fs::read_to_string(path) {
+        Ok(text) if !text.trim().is_empty() => text.parse::<toml_edit::DocumentMut>().map_err(|error| {
+            format!(
+                "{} is not valid TOML, so nothing was saved: {error}",
+                path.display()
+            )
+        })?,
+        _ => toml_edit::DocumentMut::new(),
+    };
+    let previous: Vec<toml_edit::Table> = doc
         .get("networks")
         .and_then(|item| item.as_array_of_tables())
-        .map(|entries| {
-            entries
-                .iter()
-                .filter_map(|table| {
-                    Some((
-                        table.get("ssid")?.as_str()?.to_string(),
-                        table.get("password")?.as_str()?.to_string(),
-                    ))
-                })
-                .collect()
-        })
+        .map(|entries| entries.iter().cloned().collect())
         .unwrap_or_default();
     let mut tables = toml_edit::ArrayOfTables::new();
     for network in networks {
+        let old = previous.iter().find(|table| {
+            table.get("ssid").and_then(toml_edit::Item::as_str)
+                == Some(network.ssid.as_str())
+        });
         let mut table = toml_edit::Table::new();
         table.insert("ssid", toml_edit::value(&network.ssid));
         let password = passwords
@@ -182,22 +196,27 @@ fn write_networks(networks: &[SavedNetwork], passwords: &[(String, String)]) -> 
             .find(|(ssid, _)| ssid == &network.ssid)
             .map(|(_, password)| password.clone())
             .or_else(|| {
-                existing
-                    .iter()
-                    .find(|(ssid, _)| ssid == &network.ssid)
-                    .map(|(_, password)| password.clone())
+                old.and_then(|table| table.get("password"))
+                    .and_then(toml_edit::Item::as_str)
+                    .map(str::to_string)
             });
         if let Some(password) = password.filter(|value| !value.trim().is_empty()) {
             table.insert("password", toml_edit::value(password));
         }
         table.insert("hidden", toml_edit::value(network.hidden));
+        if let Some(old) = old {
+            for (key, item) in old.iter() {
+                if !MANAGED_NETWORK_KEYS.contains(&key) && !table.contains_key(key) {
+                    table.insert(key, item.clone());
+                }
+            }
+        }
         tables.push(table);
     }
     doc["networks"] = toml_edit::Item::ArrayOfTables(tables);
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-    }
-    std::fs::write(path, doc.to_string()).map_err(|error| error.to_string())
+    // Mode 0600 through a temp file: the same care breadcrumbs' own
+    // networks.toml gets.
+    crate::util::write_secure(path, &doc.to_string())
 }
 
 pub fn save_network(
@@ -304,10 +323,8 @@ pub fn parse_wifi(text: &str, known: &HashSet<String>) -> Vec<Wifi> {
 }
 
 fn valid_id(value: &str) -> bool {
-    !value.trim().is_empty()
-        && !value.contains('\n')
-        && !value.contains('\0')
-        && !value.starts_with('-')
+    // Connection ids go to nmcli as argv; `util` holds the one check.
+    crate::util::valid_nm_id(value)
 }
 
 pub fn connect(ssid: &str, password: Option<&str>) -> Result<(), String> {
@@ -890,5 +907,81 @@ mod tests {
         let advanced = parse_advanced(text);
         assert_eq!(advanced.dns, "1.1.1.1");
         assert_eq!(advanced.connect_wait, 12);
+    }
+
+    /// One directory per test: these run in parallel, and sharing a file let
+    /// one test rewrite another's networks.toml.
+    fn temp_networks(name: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!(
+            "bos-settings-slint-networks-{}-{name}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("networks.toml");
+        (dir, path)
+    }
+
+    #[test]
+    fn saving_networks_keeps_passwords_unknown_keys_and_secrecy() {
+        let (dir, path) = temp_networks("keep");
+        std::fs::write(
+            &path,
+            "# hand written\n[[networks]]\nssid = \"Home\"\npassword = \"secret\"\n\nhidden = false\nautoconnect = false\n",
+        )
+        .unwrap();
+        let networks = vec![SavedNetwork {
+            ssid: "Home".into(),
+            hidden: true,
+            has_password: true,
+        }];
+        write_networks_at(&path, &networks, &[]).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            text.contains("password = \"secret\""),
+            "the stored password is kept: {text}"
+        );
+        assert!(
+            text.contains("autoconnect = false"),
+            "a key this editor does not model is carried over: {text}"
+        );
+        assert!(text.contains("hidden = true"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "networks.toml must be 0600, got {mode:o}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_new_password_replaces_the_stored_one() {
+        let (dir, path) = temp_networks("replace");
+        std::fs::write(&path, "[[networks]]\nssid = \"Home\"\npassword = \"old\"\n").unwrap();
+        let networks = vec![SavedNetwork {
+            ssid: "Home".into(),
+            hidden: false,
+            has_password: true,
+        }];
+        write_networks_at(&path, &networks, &[("Home".into(), "new-pass".into())]).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("password = \"new-pass\""), "{text}");
+        assert!(!text.contains("old"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_that_does_not_parse_is_left_alone() {
+        let (dir, path) = temp_networks("broken");
+        let broken = "this is not toml [[[\n";
+        std::fs::write(&path, broken).unwrap();
+        let error = write_networks_at(&path, &[], &[]).unwrap_err();
+        assert!(error.contains("not valid TOML"), "{error}");
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            broken,
+            "the file must not be rewritten"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

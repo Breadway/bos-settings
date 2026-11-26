@@ -81,6 +81,19 @@ jobs:
       - name: test
         run: cd "$BREAD_CI_JOB_DIR/src/src" && cargo test
 
+      # The Slint prototype is its own crate in this repo and used to be built
+      # by nothing, which is how never-called functions accumulated under a
+      # checklist that only checked file paths. It gets built, tested and run
+      # through the reachability gate like the shipping crate.
+      - name: slint prototype build
+        run: cargo build --manifest-path "$BREAD_CI_JOB_DIR/src/slint-prototype/Cargo.toml"
+
+      - name: slint prototype test
+        run: cargo test --manifest-path "$BREAD_CI_JOB_DIR/src/slint-prototype/Cargo.toml"
+
+      - name: slint prototype parity gate
+        run: python3 "$BREAD_CI_JOB_DIR/src/scripts/parity_check.py"
+
       # Runs last so no earlier step loses its tree. Removes only this job's
       # own checkout directory, and only under RUNNER_TEMP.
       - name: clean owned checkout

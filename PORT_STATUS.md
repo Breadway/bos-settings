@@ -2,9 +2,13 @@
 
 Views: 63. Command functions: 285.
 
-Status: [ ] todo, [~] partial, [x] done. A [x] needs a working port in this tree.
+Status: [ ] todo, [~] partial, [x] done.
 
-parity_check.py fails while any item is not [x].
+A [x] must be reachable: `scripts/parity_check.py` builds the prototype and
+reads the compiler's dead_code warnings, so a function nothing calls cannot be
+ticked. A [~] is a ported helper with no page reaching it yet and carries a note
+saying what is missing. The gate fails on a missing entry, an unreachable [x],
+an empty note on [~], or an entry the original app does not have.
 
 ## Home
 - [x] command `dashboard::get_current_account` -> slint-prototype/src/data.rs
@@ -96,10 +100,10 @@ parity_check.py fails while any item is not [x].
 - [x] command `display_rescue::spawn_watchdog` -> slint-prototype/src/display_rescue.rs
 - [x] command `display_rescue::write_record` -> slint-prototype/src/display_rescue.rs
 - [x] command `hyprland::get_live_monitors` -> slint-prototype/src/displays.rs
-- [x] command `hyprland::get_monitor_rules` -> slint-prototype/src/displays.rs
+- [~] command `hyprland::get_monitor_rules` -> slint-prototype/src/displays.rs (monitor rules are read but the page has no rules editor yet)
 - [x] command `hyprland::open_hyprland_conf` -> slint-prototype/src/pagedata.rs
 - [x] command `hyprland::open_keybinds_viewer` -> slint-prototype/src/pagedata.rs
-- [x] command `hyprland::save_monitor_rules` -> slint-prototype/src/displays.rs
+- [~] command `hyprland::save_monitor_rules` -> slint-prototype/src/displays.rs (same: no rules editor on the page yet)
 - [x] command `nightlight::get_nightlight` -> slint-prototype/src/nightlight.rs
 - [x] command `nightlight::set_nightlight` -> slint-prototype/src/nightlight.rs
 - [x] command `nvidia::get_nvidia_offer` -> slint-prototype/src/nvidia.rs
@@ -251,7 +255,7 @@ parity_check.py fails while any item is not [x].
 
 ## Users
 - [x] command `users::add_user` -> slint-prototype/src/users.rs
-- [x] command `users::change_password` -> slint-prototype/src/users.rs
+- [~] command `users::change_password` -> slint-prototype/src/users.rs (no masked password field yet; the page opens a terminal with `passwd`)
 - [x] command `users::get_users_info` -> slint-prototype/src/pagedata.rs
 - [x] command `users::remove_user` -> slint-prototype/src/users.rs
 - [x] view `Users` -> slint-prototype/src/pagedata.rs
@@ -397,7 +401,7 @@ parity_check.py fails while any item is not [x].
 - [x] command `util::hypr_reload` -> slint-prototype/src/util.rs
 - [x] command `util::hyprland_conf` -> slint-prototype/src/util.rs
 - [x] command `util::pacman_installed` -> slint-prototype/src/util.rs
-- [x] command `util::remove_hypr_source` -> slint-prototype/src/util.rs
+- [~] command `util::remove_hypr_source` -> slint-prototype/src/util.rs (no page turns an optional hypr include back off yet)
 - [x] command `util::run_with_stdin` -> slint-prototype/src/util.rs
 - [x] command `util::strip_ansi` -> slint-prototype/src/util.rs
 - [x] command `util::valid_nm_id` -> slint-prototype/src/util.rs

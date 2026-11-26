@@ -1,4 +1,5 @@
-//! The two pages this prototype actually drives.
+//! Home and Appearance, the two pages with their own layout rather than shared
+//! page data.
 //!
 //! Home reads the same sources the shipping dashboard does (nmcli, bluetoothctl,
 //! upower, df, pacman). Appearance reads and writes `hypr/settings.json` with
@@ -646,13 +647,36 @@ pub fn set_power_mode(profile: &str) -> Result<(), String> {
     }
 }
 
+fn airplane_snapshot() -> &'static std::sync::Mutex<Option<Vec<Radio>>> {
+    static SNAPSHOT: std::sync::OnceLock<std::sync::Mutex<Option<Vec<Radio>>>> =
+        std::sync::OnceLock::new();
+    SNAPSHOT.get_or_init(|| std::sync::Mutex::new(None))
+}
+
 pub fn set_airplane(enabled: bool) -> Result<(), String> {
     let radios = radio_states()?;
     let ids: Vec<u32> = radios.iter().map(|radio| radio.id).collect();
     if ids.is_empty() {
         return Err("No wireless radios found".into());
     }
-    block_radios(enabled, &ids)
+    if enabled {
+        // Remember which radios were already off, so turning airplane mode
+        // back off leaves those off rather than switching them on (the same
+        // restore the shipping dashboard does).
+        *airplane_snapshot()
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = Some(radios);
+        return block_radios(true, &ids);
+    }
+    block_radios(false, &ids)?;
+    let saved = airplane_snapshot()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .take();
+    if let Some(saved) = saved {
+        restore_radios(&saved)?;
+    }
+    Ok(())
 }
 
 fn local_hour() -> u32 {
