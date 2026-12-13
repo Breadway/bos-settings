@@ -4617,21 +4617,26 @@ fn privacy_bugs(mut p: Page) -> Page {
     reports.rows.extend([
         toggle(
             "bug-upload",
-            "Send bug reports",
-            "Only when you start one.",
+            "Allow sending bug reports",
+            "Off by default. Even when on, each report is only sent when you press Send.",
             bug.upload,
         ),
-        toggle("bug-notify", "Tell me when a fix ships", "", bug.notify),
+        toggle(
+            "bug-notify",
+            "Tell me when a bug I reported is fixed",
+            "Checks only the reports you sent, once a day, and only while sending is on.",
+            bug.notify,
+        ),
         Row {
             kind: "line".into(),
             id: "bug-open".into(),
-            label: "Report a problem".into(),
+            label: "Report a problem now".into(),
             hint: if bug.installed {
                 "The same as pressing Super + Shift + B.".into()
             } else {
                 "breadbug is not installed.".into()
             },
-            action: "Open".into(),
+            action: "Open the reporter".into(),
             enabled: bug.installed,
             ..Row::default()
         },
