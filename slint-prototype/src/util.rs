@@ -44,6 +44,23 @@ pub fn command_exists(name: &str) -> bool {
     })
 }
 
+pub fn choose_folder(title: &str) -> Result<Option<String>, String> {
+    let output = Command::new("zenity")
+        .args(["--file-selection", "--directory", "--title", title])
+        .output()
+        .map_err(|error| {
+            format!("Could not open the folder picker ({error}). Enter the path instead.")
+        })?;
+    if output.status.code() == Some(1) && output.stderr.is_empty() {
+        return Ok(None);
+    }
+    if !output.status.success() {
+        return Err(fail_output(&output, "Choosing a folder"));
+    }
+    let path = String::from_utf8(output.stdout).map_err(|_| "Folder path is not UTF-8")?;
+    Ok(Some(path.trim_end_matches('\n').into()))
+}
+
 pub fn pacman_installed(pkg: &str) -> bool {
     Command::new("pacman")
         .args(["-Q", pkg])

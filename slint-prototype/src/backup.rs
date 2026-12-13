@@ -82,7 +82,13 @@ pub fn save(repo: &str, password: Option<&str>) -> Result<(), String> {
                 Some(existing.password)
             }
         });
-    let mut doc = toml_edit::DocumentMut::new();
+    let mut doc = match std::fs::read_to_string(config_path()) {
+        Ok(text) => text
+            .parse::<toml_edit::DocumentMut>()
+            .map_err(|error| error.to_string())?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => toml_edit::DocumentMut::new(),
+        Err(error) => return Err(error.to_string()),
+    };
     doc.insert("repo", toml_edit::value(repo.trim()));
     if let Some(secret) = secret {
         doc.insert("password", toml_edit::value(secret));
@@ -102,7 +108,13 @@ pub fn valid_repo(repo: &str) -> bool {
 }
 
 pub fn valid_restore_target(path: &str) -> bool {
-    if path.len() > 512 || path.contains(['\n', '\0']) || !Path::new(path).is_absolute() {
+    if path.len() > 512
+        || path.contains(['\n', '\0'])
+        || !Path::new(path).is_absolute()
+        || Path::new(path)
+            .components()
+            .any(|part| part == std::path::Component::ParentDir)
+    {
         return false;
     }
     let mut normalized = PathBuf::from("/");
@@ -147,7 +159,11 @@ pub fn restic_snapshots() -> Result<Vec<ResticSnapshot>, String> {
             rows.iter()
                 .filter_map(|row| {
                     Some(ResticSnapshot {
-                        id: row.get("short_id")?.as_str()?.to_string(),
+                        id: row
+                            .get("id")
+                            .or_else(|| row.get("short_id"))?
+                            .as_str()?
+                            .to_string(),
                         time: row.get("time")?.as_str()?.to_string(),
                     })
                 })
@@ -156,7 +172,7 @@ pub fn restic_snapshots() -> Result<Vec<ResticSnapshot>, String> {
         .unwrap_or_default())
 }
 
-fn run_restic(action: &str, args: &[String], config: &Config) -> Result<(), String> {
+fn run_restic(action: &str, args: &[String], config: &Config) -> Result<String, String> {
     let output = Command::new("restic")
         .args(["--repo", &config.repo])
         .args(args)
@@ -165,7 +181,11 @@ fn run_restic(action: &str, args: &[String], config: &Config) -> Result<(), Stri
         .output()
         .map_err(|error| format!("couldn't start {action}: {error}"))?;
     if output.status.success() {
-        Ok(())
+        Ok(format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        ))
     } else {
         Err(format!(
             "{action} failed: {}",
@@ -174,7 +194,7 @@ fn run_restic(action: &str, args: &[String], config: &Config) -> Result<(), Stri
     }
 }
 
-pub fn restic_init() -> Result<(), String> {
+pub fn restic_init() -> Result<String, String> {
     let config = load();
     if !valid_repo(&config.repo) || !config.has_password {
         return Err("set a repository and password first".into());
@@ -182,12 +202,21 @@ pub fn restic_init() -> Result<(), String> {
     run_restic("restic init", &["init".into()], &config)
 }
 
-pub fn restic_backup() -> Result<(), String> {
+pub fn restic_backup() -> Result<String, String> {
     let config = load();
     if !valid_repo(&config.repo) || !config.has_password {
         return Err("set a repository and password first".into());
     }
-    run_restic("restic backup", &backup_args(), &config)
+    let args = backup_args();
+    match run_restic("restic backup", &args, &config) {
+        // restic's explicit repository-not-found diagnostic. Authentication,
+        // network and permissions failures must not trigger initialization.
+        Err(error) if error.contains("repository does not exist") => {
+            restic_init()?;
+            run_restic("restic backup", &args, &config)
+        }
+        result => result,
+    }
 }
 
 fn backup_args() -> Vec<String> {
@@ -235,7 +264,7 @@ pub fn scheduled_backup() -> Result<(), String> {
     }
 }
 
-pub fn restic_restore(snapshot: &str, target: &str, dry_run: bool) -> Result<(), String> {
+pub fn restic_restore(snapshot: &str, target: &str, dry_run: bool) -> Result<String, String> {
     if snapshot != "latest"
         && (snapshot.is_empty()
             || snapshot.len() > 64
@@ -244,11 +273,31 @@ pub fn restic_restore(snapshot: &str, target: &str, dry_run: bool) -> Result<(),
         return Err("invalid snapshot id".into());
     }
     if !valid_restore_target(target) {
-        return Err("choose an absolute folder outside the home directory".into());
+        return Err(
+            "Choose a new or empty absolute folder, excluding your home folder itself.".into(),
+        );
     }
     let config = load();
     if !valid_repo(&config.repo) || !config.has_password {
         return Err("set a repository and password first".into());
+    }
+    // Refuse an existing link or a nonempty directory. A restore never needs
+    // to overwrite files; if a previous attempt left files, pick a new folder.
+    match std::fs::symlink_metadata(target) {
+        Ok(metadata) if metadata.is_dir() => {
+            if std::fs::read_dir(target)
+                .map_err(|error| error.to_string())?
+                .next()
+                .is_some()
+            {
+                return Err("The destination isn't empty. Choose a new or empty folder.".into());
+            }
+        }
+        Ok(_) => {
+            return Err("The destination must be a directory, not a file or symbolic link.".into())
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.to_string()),
     }
     let mut args = vec![
         "restore".to_string(),
@@ -359,30 +408,32 @@ pub fn snapshots() -> Result<Vec<Snapshot>, String> {
     let Ok(root) = serde_json::from_slice::<serde_json::Value>(&out.stdout) else {
         return Err("snapper returned unreadable output".into());
     };
-    Ok(root
+    let rows = root
         .get("root")
         .and_then(|rows| rows.as_array())
-        .map(|rows| {
-            rows.iter()
-                .filter_map(|row| {
-                    let number = row.get("number")?.as_u64()?.to_string();
-                    Some(Snapshot {
-                        number,
-                        date: row
-                            .get("date")
-                            .and_then(|value| value.as_str())
-                            .unwrap_or("")
-                            .to_string(),
-                        description: row
-                            .get("description")
-                            .and_then(|value| value.as_str())
-                            .unwrap_or("Snapshot")
-                            .to_string(),
-                    })
-                })
-                .collect()
+        .ok_or("Snapper did not return a root snapshot list")?;
+    Ok(rows
+        .iter()
+        .filter_map(|row| {
+            let number = row.get("number")?.as_u64()?;
+            if number == 0 {
+                return None;
+            }
+            Some(Snapshot {
+                number: number.to_string(),
+                date: row
+                    .get("date")
+                    .and_then(|value| value.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                description: row
+                    .get("description")
+                    .and_then(|value| value.as_str())
+                    .unwrap_or("Snapshot")
+                    .to_string(),
+            })
         })
-        .unwrap_or_default())
+        .collect())
 }
 
 pub fn create_snapshot(description: &str) -> Result<Option<String>, String> {
@@ -420,15 +471,24 @@ pub fn create_update_snapshot() -> Result<Option<String>, String> {
 }
 
 pub fn create_manual_snapshot() -> Result<String, String> {
+    ensure_snapshots_available()?;
     create_snapshot("Manual BOS Settings snapshot")
         .map_err(|error| error.to_string())?
         .ok_or_else(|| "No root snapshot configuration exists".to_string())
+}
+
+fn ensure_snapshots_available() -> Result<(), String> {
+    if snapshot_available() != (true, false) {
+        return Err("System snapshots are unavailable".into());
+    }
+    snapshots().map(|_| ())
 }
 
 pub fn restore_snapshot(number: &str) -> Result<(), String> {
     if !crate::util::valid_number_id(number) || number.starts_with('0') {
         return Err("invalid snapshot number".into());
     }
+    ensure_snapshots_available()?;
     let confirmation = format!("RESTORE {number}\n");
     if crate::util::run_with_stdin(&["pkexec", "bos-restore-snapshot", number], &confirmation) {
         Ok(())
@@ -441,9 +501,10 @@ pub fn restore_snapshot(number: &str) -> Result<(), String> {
 }
 
 pub fn delete_snapshot(number: &str) -> Result<(), String> {
-    if !number.chars().all(|ch| ch.is_ascii_digit()) || number.is_empty() {
+    if !crate::util::valid_number_id(number) || number.starts_with('0') {
         return Err("invalid snapshot number".into());
     }
+    ensure_snapshots_available()?;
     let out = Command::new("snapper")
         .args(["delete", number])
         .output()

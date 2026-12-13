@@ -254,19 +254,19 @@ pub fn load(id: &str) -> Page {
         "lock" => lock(),
         "privacy" => privacy(),
         "updates" => updates(),
-        "restore" => restore(),
+        "restore" => restore_page(),
         "memory" => memory(),
         "getapps" => getapps(),
         "aur" => aur(),
         "packages" => packages(),
         "firmware" => firmware(),
         "channel" => channel(),
-        "snapshots" => snapshots(),
-        "backup" => backup(),
+        "snapshots" => snapshot_page(),
+        "backup" => file_backup_page(),
         "systemhub" => systemhub(),
         "inputhub" => inputhub(),
         "appshub" => appshub(),
-        "restorehub" => restore(),
+        "restorehub" => restore_page(),
         "privacyhub" => privacy(),
         "keyboardhub" => keyboard(),
         "desktophub" => desktop(),
@@ -1453,9 +1453,20 @@ fn parse_autostart(text: &str) -> Vec<AutostartRow> {
         .map(|rows| {
             rows.iter()
                 .map(|row| AutostartRow {
-                    command: row.get("command").and_then(|v| v.as_str()).unwrap_or_default().into(),
-                    label: row.get("label").and_then(|v| v.as_str()).unwrap_or_default().into(),
-                    enabled: row.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false),
+                    command: row
+                        .get("command")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or_default()
+                        .into(),
+                    label: row
+                        .get("label")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or_default()
+                        .into(),
+                    enabled: row
+                        .get("enabled")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false),
                 })
                 .collect()
         })
@@ -1539,9 +1550,17 @@ fn startup() -> Page {
             } else {
                 entry.label.clone()
             },
-            hint: if entry.enabled { "Opens at login".into() } else { "Off".into() },
+            hint: if entry.enabled {
+                "Opens at login".into()
+            } else {
+                "Off".into()
+            },
             action: "Edit".into(),
-            tag: if entry.enabled { "toggle".into() } else { String::new() },
+            tag: if entry.enabled {
+                "toggle".into()
+            } else {
+                String::new()
+            },
             checked: entry.enabled,
             ..Row::default()
         });
@@ -1585,8 +1604,16 @@ fn startup() -> Page {
                     kind: "item".into(),
                     id: format!("startup-json:{index}"),
                     label: entry.label.clone(),
-                    hint: if entry.enabled { "Opens at login".into() } else { "Off".into() },
-                    tag: if entry.enabled { "toggle".into() } else { String::new() },
+                    hint: if entry.enabled {
+                        "Opens at login".into()
+                    } else {
+                        "Off".into()
+                    },
+                    tag: if entry.enabled {
+                        "toggle".into()
+                    } else {
+                        String::new()
+                    },
                     checked: entry.enabled,
                     ..Row::default()
                 });
@@ -2165,7 +2192,8 @@ fn sound() -> Page {
             block.rows.push(Row {
                 kind: "volume".into(),
                 id: format!("vol:{kind}"),
-                icon: crate::icons::commands(if kind == "sources" { "mic" } else { "volume" }).into(),
+                icon: crate::icons::commands(if kind == "sources" { "mic" } else { "volume" })
+                    .into(),
                 value: if current.mute {
                     "Muted".into()
                 } else {
@@ -2403,8 +2431,7 @@ fn power() -> Page {
         performance.rows = vec![Row {
             kind: "hint".into(),
             id: "power-modes-missing".into(),
-            label: "Power modes need a power profile service, and none is installed."
-                .into(),
+            label: "Power modes need a power profile service, and none is installed.".into(),
             ..Row::default()
         }];
     }
@@ -5094,7 +5121,11 @@ fn updates() -> Page {
     };
     if !bakery.is_empty() {
         let open = disclosure_open("upd-bakery", bakery.len() <= 6);
-        what.rows.push(disclosure("upd-bakery", format!("Bread apps ({})", bakery.len()), open));
+        what.rows.push(disclosure(
+            "upd-bakery",
+            format!("Bread apps ({})", bakery.len()),
+            open,
+        ));
         if open {
             for update in &bakery {
                 what.rows.push(Row {
@@ -5115,7 +5146,11 @@ fn updates() -> Page {
             format!(
                 "System packages ({}){}",
                 pacman.len(),
-                if kernel { ", including a new kernel" } else { "" }
+                if kernel {
+                    ", including a new kernel"
+                } else {
+                    ""
+                }
             ),
             open,
         ));
@@ -5134,7 +5169,11 @@ fn updates() -> Page {
     }
     if !firmware.is_empty() {
         let open = disclosure_open("upd-firmware", false);
-        what.rows.push(disclosure("upd-firmware", format!("Firmware devices ({})", firmware.len()), open));
+        what.rows.push(disclosure(
+            "upd-firmware",
+            format!("Firmware devices ({})", firmware.len()),
+            open,
+        ));
         if open {
             for device in &firmware {
                 what.rows.push(Row {
@@ -5150,11 +5189,15 @@ fn updates() -> Page {
     }
     if total > 0 || !firmware.is_empty() {
         let open = disclosure_open("upd-one", false);
-        what.rows.push(disclosure("upd-one", "Update one part only".into(), open));
+        what.rows
+            .push(disclosure("upd-one", "Update one part only".into(), open));
         if open {
-            what.rows.push(button("upd-one-pacman", "System packages", "Update"));
-            what.rows.push(button("upd-one-bakery", "Bread apps", "Update"));
-            what.rows.push(button("upd-one-firmware", "Firmware", "open:updates"));
+            what.rows
+                .push(button("upd-one-pacman", "System packages", "Update"));
+            what.rows
+                .push(button("upd-one-bakery", "Bread apps", "Update"));
+            what.rows
+                .push(button("upd-one-firmware", "Firmware", "open:updates"));
         }
     }
     p = p.push(what);
@@ -5866,459 +5909,431 @@ fn appshub() -> Page {
     )
 }
 
-fn snapshots() -> Page {
-    let mut p = page(
-        "snapshots",
-        "System",
-        "Snapshots",
-        "BOS saves the system before every update. If something breaks, go back to one of these.",
-    );
-    let (configured, live) = crate::backup::snapshot_available();
-    let mut block = group("System snapshots");
-    if live {
-        block.hint =
-            "Snapshots aren't available in a live session. They start after you install BOS."
-                .into();
-    } else if !configured {
-        block.hint =
-            "Snapshots aren't set up on this system yet. They start after you install BOS.".into();
-    }
-    match crate::backup::snapshots() {
-        Ok(rows) if !rows.is_empty() => {
-            let mut rows = rows;
-            rows.reverse();
-            for snapshot in rows.into_iter().take(5) {
-                block.rows.push(Row {
-                    kind: "line".into(),
-                    id: format!("snapshot-restore-{}", snapshot.number),
-                    label: if snapshot.description.is_empty() {
-                        format!("Snapshot {}", snapshot.number)
-                    } else {
-                        snapshot.description.clone()
-                    },
-                    hint: format!("{} · #{}", snapshot.date, snapshot.number),
-                    action: "Restore".into(),
-                    tag: "confirm".into(),
-                    ..Row::default()
-                });
-                block.rows.push(Row {
-                    kind: "line".into(),
-                    id: format!("snapshot-delete-{}", snapshot.number),
-                    label: format!("Delete snapshot {}", snapshot.number),
-                    hint: "This can't be undone.".into(),
-                    action: "Delete".into(),
-                    tag: "confirm".into(),
-                    ..Row::default()
-                });
-            }
-        }
-        Ok(_) => block.rows.push(Row {
-            kind: "hint".into(),
-            id: "snapshot-none".into(),
-            label: "No snapshots yet. One is taken before every update.".into(),
-            ..Row::default()
-        }),
-        Err(error) => block.rows.push(Row {
-            kind: "hint".into(),
-            id: "snapshot-error".into(),
-            label: format!("Couldn't read snapshots. {error}"),
-            ..Row::default()
-        }),
-    }
-    if configured && !live {
-        block.rows.push(Row {
-            kind: "line".into(),
-            id: "snapshot-create".into(),
-            label: "Take a snapshot now".into(),
-            hint: "Handy before you change something by hand.".into(),
-            action: "Take snapshot".into(),
-            ..Row::default()
-        });
-        block.rows.push(Row {
-            kind: "hint".into(),
-            id: "snapshot-kept".into(),
-            label: "Up to 20 automatic snapshots and 10 important ones are kept, fewer when the disk is getting full.".into(),
-            ..Row::default()
-        });
-    }
-    p.push(block)
-}
-
-fn backup() -> Page {
-    let mut p = page(
-        "backup",
-        "System",
-        "Backup",
-        "Snapshots protect the system, not your home folder. Backups keep copies of your files somewhere else.",
-    );
-    let cfg = crate::backup::load();
-    if !command_exists("restic") {
-        let mut block = group("Back up your files");
-        block.rows.push(Row {
-            kind: "line".into(),
-            id: "backup-install".into(),
-            label: "Set up file backups".into(),
-            hint: "Installs the backup tool (restic). Needs your password.".into(),
-            action: "Set up".into(),
-            primary: true,
-            ..Row::default()
-        });
-        return p.push(block);
-    }
-    let schedule = match crate::backup::schedule().as_str() {
-        "daily" => 1,
-        "weekly" => 2,
-        _ => 0,
-    };
-    let ssh = cfg.repo.starts_with("sftp:");
-    p = p.rows(
-        "Back up your files",
-        vec![
-            Row {
-                kind: "seg".into(),
-                id: "backup-kind".into(),
-                label: "Back up to".into(),
-                options: vec!["A folder or drive".into(), "Another computer".into()],
-                selected: if ssh { 1 } else { 0 },
-                ..Row::default()
-            },
-            Row {
-                kind: "input".into(),
-                id: "backup-repo".into(),
-                label: if ssh {
-                    "Computer and folder".into()
-                } else {
-                    "Folder".into()
-                },
-                hint: if ssh {
-                    "Over SSH, like you@server:/backups/laptop".into()
-                } else if cfg.repo.is_empty() {
-                    "Pick a folder, for example on a USB drive".into()
-                } else {
-                    cfg.repo.clone()
-                },
-                value: cfg.repo.trim_start_matches("sftp:").to_string(),
-                action: "Save".into(),
-                ..Row::default()
-            },
-            Row {
-                kind: "input".into(),
-                id: "backup-password".into(),
-                label: if cfg.has_password {
-                    "Backup password (saved)".into()
-                } else {
-                    "Backup password".into()
-                },
-                hint: "Backups are encrypted with this password. Keep it somewhere safe: without it they can't be read.".into(),
-                value: String::new(),
-                action: "Save".into(),
-                ..Row::default()
-            },
-            Row {
-                kind: "select".into(),
-                id: "backup-schedule".into(),
-                label: "How often".into(),
-                hint: "Missed backups run when you next log in.".into(),
-                value: ["Only when I ask", "Every day", "Every week"][schedule].into(),
-                options: vec!["Only when I ask".into(), "Every day".into(), "Every week".into()],
-                selected: schedule as i32,
-                ..Row::default()
-            },
-            Row {
-                kind: "line".into(),
-                id: "backup-now".into(),
-                label: "Back up now".into(),
-                hint: if cfg.repo.is_empty() {
-                    "Choose where backups go first.".into()
-                } else {
-                    "Only changes since the last backup.".into()
-                },
-                action: "Back up now".into(),
-                primary: true,
-                ..Row::default()
-            },
-        ],
-    );
-    match crate::backup::restic_snapshots() {
-        Ok(rows) if !rows.is_empty() => {
-            let mut block = group("Restore files");
-            block.hint = "Files are copied into bos-restore-<snapshot>, so nothing in your home folder is overwritten.".into();
-            for snapshot in rows {
-                block.rows.push(Row {
-                    kind: "line".into(),
-                    id: format!("restic-check:{}", snapshot.id),
-                    label: format!("Backup {}", snapshot.id),
-                    hint: snapshot.time.clone(),
-                    action: "Preview".into(),
-                    ..Row::default()
-                });
-                block.rows.push(Row {
-                    kind: "line".into(),
-                    id: format!("restic-restore:{}", snapshot.id),
-                    label: format!("Restore backup {}", snapshot.id),
-                    action: "Restore".into(),
-                    tag: "confirm".into(),
-                    ..Row::default()
-                });
-            }
-            p = p.push(block);
-        }
-        Ok(_) => {}
-        Err(error) => {
-            let mut block = group("Restore files");
-            block.rows.push(Row {
-                kind: "hint".into(),
-                id: "backup-error".into(),
-                label: format!("Couldn't read the backup: {error}"),
-                ..Row::default()
-            });
-            p = p.push(block);
-        }
-    }
-    p
-}
-
-fn restore() -> Page {
+fn restore_page() -> Page {
     let mut p = page(
         "restore",
         "System",
         "Backup & restore",
         "Go back to an earlier system, or bring back your files.",
     );
-    let (configured, live) = crate::backup::snapshot_available();
-    let mut snaps = group("System snapshots");
-    snaps.hint = if live {
-        "Snapshots aren't available in a live session. They start after you install BOS.".into()
-    } else if !configured {
-        "Snapshots aren't set up on this system yet, so an update can't be rolled back from one."
-            .into()
-    } else {
-        "Taken before every update and big change, so you can go back.".into()
-    };
-    match crate::backup::snapshots() {
-        Ok(rows) if !rows.is_empty() => {
-            for snapshot in rows {
-                snaps.rows.push(Row {
-                    kind: "line".into(),
-                    id: format!("snap-restore:{}", snapshot.number),
-                    label: snapshot.description,
-                    hint: snapshot.date.clone(),
-                    action: "Restore".into(),
-                    tag: "confirm".into(),
-                    ..Row::default()
-                });
-                snaps.rows.push(Row {
-                    kind: "line".into(),
-                    id: format!("snap:{}", snapshot.number),
-                    label: format!("Delete snapshot {}", snapshot.number),
-                    action: "Delete".into(),
-                    tag: "confirm".into(),
-                    ..Row::default()
-                });
-            }
-        }
-        Ok(_) => snaps.rows.push(Row {
-            kind: "hint".into(),
-            id: "snap-none".into(),
-            label: "No snapshots yet.".into(),
-            ..Row::default()
-        }),
-        Err(error) => snaps.rows.push(Row {
-            kind: "hint".into(),
-            id: "snap-error".into(),
-            label: error,
-            ..Row::default()
-        }),
-    }
-    snaps.rows.push(Row {
-        kind: "leftbutton".into(),
-        id: "snap-create".into(),
-        action: "Take a snapshot now".into(),
-        ..Row::default()
-    });
-    p = p.push(snaps);
+    p.blocks.extend(snapshot_page().blocks);
+    p.blocks.extend(file_backup_page().blocks);
+    p
+}
 
+fn snapshot_page() -> Page {
+    let p = page(
+        "snapshots",
+        "System",
+        "Snapshots",
+        "Go back to an earlier system.",
+    );
+    let mut timeline = group("System snapshots");
+    let (configured, live) = crate::backup::snapshot_available();
+    if live || !configured {
+        timeline.hint = if live {
+            "Snapshots aren't available in a live session. They start after you install BOS."
+        } else {
+            "Snapshots aren't set up on this system yet. They start after you install BOS."
+        }
+        .into();
+        return p.push(timeline);
+    }
+    let mut snapshots = match crate::backup::snapshots() {
+        Ok(snapshots) => snapshots,
+        Err(error) => {
+            timeline
+                .rows
+                .push(row("hint", &format!("Couldn't read snapshots: {error}")));
+            return p.push(timeline);
+        }
+    };
+    timeline.hint = "Taken before updates and big changes, so you can go back.".into();
+    timeline.rows.push(Row {
+        hint: "Current system".into(),
+        ..row("line", "Now")
+    });
+    if snapshots.is_empty() {
+        timeline.rows.push(row(
+            "hint",
+            "No snapshots yet. One is taken before every update.",
+        ));
+    }
+    snapshots.sort_by_key(|snap| std::cmp::Reverse(snap.number.parse::<u64>().unwrap_or_default()));
+    let older = snapshots.len().saturating_sub(5);
+    let show_older = disclosure_open("snap-older", false);
+    for snapshot in snapshots
+        .iter()
+        .take(if show_older { snapshots.len() } else { 5 })
+    {
+        let number = &snapshot.number;
+        timeline.rows.push(Row {
+            kind: "line".into(),
+            hint: format!("{} · #{number}", snapshot.date),
+            tag: "confirm-explicit".into(),
+            detail: format!("Restore snapshot #{number}? Your computer restarts into this system snapshot. Your home files stay unchanged."),
+            ..button(&format!("snap-restore:{number}"), if snapshot.description.is_empty() { "System snapshot" } else { &snapshot.description }, "Restore and restart")
+        });
+    }
+    if older > 0 {
+        timeline.rows.push(button(
+            "snap-older",
+            "Older snapshots",
+            &if show_older {
+                "Hide older".into()
+            } else {
+                format!("Show {older} older")
+            },
+        ));
+    }
+    let more = disclosure_open("snap-more", false);
+    timeline.rows.push(Row {
+        kind: "disclosure".into(),
+        ..button("snap-more", "More", if more { "Hide" } else { "Show" })
+    });
+    if more {
+        timeline.rows.push(Row {
+            hint: "Handy before you change something by hand.".into(),
+            ..button("snap-create", "Take a snapshot now", "Take snapshot")
+        });
+        timeline.rows.push(row("hint", "Up to 20 automatic snapshots and 10 important ones are kept, fewer when the disk is getting full."));
+        for snapshot in snapshots
+            .iter()
+            .take(if show_older { snapshots.len() } else { 5 })
+        {
+            timeline.rows.push(Row {
+                kind: "line".into(),
+                tag: "confirm-explicit".into(),
+                detail: format!(
+                    "Delete snapshot #{}? This can't be undone.",
+                    snapshot.number
+                ),
+                ..button(
+                    &format!("snap-delete:{}", snapshot.number),
+                    &format!("Snapshot #{}", snapshot.number),
+                    "Delete",
+                )
+            });
+        }
+    }
+    p.push(timeline)
+}
+
+#[derive(Clone, Default)]
+struct BackupPanel {
+    ssh: Option<bool>,
+    repo: Option<String>,
+    snapshots: Option<Result<Vec<crate::backup::ResticSnapshot>, String>>,
+    snapshot: Option<String>,
+    target: Option<String>,
+    revision: u64,
+    output: String,
+}
+
+static BACKUP_PANEL: std::sync::LazyLock<Mutex<BackupPanel>> =
+    std::sync::LazyLock::new(|| Mutex::new(BackupPanel::default()));
+
+fn file_backup_page() -> Page {
+    let mut p = page("backup", "System", "Backup", "Snapshots protect the system, not your home folder. Backups keep copies of your files somewhere else.");
     let cfg = crate::backup::load();
-    let repo_set = !cfg.repo.is_empty();
+    if !command_exists("restic") {
+        return p.rows(
+            "Back up your files",
+            vec![Row {
+                hint: "Installs the backup tool (restic). Needs your password.".into(),
+                primary: true,
+                ..button("backup-install", "Set up file backups", "Set up")
+            }],
+        );
+    }
+    let state = BACKUP_PANEL.lock().unwrap().clone();
+    let ssh = state.ssh.unwrap_or_else(|| cfg.repo.starts_with("sftp:"));
+    let repo = state.repo.as_deref().unwrap_or(&cfg.repo);
     let schedule = match crate::backup::schedule().as_str() {
         "daily" => 1,
         "weekly" => 2,
         _ => 0,
     };
-    p = p.rows(
-        "Back up your files",
-        vec![
-            Row {
-                kind: "input".into(),
-                id: "backup-repo".into(),
-                label: "Where backups go".into(),
-                hint: if repo_set {
-                    "An external drive or network folder. Press Enter to change it."
+    let ready = cfg.has_password && crate::backup::valid_repo(repo) && repo == cfg.repo;
+    let mut setup = vec![
+        Row {
+            kind: "seg".into(),
+            options: vec!["A folder or drive".into(), "Another computer".into()],
+            selected: i32::from(ssh),
+            ..button("backup-kind", "Back up to", "")
+        },
+        Row {
+            kind: "input".into(),
+            hint: if ssh {
+                "Over SSH, like you@server:/backups/laptop"
+            } else {
+                "Choose a folder on a drive, or enter an absolute path."
+            }
+            .into(),
+            value: repo.trim_start_matches("sftp:").into(),
+            ..button(
+                "backup-repo",
+                if ssh { "Computer and folder" } else { "Folder" },
+                "Save",
+            )
+        },
+    ];
+    if !ssh {
+        setup.push(button("backup-browse", "Backup folder", "Browse"));
+    }
+    setup.extend([
+        Row {
+            kind: "input".into(),
+            hint: "Keep this encryption password somewhere safe.".into(),
+            ..button(
+                "backup-password",
+                if cfg.has_password {
+                    "Backup password (saved)"
                 } else {
-                    "An absolute path or sftp:user@host:path. Not set up yet."
-                }
-                .into(),
-                value: cfg.repo.clone(),
-                action: "Save".into(),
-                ..Row::default()
-            },
-            Row {
-                kind: "input".into(),
-                id: "backup-password".into(),
-                label: "Repository password".into(),
-                hint: if cfg.has_password {
-                    "A password is saved. Type a new one to replace it."
-                } else {
-                    "Needed to open the backup. Type one and press Enter."
-                }
-                .into(),
-                value: String::new(),
-                action: "Save".into(),
-                ..Row::default()
-            },
-            Row {
-                kind: "select".into(),
-                id: "backup-schedule".into(),
-                label: "Back up automatically".into(),
-                value: ["Off", "Every day", "Every week"][schedule].into(),
-                options: vec!["Off".into(), "Every day".into(), "Every week".into()],
-                ..Row::default()
-            },
-            Row {
-                kind: "line".into(),
-                id: "backup-now".into(),
-                label: "Back up now".into(),
-                hint: "Only changes since the last backup.".into(),
-                action: "Back up now".into(),
-                primary: true,
-                ..Row::default()
-            },
-            Row {
-                kind: "line".into(),
-                id: "backup-init".into(),
-                label: "Prepare a new backup folder".into(),
-                hint: "Run once before the first backup to a new place.".into(),
-                action: "Prepare".into(),
-                ..Row::default()
-            },
-        ],
-    );
-
-    match crate::backup::restic_snapshots() {
-        Ok(rows) if !rows.is_empty() => {
-            let mut block = group("Your files");
-            block.hint = "Backups already in the repository.".into();
-            for snapshot in rows {
-                block.rows.push(Row {
-                    kind: "line".into(),
-                    id: format!("restic:{}", snapshot.id),
-                    label: format!("Backup {}", snapshot.id),
-                    hint: snapshot.time,
-                    action: "Check".into(),
-                    ..Row::default()
+                    "Backup password"
+                },
+                "Save",
+            )
+        },
+        Row {
+            kind: "seg".into(),
+            selected: schedule,
+            options: vec![
+                "Only when I ask".into(),
+                "Every day".into(),
+                "Every week".into(),
+            ],
+            hint: "Missed backups run when you next log in.".into(),
+            ..button("backup-schedule", "How often", "")
+        },
+        Row {
+            enabled: ready,
+            primary: true,
+            hint: "Prepares a new repository on the first backup.".into(),
+            ..button("backup-now", "Back up now", "Back up now")
+        },
+        Row {
+            enabled: ready,
+            ..button("restic-list", "Restore files", "Find backups")
+        },
+    ]);
+    p = p.rows("Back up your files", setup);
+    match state.snapshots {
+        None => {}
+        Some(Err(error)) => p = p.rows("Restore files", vec![row("hint", &error)]),
+        Some(Ok(snapshots)) if snapshots.is_empty() => {
+            p = p.rows(
+                "Restore files",
+                vec![row("hint", "No backups in this repository yet.")],
+            )
+        }
+        Some(Ok(snapshots)) => {
+            let mut restore = Vec::new();
+            for snapshot in snapshots.iter().rev() {
+                let selected = state.snapshot.as_deref() == Some(snapshot.id.as_str());
+                restore.push(Row {
+                    hint: format!("Backup {}", snapshot.id),
+                    enabled: !selected,
+                    ..button(
+                        &format!("restic-pick:{}", snapshot.id),
+                        &snapshot.time,
+                        if selected { "Selected" } else { "Select" },
+                    )
                 });
             }
-            p = p.push(block);
+            if let (Some(snapshot), Some(target)) = (state.snapshot, state.target) {
+                restore.extend([
+                    Row { kind: "input".into(), value: target.clone(), hint: "Use a new or empty folder. Press Enter or Set destination to apply the path.".into(), ..button("restic-target", "Put them in", "Set destination") },
+                    button("restic-browse", "Restore destination", "Browse"),
+                    button("restic-preview", "Preview selected backup", "Preview"),
+                    Row {
+                        kind: "line".into(), primary: true, tag: "confirm-explicit".into(),
+                        detail: format!("Restore files from backup {snapshot} into {target}?"),
+                        ..button(&format!("restic-restore:{}", state.revision), "Restore selected backup", "Restore")
+                    },
+                ]);
+            }
+            p = p.rows("Restore files", restore);
         }
-        _ => {}
+    }
+    if !state.output.is_empty() {
+        p = p.rows("Details", vec![row("hint", &state.output)]);
     }
     p
 }
 
-fn backup_action(id: &str, action: &str) -> Result<(), String> {
-    if id == "backup-install" && action == "action" {
-        return crate::updates::pacman_install(&["restic".into()]);
-    }
-    if id == "backup-kind" && action.starts_with("seg:") {
-        let index = action
-            .trim_start_matches("seg:")
-            .parse::<usize>()
-            .unwrap_or(0);
-        let cfg = crate::backup::load();
-        let bare = cfg.repo.trim_start_matches("sftp:").to_string();
-        let repo = if index == 1 {
-            format!("sftp:{bare}")
-        } else {
-            bare
-        };
-        return crate::backup::save(&repo, None);
-    }
-    if id == "backup-repo" && action.starts_with("input:") {
-        let typed = action.trim_start_matches("input:").trim();
-        let cfg = crate::backup::load();
-        let repo = if cfg.repo.starts_with("sftp:") && !typed.starts_with("sftp:") {
-            format!("sftp:{typed}")
-        } else {
-            typed.to_string()
-        };
-        return crate::backup::save(&repo, None);
-    }
-    if id == "snapshot-create" && action == "action" {
-        crate::backup::create_manual_snapshot()?;
-        return Ok(());
-    }
-    if let Some(number) = id.strip_prefix("snapshot-restore-") {
-        if action == "action" {
-            return crate::backup::restore_snapshot(number);
-        }
-    }
-    if let Some(number) = id.strip_prefix("snapshot-delete-") {
-        if action == "action" {
-            return crate::backup::delete_snapshot(number);
-        }
-    }
-    if let Some(snapshot) = id.strip_prefix("restic-check:") {
-        if action == "action" {
-            let target = crate::backup::default_restore_dir(snapshot);
-            return crate::backup::restic_restore(snapshot, &target, true);
-        }
-    }
-    if let Some(snapshot) = id.strip_prefix("restic-restore:") {
-        if action == "action" {
-            let target = crate::backup::default_restore_dir(snapshot);
-            return crate::backup::restic_restore(snapshot, &target, false);
-        }
-    }
-    if id == "backup-password" && action.starts_with("input:") {
-        let password = action.trim_start_matches("input:");
-        let cfg = crate::backup::load();
-        return crate::backup::save(&cfg.repo, Some(password));
-    }
-    if id == "backup-schedule" && action == "select" {
-        let next = match crate::backup::schedule().as_str() {
-            "off" => "daily",
-            "daily" => "weekly",
-            _ => "off",
-        };
-        return crate::backup::set_schedule(next);
-    }
-    if id == "backup-now" && action == "action" {
-        return crate::backup::restic_backup();
-    }
-    if id == "backup-init" && action == "action" {
-        return crate::backup::restic_init();
-    }
-    if id == "snap-create" && action == "action" {
-        crate::backup::create_manual_snapshot()?;
-        return Ok(());
-    }
-    if let Some(number) = id.strip_prefix("snap-restore:") {
-        if action == "action" {
-            return crate::backup::restore_snapshot(number);
-        }
-    }
-    if let Some(number) = id.strip_prefix("snap:") {
-        if action == "action" {
-            return crate::backup::delete_snapshot(number);
-        }
-    }
-    if let Some(snapshot) = id.strip_prefix("restic:") {
-        if action == "action" {
-            let target = crate::backup::default_restore_dir(snapshot);
-            return crate::backup::restic_restore(snapshot, &target, true);
-        }
-    }
+fn save_backup_repo(repo: &str, password: Option<&str>) -> Result<(), String> {
+    crate::backup::save(repo, password)?;
+    let mut state = BACKUP_PANEL.lock().unwrap();
+    let revision = state.revision + 1;
+    *state = BackupPanel {
+        revision,
+        ..BackupPanel::default()
+    };
     Ok(())
+}
+
+fn backup_panel_action(id: &str, action: &str) -> Result<Option<String>, String> {
+    use crate::backup;
+    if matches!(id, "snap-more" | "snap-older") && action == "action" {
+        let open = disclosure_open(id, false);
+        disclosure_state().lock().unwrap().insert(id.into(), !open);
+    } else if id == "snap-create" && action == "action" {
+        backup::create_manual_snapshot()?;
+        return Ok(Some("Snapshot taken.".into()));
+    } else if let Some(number) = id
+        .strip_prefix("snap-restore:")
+        .filter(|_| action == "confirmed")
+    {
+        backup::restore_snapshot(number)?;
+    } else if let Some(number) = id
+        .strip_prefix("snap-delete:")
+        .filter(|_| action == "confirmed")
+    {
+        backup::delete_snapshot(number)?;
+        return Ok(Some("Snapshot deleted.".into()));
+    } else if id == "backup-kind" && matches!(action, "seg:0" | "seg:1") {
+        let ssh = action == "seg:1";
+        let configured = backup::load();
+        let mut state = BACKUP_PANEL.lock().unwrap();
+        if state
+            .ssh
+            .unwrap_or_else(|| configured.repo.starts_with("sftp:"))
+            != ssh
+        {
+            let revision = state.revision + 1;
+            *state = BackupPanel {
+                ssh: Some(ssh),
+                repo: Some(String::new()),
+                revision,
+                ..BackupPanel::default()
+            };
+        }
+    } else if id == "backup-install" && action == "action" {
+        crate::updates::pacman_install(&["restic".into()])?;
+    } else if let Some(path) = action
+        .strip_prefix("input:")
+        .filter(|_| id == "backup-repo")
+    {
+        let configured = backup::load();
+        let ssh = BACKUP_PANEL
+            .lock()
+            .unwrap()
+            .ssh
+            .unwrap_or_else(|| configured.repo.starts_with("sftp:"));
+        let repo = if ssh {
+            format!("sftp:{}", path.trim().trim_start_matches("sftp:"))
+        } else {
+            path.trim().into()
+        };
+        save_backup_repo(&repo, None)?;
+    } else if id == "backup-browse" && action == "action" {
+        if let Some(folder) = crate::util::choose_folder("Choose a backup folder")? {
+            save_backup_repo(&folder, None)?;
+        }
+    } else if let Some(password) = action
+        .strip_prefix("input:")
+        .filter(|_| id == "backup-password")
+    {
+        let cfg = backup::load();
+        let repo = BACKUP_PANEL
+            .lock()
+            .unwrap()
+            .repo
+            .clone()
+            .unwrap_or(cfg.repo);
+        save_backup_repo(&repo, Some(password))?;
+    } else if let Some(value) = action
+        .strip_prefix("seg:")
+        .filter(|_| id == "backup-schedule")
+    {
+        let schedule = match value {
+            "0" => "off",
+            "1" => "daily",
+            "2" => "weekly",
+            _ => return Err("Unknown backup schedule".into()),
+        };
+        backup::set_schedule(schedule)?;
+    } else if id == "backup-now" && action == "action" {
+        BACKUP_PANEL.lock().unwrap().output.clear();
+        let output = backup::restic_backup()?;
+        let mut state = BACKUP_PANEL.lock().unwrap();
+        state.output = output;
+        // A previously open restore list is refreshed to include this backup.
+        if state.snapshots.is_some() {
+            state.snapshots = Some(backup::restic_snapshots());
+        }
+        return Ok(Some("Backed up.".into()));
+    } else if id == "restic-list" && action == "action" {
+        let snapshots = backup::restic_snapshots();
+        let mut state = BACKUP_PANEL.lock().unwrap();
+        state.snapshot = snapshots
+            .as_ref()
+            .ok()
+            .and_then(|snapshots| snapshots.last())
+            .map(|snapshot| snapshot.id.clone());
+        state.target = state.snapshot.as_deref().map(backup::default_restore_dir);
+        state.snapshots = Some(snapshots);
+        state.revision += 1;
+    } else if let Some(snapshot) = id
+        .strip_prefix("restic-pick:")
+        .filter(|_| action == "action")
+    {
+        let mut state = BACKUP_PANEL.lock().unwrap();
+        state.snapshot = Some(snapshot.into());
+        state.target = Some(backup::default_restore_dir(snapshot));
+        state.revision += 1;
+    } else if id == "restic-target" || id == "restic-browse" {
+        let target = if id == "restic-browse" && action == "action" {
+            crate::util::choose_folder("Choose a new or empty restore folder")?
+        } else {
+            action
+                .strip_prefix("input:")
+                .map(|path| path.trim().to_string())
+        };
+        if let Some(target) = target {
+            if !backup::valid_restore_target(&target) {
+                return Err(
+                    "Choose an absolute folder other than Home or the filesystem root.".into(),
+                );
+            }
+            let mut state = BACKUP_PANEL.lock().unwrap();
+            state.target = Some(target);
+            state.revision += 1;
+        }
+    } else if (id == "restic-preview" && action == "action")
+        || (id.starts_with("restic-restore:") && action == "confirmed")
+    {
+        let dry_run = id == "restic-preview";
+        let mut state = BACKUP_PANEL.lock().unwrap();
+        if !dry_run
+            && id
+                .strip_prefix("restic-restore:")
+                .and_then(|revision| revision.parse::<u64>().ok())
+                != Some(state.revision)
+        {
+            return Err("The backup selection or destination changed. Confirm again.".into());
+        }
+        let snapshot = state.snapshot.clone().ok_or("Select a backup first.")?;
+        let target = state
+            .target
+            .clone()
+            .ok_or("Choose where to restore your files first.")?;
+        state.output.clear();
+        drop(state);
+        let output = backup::restic_restore(&snapshot, &target, dry_run)?;
+        let mut state = BACKUP_PANEL.lock().unwrap();
+        state.output = output;
+        if !dry_run {
+            state.revision += 1;
+        }
+        return Ok(Some(if dry_run {
+            "Preview complete. See Details.".into()
+        } else {
+            format!("Restored into {target}.")
+        }));
+    }
+    Ok(None)
 }
 
 // ---------------------------------------------------------------------- memory
@@ -7464,8 +7479,11 @@ fn startup_action(id: &str, action: &str) -> Result<(), String> {
     if action == "action" && (id == "startup-add-app" || id == "startup-add-command") {
         *startup_form()
             .lock()
-            .unwrap_or_else(|error| error.into_inner()) =
-            Some(if id == "startup-add-app" { "app" } else { "command" });
+            .unwrap_or_else(|error| error.into_inner()) = Some(if id == "startup-add-app" {
+            "app"
+        } else {
+            "command"
+        });
         return Ok(());
     }
     if id == "startup-new-command" && action.starts_with("input:") {
@@ -7480,7 +7498,9 @@ fn startup_action(id: &str, action: &str) -> Result<(), String> {
             enabled: true,
         });
         save_autostart_rows(&rows)?;
-        *startup_form().lock().unwrap_or_else(|error| error.into_inner()) = None;
+        *startup_form()
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = None;
         return Ok(());
     }
     if id == "startup-new-app" && action.starts_with("input:") {
@@ -7506,7 +7526,9 @@ fn startup_action(id: &str, action: &str) -> Result<(), String> {
             enabled: true,
         });
         save_autostart_rows(&rows)?;
-        *startup_form().lock().unwrap_or_else(|error| error.into_inner()) = None;
+        *startup_form()
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = None;
         return Ok(());
     }
     let Some(index) = id.strip_prefix("startup-json:") else {
@@ -8266,7 +8288,8 @@ fn getapps() -> Page {
 
 fn getapps_action(id: &str, action: &str) -> Result<(), String> {
     if id == "app-category" {
-        if let Some((query, _)) = action.strip_prefix("chip:")
+        if let Some((query, _)) = action
+            .strip_prefix("chip:")
             .and_then(|value| value.parse::<usize>().ok())
             .and_then(|index| APP_CATEGORIES.get(index))
         {
@@ -9818,18 +9841,19 @@ fn dispatch_action(page: &str, block: usize, row: usize, action: &str, current: 
         }
         return reloaded;
     }
-    if matches!(page, "snapshots" | "backup") {
+    if matches!(page, "snapshots" | "backup" | "restore" | "restorehub") {
         let id = current
             .blocks
             .get(block)
             .and_then(|b| b.rows.get(row))
             .map(|r| r.id.clone())
             .unwrap_or_default();
-        let error = backup_action(&id, action).err();
+        let status = backup_panel_action(&id, action);
         let mut reloaded = load(page);
-        if let Some(message) = error {
-            reloaded.status = message;
-        }
+        reloaded.status = match status {
+            Ok(message) => message.unwrap_or_default(),
+            Err(message) => message,
+        };
         return reloaded;
     }
     if page == "power" {
@@ -9899,20 +9923,6 @@ fn dispatch_action(page: &str, block: usize, row: usize, action: &str, current: 
         let mut reloaded = load(page);
         if let Some(message) = error {
             reloaded.status = format!("Could not apply that setting: {message}");
-        }
-        return reloaded;
-    }
-    if page == "restore" {
-        let id = current
-            .blocks
-            .get(block)
-            .and_then(|b| b.rows.get(row))
-            .map(|r| r.id.clone())
-            .unwrap_or_default();
-        let error = backup_action(&id, action).err();
-        let mut reloaded = load(page);
-        if let Some(message) = error {
-            reloaded.status = format!("Could not change the backup: {message}");
         }
         return reloaded;
     }

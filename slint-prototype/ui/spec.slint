@@ -1172,11 +1172,19 @@ component SpecRowView inherits VerticalLayout {
                         }
                     }
                 }
-                if data.kind == "input": InputBox {
-                    text: data.value;
-                    secret: data.id == "password" || data.id.ends-with("-password");
-                    box-width: 200px;
-                    accepted(text) => { root.act("input:" + text); }
+                if data.kind == "input": HorizontalLayout {
+                    spacing: 6px;
+                    field := InputBox {
+                        text: data.value;
+                        secret: data.id == "password" || data.id.ends-with("-password");
+                        box-width: 200px;
+                        accepted(text) => { root.act("input:" + text); }
+                    }
+                    if data.id == "restic-target" || data.id.starts-with("backup-"): PillButton {
+                        text: data.action;
+                        small: true;
+                        clicked => { root.act("input:" + field.text); }
+                    }
                 }
             }
         }
