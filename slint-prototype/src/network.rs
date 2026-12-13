@@ -88,7 +88,15 @@ pub fn info() -> Info {
     let ssid = text(
         "nmcli",
         &[
-            "-t", "--escape", "no", "-f", "ACTIVE,SSID", "device", "wifi", "list", "--rescan",
+            "-t",
+            "--escape",
+            "no",
+            "-f",
+            "ACTIVE,SSID",
+            "device",
+            "wifi",
+            "list",
+            "--rescan",
             "no",
         ],
     )
@@ -130,7 +138,10 @@ pub fn parse_networks(text: &str) -> Vec<SavedNetwork> {
     let Ok(doc) = text.parse::<toml_edit::DocumentMut>() else {
         return Vec::new();
     };
-    let Some(entries) = doc.get("networks").and_then(|item| item.as_array_of_tables()) else {
+    let Some(entries) = doc
+        .get("networks")
+        .and_then(|item| item.as_array_of_tables())
+    else {
         return Vec::new();
     };
     entries
@@ -170,12 +181,14 @@ fn write_networks_at(
     // exactly as it is: writing over it would throw away every saved network
     // and every field this editor does not know about.
     let mut doc = match std::fs::read_to_string(path) {
-        Ok(text) if !text.trim().is_empty() => text.parse::<toml_edit::DocumentMut>().map_err(|error| {
-            format!(
-                "{} is not valid TOML, so nothing was saved: {error}",
-                path.display()
-            )
-        })?,
+        Ok(text) if !text.trim().is_empty() => {
+            text.parse::<toml_edit::DocumentMut>().map_err(|error| {
+                format!(
+                    "{} is not valid TOML, so nothing was saved: {error}",
+                    path.display()
+                )
+            })?
+        }
         _ => toml_edit::DocumentMut::new(),
     };
     let previous: Vec<toml_edit::Table> = doc
@@ -186,8 +199,7 @@ fn write_networks_at(
     let mut tables = toml_edit::ArrayOfTables::new();
     for network in networks {
         let old = previous.iter().find(|table| {
-            table.get("ssid").and_then(toml_edit::Item::as_str)
-                == Some(network.ssid.as_str())
+            table.get("ssid").and_then(toml_edit::Item::as_str) == Some(network.ssid.as_str())
         });
         let mut table = toml_edit::Table::new();
         table.insert("ssid", toml_edit::value(&network.ssid));
@@ -268,7 +280,14 @@ pub fn scan() -> Vec<Wifi> {
     let list = text(
         "nmcli",
         &[
-            "-t", "--escape", "no", "-f", "IN-USE,SIGNAL,SECURITY,SSID", "dev", "wifi", "list",
+            "-t",
+            "--escape",
+            "no",
+            "-f",
+            "IN-USE,SIGNAL,SECURITY,SSID",
+            "dev",
+            "wifi",
+            "list",
         ],
     )
     .unwrap_or_default();
@@ -425,12 +444,7 @@ pub fn vpn_toggle(name: &str, up: bool) -> Result<(), String> {
         return Err("invalid connection name".into());
     }
     let out = Command::new("nmcli")
-        .args([
-            "connection",
-            if up { "up" } else { "down" },
-            "id",
-            name,
-        ])
+        .args(["connection", if up { "up" } else { "down" }, "id", name])
         .output()
         .map_err(|error| error.to_string())?;
     if out.status.success() {
@@ -517,7 +531,10 @@ pub fn parse_places(text: &str) -> Vec<Place> {
             name: name.to_string(),
             networks: string_list(item.get("networks")),
             detect: string_list(item.get("detect_ssids")),
-            tailscale: item.get("tailscale").and_then(|v| v.as_bool()).unwrap_or(false),
+            tailscale: item
+                .get("tailscale")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
             include_all: item
                 .get("include_all_known")
                 .and_then(|v| v.as_bool())
@@ -539,7 +556,9 @@ pub fn parse_places(text: &str) -> Vec<Place> {
 pub fn add_place() -> Result<String, String> {
     let path = breadcrumbs_path();
     let text = std::fs::read_to_string(&path).unwrap_or_default();
-    let mut doc = text.parse::<toml_edit::DocumentMut>().map_err(|error| error.to_string())?;
+    let mut doc = text
+        .parse::<toml_edit::DocumentMut>()
+        .map_err(|error| error.to_string())?;
     if !doc.contains_key("profiles") {
         doc["profiles"] = toml_edit::Item::Table(toml_edit::Table::new());
     }
@@ -577,7 +596,9 @@ fn mutate_place(
 ) -> Result<(), String> {
     let path = breadcrumbs_path();
     let text = std::fs::read_to_string(&path).unwrap_or_default();
-    let mut doc = text.parse::<toml_edit::DocumentMut>().map_err(|error| error.to_string())?;
+    let mut doc = text
+        .parse::<toml_edit::DocumentMut>()
+        .map_err(|error| error.to_string())?;
     let profiles = doc
         .get_mut("profiles")
         .and_then(|item| item.as_table_like_mut())
@@ -654,7 +675,9 @@ pub fn remove_place_list(name: &str, key: &str, index: usize) -> Result<(), Stri
 pub fn remove_place(name: &str) -> Result<(), String> {
     let path = breadcrumbs_path();
     let text = std::fs::read_to_string(&path).unwrap_or_default();
-    let mut doc = text.parse::<toml_edit::DocumentMut>().map_err(|error| error.to_string())?;
+    let mut doc = text
+        .parse::<toml_edit::DocumentMut>()
+        .map_err(|error| error.to_string())?;
     if let Some(profiles) = doc
         .get_mut("profiles")
         .and_then(|item| item.as_table_like_mut())
@@ -719,7 +742,9 @@ pub fn rename_place(old: &str, new: &str) -> Result<(), String> {
 pub fn set_default_place(name: &str) -> Result<(), String> {
     let path = breadcrumbs_path();
     let text = std::fs::read_to_string(&path).unwrap_or_default();
-    let mut doc = text.parse::<toml_edit::DocumentMut>().map_err(|error| error.to_string())?;
+    let mut doc = text
+        .parse::<toml_edit::DocumentMut>()
+        .map_err(|error| error.to_string())?;
     if !doc.contains_key("settings") {
         doc["settings"] = toml_edit::Item::Table(toml_edit::Table::new());
     }
@@ -800,7 +825,9 @@ pub fn save_setting(key: &str, value: &str) -> Result<(), String> {
     }
     let path = breadcrumbs_path();
     let text = std::fs::read_to_string(&path).unwrap_or_default();
-    let mut doc = text.parse::<toml_edit::DocumentMut>().map_err(|error| error.to_string())?;
+    let mut doc = text
+        .parse::<toml_edit::DocumentMut>()
+        .map_err(|error| error.to_string())?;
     if !doc.contains_key("settings") {
         doc["settings"] = toml_edit::Item::Table(toml_edit::Table::new());
     }
@@ -808,7 +835,10 @@ pub fn save_setting(key: &str, value: &str) -> Result<(), String> {
         .as_table_like_mut()
         .ok_or("settings is not a table")?;
     if matches!(key, "connect_wait" | "watch_interval") {
-        settings.insert(key, toml_edit::value(value.parse::<i64>().map_err(|_| "not a number")?));
+        settings.insert(
+            key,
+            toml_edit::value(value.parse::<i64>().map_err(|_| "not a number")?),
+        );
     } else {
         settings.insert(key, toml_edit::value(value));
     }
@@ -874,7 +904,10 @@ mod tests {
     #[test]
     fn wifi_rows_merge_bands_and_keep_the_active_ap() {
         let known: HashSet<String> = ["NCC".to_string()].into_iter().collect();
-        let list = parse_wifi(" :90:WPA2:Totally NCC\n*:70:WPA2:NCC\n :82:WPA2:NCC\n", &known);
+        let list = parse_wifi(
+            " :90:WPA2:Totally NCC\n*:70:WPA2:NCC\n :82:WPA2:NCC\n",
+            &known,
+        );
         assert_eq!(list.len(), 2);
         let ncc = list.iter().find(|net| net.ssid == "NCC").unwrap();
         assert!(ncc.active);
@@ -890,7 +923,9 @@ mod tests {
 
     #[test]
     fn vpns_skip_wifi_and_unescape_names() {
-        let list = parse_vpns("Work\\:VPN:vpn:activated:yes\nHome:802-11-wireless:activated\nWG:wireguard:\n");
+        let list = parse_vpns(
+            "Work\\:VPN:vpn:activated:yes\nHome:802-11-wireless:activated\nWG:wireguard:\n",
+        );
         assert_eq!(list.len(), 2);
         assert_eq!(list[0].name, "Work:VPN");
         assert!(list[0].active);

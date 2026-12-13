@@ -70,7 +70,10 @@ fn migrate(text: &str) -> String {
     )
     .unwrap();
     lock.replace_all(&text, |captures: &regex::Captures| {
-        format!("{}{}={}{}", &captures[1], &captures[2], &captures[3], LOCK_CMD)
+        format!(
+            "{}{}={}{}",
+            &captures[1], &captures[2], &captures[3], LOCK_CMD
+        )
     })
     .into_owned()
 }
@@ -132,9 +135,14 @@ pub fn get() -> Settings {
 }
 
 fn validate(settings: &Settings) -> Result<(), String> {
-    if [settings.dim, settings.screen_off, settings.lock, settings.sleep]
-        .into_iter()
-        .any(|value| value > 86400)
+    if [
+        settings.dim,
+        settings.screen_off,
+        settings.lock,
+        settings.sleep,
+    ]
+    .into_iter()
+    .any(|value| value > 86400)
         || !["suspend", "lock", "ignore"].contains(&settings.lid.as_str())
         || !["menu", "suspend", "poweroff", "ignore"].contains(&settings.power_button.as_str())
     {
@@ -150,10 +158,12 @@ pub fn render_idle(text: &str, settings: &Settings) -> String {
     } else {
         migrate(text)
     };
-    for ((_, action), seconds) in ACTIONS
-        .iter()
-        .zip([settings.dim, settings.screen_off, settings.lock, settings.sleep])
-    {
+    for ((_, action), seconds) in ACTIONS.iter().zip([
+        settings.dim,
+        settings.screen_off,
+        settings.lock,
+        settings.sleep,
+    ]) {
         let mut found = false;
         result = idle_regex()
             .replace_all(&result, |captures: &regex::Captures| {
@@ -447,7 +457,10 @@ fn valid_protect_path(path: &Path) -> bool {
     if text.contains("..") || text.contains('\n') || text.contains('\0') || text.contains(' ') {
         return false;
     }
-    let name = path.file_name().and_then(|name| name.to_str()).unwrap_or("");
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("");
     let under_power_supply = text.starts_with("/sys/class/power_supply/");
     let under_ideapad = text.starts_with(&format!("{IDEAPAD_DRIVER_DIR}/"));
     match name {
@@ -599,7 +612,8 @@ mod tests {
 
     #[test]
     fn dead_listener_is_removed_for_never() {
-        let text = "listener {\n timeout = 300\n on-timeout = brightnessctl -c backlight -s set 10%\n}\n";
+        let text =
+            "listener {\n timeout = 300\n on-timeout = brightnessctl -c backlight -s set 10%\n}\n";
         assert_eq!(timeout_of(text, DIM), Some(300));
         let settings = Settings {
             dim: 0,

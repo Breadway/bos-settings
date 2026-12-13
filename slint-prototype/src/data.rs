@@ -120,7 +120,8 @@ pub fn load_home() -> Home {
         backup_ready,
         cache_bytes: {
             let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
-            let package = crate::pagedata::dir_size(&std::path::PathBuf::from("/var/cache/pacman/pkg"));
+            let package =
+                crate::pagedata::dir_size(&std::path::PathBuf::from("/var/cache/pacman/pkg"));
             let app = home
                 .as_ref()
                 .and_then(|home| crate::pagedata::dir_size(&home.join(".cache")));
@@ -129,7 +130,9 @@ pub fn load_home() -> Home {
                 .and_then(|home| crate::pagedata::dir_size(&home.join(".local/share/Trash")));
             match (package, app, trash) {
                 (None, None, None) => None,
-                (package, app, trash) => Some(package.unwrap_or(0) + app.unwrap_or(0) + trash.unwrap_or(0)),
+                (package, app, trash) => {
+                    Some(package.unwrap_or(0) + app.unwrap_or(0) + trash.unwrap_or(0))
+                }
             }
         },
     }
@@ -933,9 +936,7 @@ pub fn wallpapers_by_output() -> Vec<(String, String)> {
         .map(|outputs| {
             outputs
                 .iter()
-                .filter_map(|(output, path)| {
-                    Some((output.clone(), path.as_str()?.to_string()))
-                })
+                .filter_map(|(output, path)| Some((output.clone(), path.as_str()?.to_string())))
                 .collect()
         })
         .unwrap_or_default()

@@ -199,8 +199,7 @@ fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
     std::fs::write(&temp, text).map_err(|error| format!("{}: {error}", temp.display()))?;
     if path.exists() {
         let backup = path.with_extension("toml.bak");
-        std::fs::copy(path, &backup)
-            .map_err(|error| format!("{}: {error}", backup.display()))?;
+        std::fs::copy(path, &backup).map_err(|error| format!("{}: {error}", backup.display()))?;
     }
     std::fs::rename(&temp, path).map_err(|error| {
         let _ = std::fs::remove_file(&temp);
@@ -266,8 +265,7 @@ pub fn save_to(path: &Path, cfg: &Config) -> Result<(), String> {
                 existing
                     .iter()
                     .find(|table| {
-                        table.get("name").and_then(Item::as_str)
-                            == Some(provider.name.as_str())
+                        table.get("name").and_then(Item::as_str) == Some(provider.name.as_str())
                     })
                     .cloned()
             })
@@ -342,8 +340,12 @@ fn socket_path() -> PathBuf {
 fn call(body: serde_json::Value) -> Result<serde_json::Value, String> {
     let timeout = Some(Duration::from_secs(3));
     let stream = UnixStream::connect(socket_path()).map_err(|_| "unavailable".to_string())?;
-    stream.set_read_timeout(timeout).map_err(|e| e.to_string())?;
-    stream.set_write_timeout(timeout).map_err(|e| e.to_string())?;
+    stream
+        .set_read_timeout(timeout)
+        .map_err(|e| e.to_string())?;
+    stream
+        .set_write_timeout(timeout)
+        .map_err(|e| e.to_string())?;
     let mut reader = BufReader::new(stream.try_clone().map_err(|e| e.to_string())?);
     let mut writer = stream;
     let mut id = 0u64;
@@ -510,7 +512,10 @@ command = [\"/usr/bin/hook\"]
         assert!(text.contains("[protection]"));
         assert!(!text.contains("allowed_actions = [\"reclaim_protection\"]"));
         let reloaded = load_from(&path).unwrap();
-        assert_eq!(reloaded.allowed_actions, vec!["cgroup_soft_limit".to_string()]);
+        assert_eq!(
+            reloaded.allowed_actions,
+            vec!["cgroup_soft_limit".to_string()]
+        );
         assert_eq!(
             reloaded.protected,
             vec!["unit:systemd-logind.service".to_string()]

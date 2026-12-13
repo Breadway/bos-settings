@@ -113,7 +113,10 @@ mod tests {
             "apps": {"chat": "banners"},
             "future_key": {"keep": true}
         });
-        let value = preferences.get("dnd").and_then(Value::as_bool).unwrap_or(false);
+        let value = preferences
+            .get("dnd")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         preferences["dnd"] = Value::Bool(!value);
         preferences["apps"]["chat"] = Value::String(next_policy("banners").into());
         assert_eq!(preferences["dnd"], Value::Bool(true));

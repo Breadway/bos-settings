@@ -56,7 +56,10 @@ fn nvidia_ready() -> bool {
 }
 
 fn default_packages() -> Vec<String> {
-    NVIDIA_PACKAGES.iter().map(|name| (*name).to_string()).collect()
+    NVIDIA_PACKAGES
+        .iter()
+        .map(|name| (*name).to_string())
+        .collect()
 }
 
 fn generic_offer() -> Offer {

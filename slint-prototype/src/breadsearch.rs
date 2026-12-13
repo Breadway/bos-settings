@@ -77,7 +77,10 @@ mod tests {
             config::get_bool(&doc, &["power", "enabled"]).unwrap_or(true),
             true
         );
-        assert_eq!(split_list("~/Notes, ~/Projects "), vec!["~/Notes", "~/Projects"]);
+        assert_eq!(
+            split_list("~/Notes, ~/Projects "),
+            vec!["~/Notes", "~/Projects"]
+        );
     }
 
     #[test]

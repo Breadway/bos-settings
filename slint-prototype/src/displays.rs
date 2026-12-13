@@ -61,7 +61,10 @@ fn parse_monitor(row: &serde_json::Value) -> Option<Monitor> {
         y: row.get("y").and_then(|v| v.as_i64()).unwrap_or(0) as i32,
         width: row.get("width").and_then(|v| v.as_u64()).unwrap_or(0) as u32,
         height: row.get("height").and_then(|v| v.as_u64()).unwrap_or(0) as u32,
-        refresh: row.get("refreshRate").and_then(|v| v.as_f64()).unwrap_or(60.0),
+        refresh: row
+            .get("refreshRate")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(60.0),
         scale: row.get("scale").and_then(|v| v.as_f64()).unwrap_or(1.0),
         transform: row.get("transform").and_then(|v| v.as_u64()).unwrap_or(0) as u32,
         vrr: row.get("vrr").and_then(|v| v.as_u64()).unwrap_or(0) as u32,
@@ -70,7 +73,10 @@ fn parse_monitor(row: &serde_json::Value) -> Option<Monitor> {
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .to_string(),
-        disabled: row.get("disabled").and_then(|v| v.as_bool()).unwrap_or(false),
+        disabled: row
+            .get("disabled")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false),
         available_modes: row
             .get("availableModes")
             .and_then(|v| v.as_array())
@@ -133,15 +139,24 @@ pub fn validate(layout: &[Monitor]) -> Result<(), String> {
             return Err(format!("{} has an unusable scale.", monitor.name));
         }
         if monitor.transform > 7 || monitor.vrr > 2 {
-            return Err(format!("{} has an unusable rotation or sync value.", monitor.name));
+            return Err(format!(
+                "{} has an unusable rotation or sync value.",
+                monitor.name
+            ));
         }
     }
     if layout.iter().all(|monitor| monitor.disabled) {
         return Err("At least one display has to stay on.".into());
     }
-    for monitor in layout.iter().filter(|m| !m.disabled && !m.mirror_of.is_empty()) {
+    for monitor in layout
+        .iter()
+        .filter(|m| !m.disabled && !m.mirror_of.is_empty())
+    {
         if !valid_name(&monitor.mirror_of) || monitor.mirror_of == monitor.name {
-            return Err(format!("{} cannot mirror {}.", monitor.name, monitor.mirror_of));
+            return Err(format!(
+                "{} cannot mirror {}.",
+                monitor.name, monitor.mirror_of
+            ));
         }
         match layout.iter().find(|other| other.name == monitor.mirror_of) {
             None => {
@@ -333,7 +348,11 @@ pub fn write_layout(layout: &[Monitor]) -> Result<(), String> {
             String::from_utf8_lossy(&out.stderr)
         );
         if !out.status.success() || !answer.to_ascii_lowercase().contains("ok") {
-            return Err(format!("{} was not applied: {}", monitor.name, answer.trim()));
+            return Err(format!(
+                "{} was not applied: {}",
+                monitor.name,
+                answer.trim()
+            ));
         }
     }
     Ok(())
@@ -378,25 +397,23 @@ pub fn apply(layout: Vec<Monitor>, seconds: u64) -> Result<u64, String> {
     state.pending = Some((id, deadline, previous));
     drop(state);
     let _ = crate::display_rescue::spawn_watchdog(id);
-    std::thread::spawn(move || {
-        loop {
-            std::thread::sleep(Duration::from_millis(500));
-            let mut state = guard().lock().unwrap_or_else(|e| e.into_inner());
-            let Some((pending_id, deadline, previous)) = state.pending.clone() else {
-                return;
-            };
-            if pending_id != id {
-                return;
+    std::thread::spawn(move || loop {
+        std::thread::sleep(Duration::from_millis(500));
+        let mut state = guard().lock().unwrap_or_else(|e| e.into_inner());
+        let Some((pending_id, deadline, previous)) = state.pending.clone() else {
+            return;
+        };
+        if pending_id != id {
+            return;
+        }
+        if now_ms() >= deadline {
+            state.pending = None;
+            drop(state);
+            let _ = write_layout(&previous);
+            if let Some(path) = crate::display_rescue::record_path() {
+                crate::display_rescue::clear_record(&path, id);
             }
-            if now_ms() >= deadline {
-                state.pending = None;
-                drop(state);
-                let _ = write_layout(&previous);
-                if let Some(path) = crate::display_rescue::record_path() {
-                    crate::display_rescue::clear_record(&path, id);
-                }
-                return;
-            }
+            return;
         }
     });
     Ok(id)

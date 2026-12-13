@@ -57,13 +57,11 @@ pub fn read_config(doc: &toml_edit::DocumentMut) -> Config {
         workspace_tag: config::get_bool(doc, &["settings", "workspace_tag"]).unwrap_or(true),
         snooze_options: config::get_str_list_strict(doc, &["settings", "snooze_options"])
             .unwrap_or_else(default_snooze_options),
-        archive_after_days: config::get_i64(doc, &["settings", "archive_after_days"])
-            .unwrap_or(30),
+        archive_after_days: config::get_i64(doc, &["settings", "archive_after_days"]).unwrap_or(30),
         model_path: config::get_str(doc, &["model", "path"]).unwrap_or_default(),
         tokenizer_path: config::get_str(doc, &["model", "tokenizer"]).unwrap_or_default(),
         ollama_enabled: config::get_bool(doc, &["model", "ollama", "enabled"]).unwrap_or(true),
-        ollama_endpoint: config::get_str(doc, &["model", "ollama", "endpoint"])
-            .unwrap_or_default(),
+        ollama_endpoint: config::get_str(doc, &["model", "ollama", "endpoint"]).unwrap_or_default(),
         ollama_model: config::get_str(doc, &["model", "ollama", "model"]).unwrap_or_default(),
         ollama_confidence_threshold: config::get_f64(
             doc,
@@ -166,9 +164,6 @@ mod tests {
         let doc: toml_edit::DocumentMut = "[reminders]\ndefault_morning = \"24:00\"\n"
             .parse()
             .unwrap();
-        assert_eq!(
-            read_config(&doc).reminders_default_morning,
-            DEFAULT_MORNING
-        );
+        assert_eq!(read_config(&doc).reminders_default_morning, DEFAULT_MORNING);
     }
 }

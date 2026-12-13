@@ -65,7 +65,12 @@ fn set_value(css: &str, selector: &str, property: &str, new_value: &str) -> Opti
 }
 
 fn strip_px(value: &str) -> u32 {
-    value.trim().trim_end_matches("px").trim().parse().unwrap_or(0)
+    value
+        .trim()
+        .trim_end_matches("px")
+        .trim()
+        .parse()
+        .unwrap_or(0)
 }
 
 pub fn get_css() -> String {
@@ -109,9 +114,13 @@ pub fn load() -> Style {
         tray_icon_size: get_value(&css, ".tray-btn image", "-gtk-icon-size")
             .map(|value| strip_px(&value))
             .unwrap_or(16),
-        notification_border_radius: get_value(&css, "window.breadbar-notification", "border-radius")
-            .map(|value| strip_px(&value))
-            .unwrap_or(6),
+        notification_border_radius: get_value(
+            &css,
+            "window.breadbar-notification",
+            "border-radius",
+        )
+        .map(|value| strip_px(&value))
+        .unwrap_or(6),
     }
 }
 
@@ -138,7 +147,11 @@ pub fn save(style: &Style) -> Result<bool, String> {
         ),
         (".workspace-btn", "font-size", px(style.workspace_font_size)),
         (".stat-pair", "margin-right", px(style.stat_gap)),
-        (".tray-btn image", "-gtk-icon-size", px(style.tray_icon_size)),
+        (
+            ".tray-btn image",
+            "-gtk-icon-size",
+            px(style.tray_icon_size),
+        ),
         (
             "window.breadbar-notification",
             "border-radius",

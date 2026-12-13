@@ -254,10 +254,7 @@ pub fn write_doc(mut doc: DocumentMut, cfg: &Config) -> DocumentMut {
         "default_timeout_ms",
         value(cfg.notif_default_timeout_ms),
     );
-    notifications.insert(
-        "default_urgency",
-        value(cfg.notif_default_urgency.clone()),
-    );
+    notifications.insert("default_urgency", value(cfg.notif_default_urgency.clone()));
     notifications.insert(
         "notify_send_path",
         value(cfg.notif_notify_send_path.clone()),
@@ -330,7 +327,9 @@ mod tests {
 
     #[test]
     fn writes_nested_power_settings_beside_existing_keys() {
-        let doc = "[adapters.power]\nenabled = false\n".parse::<DocumentMut>().unwrap();
+        let doc = "[adapters.power]\nenabled = false\n"
+            .parse::<DocumentMut>()
+            .unwrap();
         let mut cfg = Config::default();
         cfg.power_poll_interval_secs = 9;
         cfg.adapter_power = true;

@@ -79,15 +79,12 @@ pub fn load_from(path: &Path) -> Result<Config, String> {
     if let Some(font) = get_string(&doc, "font", "family") {
         cfg.font_family = font;
     }
-    if let Some(timeout) = ["input", "security"]
-        .iter()
-        .find_map(|table| {
-            doc.get(table)
-                .and_then(Item::as_table)
-                .and_then(|table| table.get("fail_timeout_ms"))
-                .and_then(Item::as_integer)
-        })
-    {
+    if let Some(timeout) = ["input", "security"].iter().find_map(|table| {
+        doc.get(table)
+            .and_then(Item::as_table)
+            .and_then(|table| table.get("fail_timeout_ms"))
+            .and_then(Item::as_integer)
+    }) {
         cfg.fail_timeout_ms = timeout;
     }
     Ok(cfg)
@@ -158,8 +155,7 @@ fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
     std::fs::write(&temp, text).map_err(|error| format!("{}: {error}", temp.display()))?;
     if path.exists() {
         let backup = path.with_extension("toml.bak");
-        std::fs::copy(path, &backup)
-            .map_err(|error| format!("{}: {error}", backup.display()))?;
+        std::fs::copy(path, &backup).map_err(|error| format!("{}: {error}", backup.display()))?;
     }
     std::fs::rename(&temp, path).map_err(|error| {
         let _ = std::fs::remove_file(&temp);

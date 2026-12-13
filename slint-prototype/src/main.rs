@@ -583,6 +583,7 @@ fn main() -> anyhow::Result<()> {
                             .filter(|w| w.get_page().as_str() == page)
                         {
                             apply_page(&window, data);
+                            parity_marker(&page);
                         }
                         *loaded.lock().unwrap() = page.clone();
                         busy.store(false, std::sync::atomic::Ordering::SeqCst);
@@ -684,6 +685,12 @@ fn main() -> anyhow::Result<()> {
         anyhow::bail!("screenshot failed: {error}");
     }
     Ok(())
+}
+
+fn parity_marker(page: &str) {
+    if std::env::var_os("BOS_SETTINGS_PARITY_MARKER").is_some() {
+        eprintln!("PAGE READY {page}");
+    }
 }
 
 fn page_destination(page: &str) -> &str {

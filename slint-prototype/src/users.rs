@@ -16,9 +16,9 @@ pub fn valid_username(name: &str) -> bool {
     if first != b'_' && !first.is_ascii_lowercase() {
         return false;
     }
-    bytes[1..]
-        .iter()
-        .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(*byte, b'_' | b'-'))
+    bytes[1..].iter().all(|byte| {
+        byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(*byte, b'_' | b'-')
+    })
 }
 
 fn password_problem(password: &str) -> Option<&'static str> {

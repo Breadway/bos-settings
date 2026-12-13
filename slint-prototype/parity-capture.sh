@@ -29,6 +29,7 @@ if [[ ${1:-} != --sandbox ]]; then
         --setenv WLR_RENDERER pixman --setenv WLR_LIBINPUT_NO_DEVICES 1 \
         --setenv GDK_BACKEND wayland --setenv WEBKIT_DISABLE_COMPOSITING_MODE 1 \
         --setenv SLINT_BACKEND winit-software --setenv NO_AT_BRIDGE 1 \
+        --setenv BOS_SETTINGS_PARITY_MARKER 1 \
         /usr/bin/bash -c 'mkdir -m 700 "$HOME" "$XDG_RUNTIME_DIR"; exec dbus-run-session -- bash /tmp/capture --sandbox "$@"' bash "$@" \
         > "$output/session.log" 2>&1
 fi
@@ -78,14 +79,16 @@ export SWAYSOCK=${sockets[0]} WAYLAND_DISPLAY=${wayland[0]##*/}
 
 failed=0
 rendered() {
-    python3 - "$1" <<'PY'
+    python3 - "$1" "$2" <<'PY'
 import sys
 import numpy as np
 from PIL import Image
 
 image = np.asarray(Image.open(sys.argv[1]).convert("L"))
-# The sidebar rail is 64px wide; the content area must not be a flat fill.
-sys.exit(0 if image[:, 64:].std() >= 2 else 1)
+width = int(sys.argv[2])
+# Only the content area: below 900px the sidebar is a 64px rail.
+left = 64 if width < 900 else 236
+sys.exit(0 if image[:, left + 8:].std() >= 2 else 1)
 PY
 }
 for view in "${views[@]}"; do
@@ -122,6 +125,17 @@ for view in "${views[@]}"; do
             fi
             # Give the frontends time to complete asynchronous initial reads.
             sleep 2
+            if [[ $frontend == slint ]]; then
+                for (( attempt=0; attempt<1200; attempt++ )); do
+                    if grep -q "PAGE READY $view" "/tmp/results/$frontend/$name.log"; then break; fi
+                    if ! kill -0 "$app" 2>/dev/null; then break; fi
+                    sleep .1
+                done
+                if ! grep -q "PAGE READY $view" "/tmp/results/$frontend/$name.log"; then
+                    echo "$frontend $name: page load never reported ready" >&2
+                    failed=1
+                fi
+            fi
             for (( attempt=0; attempt<20; attempt++ )); do
                 rect=$(swaymsg -rt get_tree | jq -r --argjson id "$container" \
                     '.. | objects | select(.id? == $id) | .rect | "\(.x),\(.y) \(.width)x\(.height)"')
@@ -134,7 +148,7 @@ for view in "${views[@]}"; do
                 failed=1
             elif timeout 75 bash -c "$(declare -f rendered); for i in {1..240}; do
                     timeout 10 grim -g '$rect' '/tmp/results/$frontend/$name.png' || exit 1
-                    rendered '/tmp/results/$frontend/$name.png' && exit 0
+                    rendered '/tmp/results/$frontend/$name.png' '$width' && exit 0
                     sleep .25
                 done; exit 1"; then
                 echo "Captured $frontend $view at ${width}x1200"

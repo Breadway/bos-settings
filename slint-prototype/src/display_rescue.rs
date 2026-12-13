@@ -100,9 +100,7 @@ pub fn decide(record: Option<&Record>, id: Option<u64>, now: u64, alive: bool) -
         return Decision::Wait(Duration::from_millis(record.deadline_ms - now));
     }
     if alive && now < record.deadline_ms + GRACE_MS {
-        return Decision::Wait(Duration::from_millis(
-            record.deadline_ms + GRACE_MS - now,
-        ));
+        return Decision::Wait(Duration::from_millis(record.deadline_ms + GRACE_MS - now));
     }
     Decision::Restore
 }
@@ -243,7 +241,10 @@ mod tests {
             decide(Some(&held), Some(7), 4_000, false),
             Decision::Wait(Duration::from_millis(6_000))
         );
-        assert_eq!(decide(Some(&held), Some(7), 10_000, false), Decision::Restore);
+        assert_eq!(
+            decide(Some(&held), Some(7), 10_000, false),
+            Decision::Restore
+        );
         assert!(matches!(
             decide(Some(&held), Some(7), 11_000, true),
             Decision::Wait(_)

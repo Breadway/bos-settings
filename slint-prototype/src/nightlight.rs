@@ -263,9 +263,9 @@ fn schedule_for(cfg: &Config) -> Result<Option<(String, String)>, String> {
         "custom" => Ok(Some((cfg.start.clone(), cfg.end.clone()))),
         "sunset" => match todays_sun() {
             Some(sun) => Ok(Some((sun.sunset, sun.sunrise))),
-            None => Err(
-                "Can't work out sunset for this time zone. Use custom hours instead.".into(),
-            ),
+            None => {
+                Err("Can't work out sunset for this time zone. Use custom hours instead.".into())
+            }
         },
         _ => Err("Unknown night light schedule".into()),
     }
@@ -395,10 +395,8 @@ mod tests {
 
     #[test]
     fn save_keeps_the_entry_and_autostart() {
-        let dir = std::env::temp_dir().join(format!(
-            "bos-settings-slint-night-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("bos-settings-slint-night-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let config_path = dir.join("nightlight.toml");
         let autostart = dir.join("hyprsunset.desktop");
@@ -448,10 +446,7 @@ mod tests {
             end: "06:45".into(),
         };
         let schedule = save_config_to(&cfg, &config_path, &autostart, &conf).unwrap();
-        assert_eq!(
-            schedule,
-            Some(("21:30".to_string(), "06:45".to_string()))
-        );
+        assert_eq!(schedule, Some(("21:30".to_string(), "06:45".to_string())));
         let profile = std::fs::read_to_string(&conf).unwrap();
         assert!(profile.starts_with(CONF_HEADER));
         assert!(profile.contains("time = 21:30"));

@@ -108,7 +108,11 @@ pub fn devices(kind: &str) -> Vec<Device> {
                         .and_then(|v| v.as_str())
                         .unwrap_or(&name)
                         .to_string();
-                    let lower = format!("{} {}", name.to_ascii_lowercase(), description.to_ascii_lowercase());
+                    let lower = format!(
+                        "{} {}",
+                        name.to_ascii_lowercase(),
+                        description.to_ascii_lowercase()
+                    );
                     Some(Device {
                         virtual_device: lower.contains("monitor")
                             || lower.contains("loopback")
@@ -125,11 +129,9 @@ pub fn devices(kind: &str) -> Vec<Device> {
 }
 
 pub fn default_device(kind: &str) -> Option<String> {
-    text(&[
-        "get-default-sink"
-            .replace("sink", if kind == "sinks" { "sink" } else { "source" })
-            .as_str(),
-    ])
+    text(&["get-default-sink"
+        .replace("sink", if kind == "sinks" { "sink" } else { "source" })
+        .as_str()])
 }
 
 pub fn set_default(kind: &str, name: &str) -> Result<(), String> {
