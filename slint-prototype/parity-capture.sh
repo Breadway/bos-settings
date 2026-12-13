@@ -25,6 +25,7 @@ if [[ ${1:-} != --sandbox ]]; then
         --setenv XDG_RUNTIME_DIR /tmp/runtime \
         --setenv PARITY_WIDTHS "${PARITY_WIDTHS:-1920 960 860}" \
         --setenv SLINT_ARGS "${SLINT_ARGS:-}" \
+        --setenv SVELTE_SETTLE "${SVELTE_SETTLE:-5}" \
         --setenv WLR_BACKENDS headless --setenv WLR_HEADLESS_OUTPUTS 1 \
         --setenv WLR_RENDERER pixman --setenv WLR_LIBINPUT_NO_DEVICES 1 \
         --setenv GDK_BACKEND wayland --setenv WEBKIT_DISABLE_COMPOSITING_MODE 1 \
@@ -135,6 +136,10 @@ for view in "${views[@]}"; do
                     echo "$frontend $name: page load never reported ready" >&2
                     failed=1
                 fi
+            else
+                # The shipping app has no ready marker; the original harness
+                # used seven seconds for its narrow-width references.
+                sleep "${SVELTE_SETTLE:-5}"
             fi
             for (( attempt=0; attempt<20; attempt++ )); do
                 rect=$(swaymsg -rt get_tree | jq -r --argjson id "$container" \

@@ -145,8 +145,11 @@ fn main() -> anyhow::Result<()> {
                 home.update_count,
             ))));
             apply_home(&window, &home);
+            parity_marker("home");
             apply_appearance(&window, &appearance);
+            parity_marker("appearance");
             apply_about(&window, &about);
+            parity_marker("about");
         });
     });
 

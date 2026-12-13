@@ -2124,16 +2124,6 @@ fn power() -> Page {
     h.arc = ring_arc(info.percent.unwrap_or(0.0));
     p = p.push(h);
     let mut performance = group("Performance");
-    p = p.rows(
-        "Power menu",
-        vec![Row {
-            kind: "line".into(),
-            id: "link-power-menu".into(),
-            label: "Sleep, restart or power off".into(),
-            action: "open:power-menu".into(),
-            ..Row::default()
-        }],
-    );
     performance.rows = vec![
         Row {
             kind: "seg".into(),
@@ -2296,7 +2286,20 @@ fn power() -> Page {
             ..Row::default()
         },
     ];
-    p.push(buttons)
+    p = p.push(buttons);
+    // Not on the shipping page; kept last so it stays reachable without
+    // shifting every section above it.
+    p = p.rows(
+        "Power menu",
+        vec![Row {
+            kind: "line".into(),
+            id: "link-power-menu".into(),
+            label: "Sleep, restart or power off".into(),
+            action: "open:power-menu".into(),
+            ..Row::default()
+        }],
+    );
+    p
 }
 
 fn timeout_options() -> Vec<String> {

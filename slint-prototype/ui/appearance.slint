@@ -232,7 +232,9 @@ export component AppearancePage inherits VerticalLayout {
                 row: Math.floor(index / root.theme-cols);
                 col: Math.mod(index, root.theme-cols);
                 width: root.theme-card-width;
-                height: 143px;
+                // The shipping card is 127px for a builtin theme (its empty
+                // subtitle line is not rendered) and taller with a subtitle.
+                height: card.sub == "" ? 127px : 143px;
                 border-radius: 10px;
                 background: Theme.bg;
                 border-width: 2px;
@@ -262,7 +264,7 @@ export component AppearancePage inherits VerticalLayout {
                             horizontal-alignment: left;
                             overflow: elide;
                         }
-                        Text {
+                        if card.sub != "": Text {
                             text: card.sub;
                             height: 13px;
                             font-family: Theme.body;
