@@ -329,22 +329,25 @@ fn notifications() -> Page {
                 "",
                 prefs.lock_screen,
             ));
-            rows.push(toggle(
-                "sound",
-                "Sound",
-                if prefs.sound_available {
-                    ""
-                } else {
-                    "Install libcanberra to enable notification sounds."
-                },
-                prefs.sound,
-            ));
+            rows.push(Row {
+                enabled: prefs.sound_available,
+                ..toggle(
+                    "sound",
+                    "Sound",
+                    if prefs.sound_available {
+                        ""
+                    } else {
+                        "Install libcanberra to enable notification sounds."
+                    },
+                    prefs.sound,
+                )
+            });
             p = p.rows("Notifications", rows);
             let mut apps: Vec<Row> = prefs
                 .apps
                 .iter()
                 .map(|(name, policy)| Row {
-                    kind: "select".into(),
+                    kind: "choice".into(),
                     id: format!("app:{name}"),
                     label: name.clone(),
                     value: policy_label(policy).into(),
@@ -359,6 +362,9 @@ fn notifications() -> Page {
                 })
                 .collect();
             apps.sort_by(|a, b| a.label.cmp(&b.label));
+            if apps.is_empty() {
+                apps.push(row("hint", "No apps have sent notifications yet. Apps appear here after their first notification."));
+            }
             let mut block = group("Apps");
             block.rows = apps;
             p = p.push(block);
@@ -994,13 +1000,16 @@ fn datetime() -> Page {
         .unwrap_or_default();
     if !zones.is_empty() {
         time_rows.push(Row {
-            kind: "select".into(),
+            kind: "choice".into(),
             id: "tz".into(),
             label: "Time zone".into(),
             value: tz.replace('_', " "),
             detail: tz.clone(),
-            options: zones,
-            selected: 0,
+            options: zones
+                .iter()
+                .map(|zone| zone.replace('_', " "))
+                .collect::<Vec<_>>(),
+            selected: zones.iter().position(|zone| *zone == tz).unwrap_or(0) as i32,
             ..Row::default()
         });
     }
@@ -1015,21 +1024,32 @@ fn datetime() -> Page {
     p = p.rows("Time", time_rows);
     if let Some(locale) = locale_info() {
         let mut lang = Row {
-            kind: "select".into(),
+            kind: "choice".into(),
             id: "language".into(),
             label: "Language".into(),
             value: locale_name(&locale.language),
             detail: locale.language.clone(),
+            selected: locale
+                .locales
+                .iter()
+                .position(|name| *name == locale.language)
+                .unwrap_or(0) as i32,
+            options: locale.locales.clone(),
             ..Row::default()
         };
         lang.options = locale.locales.clone();
         let mut formats = Row {
-            kind: "select".into(),
+            kind: "choice".into(),
             id: "region".into(),
             label: "Formats".into(),
             hint: sample_formats(&locale.region),
             value: locale_name(&locale.region),
             detail: locale.region.clone(),
+            selected: locale
+                .locales
+                .iter()
+                .position(|name| *name == locale.region)
+                .unwrap_or(0) as i32,
             ..Row::default()
         };
         formats.options = locale.locales.clone();
@@ -1046,6 +1066,18 @@ struct LocaleInfo {
     locales: Vec<String>,
     language: String,
     region: String,
+}
+
+/// The keys `localectl set-locale` gets: the language plus every regional
+/// format key, so dates, numbers, money and measurements stay consistent.
+fn locale_args(language: &str, region: &str) -> Vec<String> {
+    vec![
+        format!("LANG={language}"),
+        format!("LC_TIME={region}"),
+        format!("LC_NUMERIC={region}"),
+        format!("LC_MONETARY={region}"),
+        format!("LC_MEASUREMENT={region}"),
+    ]
 }
 
 fn clock_24h() -> bool {
@@ -1068,7 +1100,7 @@ fn datetime_action(id: &str, action: &str, checked: bool) -> Result<(), String> 
             Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
         };
     }
-    if id == "tz" && action == "select" {
+    if id == "tz" && (action == "select" || action.starts_with("seg:")) {
         let zones: Vec<String> = run("timedatectl", &["list-timezones"])
             .map(|text| text.lines().map(str::to_string).collect())
             .unwrap_or_default();
@@ -1080,13 +1112,20 @@ fn datetime_action(id: &str, action: &str, checked: bool) -> Result<(), String> 
             .trim()
             .trim_start_matches("Timezone=")
             .to_string();
-        let index = zones
-            .iter()
-            .position(|zone| zone == &current)
-            .map(|index| (index + 1) % zones.len())
-            .unwrap_or(0);
+        let index = match action
+            .strip_prefix("seg:")
+            .and_then(|index| index.parse::<usize>().ok())
+        {
+            Some(index) => index,
+            None => zones
+                .iter()
+                .position(|zone| zone == &current)
+                .map(|index| (index + 1) % zones.len())
+                .unwrap_or(0),
+        };
+        let zone = zones.get(index).ok_or("unknown time zone")?;
         let out = Command::new("timedatectl")
-            .args(["set-timezone", &zones[index]])
+            .args(["set-timezone", zone])
             .output()
             .map_err(|error| error.to_string())?;
         return if out.status.success() {
@@ -1102,7 +1141,7 @@ fn datetime_action(id: &str, action: &str, checked: bool) -> Result<(), String> 
         crate::config::atomic_write(&path, &body).map_err(|error| error.to_string())?;
         return Ok(());
     }
-    if (id == "language" || id == "region") && action == "select" {
+    if (id == "language" || id == "region") && (action == "select" || action.starts_with("seg:")) {
         let Some(locale) = locale_info() else {
             return Err("locale information is unavailable".into());
         };
@@ -1111,15 +1150,35 @@ fn datetime_action(id: &str, action: &str, checked: bool) -> Result<(), String> 
         } else {
             &locale.region
         };
-        let index = locale
+        let index = match action
+            .strip_prefix("seg:")
+            .and_then(|index| index.parse::<usize>().ok())
+        {
+            Some(index) => index,
+            None => locale
+                .locales
+                .iter()
+                .position(|name| name == current)
+                .map(|index| (index + 1) % locale.locales.len())
+                .unwrap_or(0),
+        };
+        let chosen = locale
             .locales
-            .iter()
-            .position(|name| name == current)
-            .map(|index| (index + 1) % locale.locales.len())
-            .unwrap_or(0);
-        let key = if id == "language" { "LANG" } else { "LC_TIME" };
-        let out = Command::new("localectl")
-            .args(["set-locale", &format!("{key}={}", locale.locales[index])])
+            .get(index)
+            .ok_or("Choose an installed locale")?
+            .clone();
+        let (language, region) = if id == "language" {
+            (chosen, locale.region.clone())
+        } else {
+            (locale.language.clone(), chosen)
+        };
+        // localed owns system persistence; all five region keys move together
+        // or dates, numbers, money and measurements disagree.
+        let args = locale_args(&language, &region);
+        let out = Command::new("pkexec")
+            .arg("localectl")
+            .arg("set-locale")
+            .args(&args)
             .output()
             .map_err(|error| error.to_string())?;
         return if out.status.success() {
@@ -1132,23 +1191,33 @@ fn datetime_action(id: &str, action: &str, checked: bool) -> Result<(), String> 
 }
 
 fn locale_info() -> Option<LocaleInfo> {
-    let out = run("localectl", &["status"])?;
-    let mut language = String::new();
-    let mut region = String::new();
-    for line in out.lines() {
+    // /etc/locale.conf is what localed wrote and does not need a running
+    // localectl or its D-Bus; localectl status only fills gaps.
+    let config = std::fs::read_to_string("/etc/locale.conf").unwrap_or_default();
+    let from_file = |key: &str| {
+        config.lines().find_map(|line| {
+            line.trim()
+                .strip_prefix(&format!("{key}="))
+                .map(|value| value.trim_matches('"').to_string())
+        })
+    };
+    let mut language = from_file("LANG").unwrap_or_default();
+    let mut region = from_file("LC_TIME").unwrap_or_default();
+    let status = run("localectl", &["status"]).unwrap_or_default();
+    for line in status.lines() {
         if let Some(v) = line.trim().strip_prefix("System Locale:") {
             for pair in v.split_whitespace() {
-                if let Some(lang) = pair.strip_prefix("LANG=") {
+                if let Some(lang) = pair.strip_prefix("LANG=").filter(|_| language.is_empty()) {
                     language = lang.to_string();
                 }
-                if let Some(lc) = pair.strip_prefix("LC_TIME=") {
+                if let Some(lc) = pair.strip_prefix("LC_TIME=").filter(|_| region.is_empty()) {
                     region = lc.to_string();
                 }
             }
         }
     }
     if language.is_empty() {
-        return None;
+        language = "C.UTF-8".into();
     }
     if region.is_empty() {
         region = language.clone();
@@ -1181,9 +1250,24 @@ fn locale_name(code: &str) -> String {
 }
 
 fn sample_formats(region: &str) -> String {
-    let _tag = region.split('.').next().unwrap_or(region).replace('_', "-");
-    let out = run("date", &[&format!("+%x")]).unwrap_or_default();
-    format!("{} · sample", out.trim())
+    if region.is_empty() {
+        return "Dates, numbers, currency and measurements.".into();
+    }
+    let date = run("env", &[&format!("LC_ALL={region}"), "date", "+%x"])
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    let number = run(
+        "env",
+        &[&format!("LC_ALL={region}"), "printf", "%'d", "1234"],
+    )
+    .unwrap_or_default()
+    .trim()
+    .to_string();
+    match (date.is_empty(), number.is_empty()) {
+        (false, false) => format!("{date} · {number}"),
+        _ => "Dates, numbers, currency and measurements.".into(),
+    }
 }
 
 // ------------------------------------------------------------------------ a11y
@@ -1277,7 +1361,7 @@ fn a11y() -> Page {
     );
     if kmag {
         p = p.rows(
-            "Magnifier",
+            "Other tools",
             vec![Row {
                 kind: "line".into(),
                 id: "kmag".into(),
@@ -1287,8 +1371,27 @@ fn a11y() -> Page {
                 ..Row::default()
             }],
         );
+    } else {
+        p = p.rows(
+            "Other tools",
+            vec![Row {
+                kind: "line".into(),
+                id: "kmag-install".into(),
+                label: "Magnifier window".into(),
+                hint: "KMag shows a zoomed copy of part of the screen in its own window.".into(),
+                action: "Install".into(),
+                ..Row::default()
+            }],
+        );
     }
     p
+}
+
+/// The zoom level the user last chose, so turning Zoom off and on again
+/// returns to it instead of jumping to a fixed 2x.
+fn last_zoom() -> &'static Mutex<f64> {
+    static LAST: OnceLock<Mutex<f64>> = OnceLock::new();
+    LAST.get_or_init(|| Mutex::new(2.0))
 }
 
 fn set_zoom(factor: f64) -> Result<(), String> {
@@ -7856,8 +7959,22 @@ fn notifications_action(id: &str, action: &str) -> Result<(), String> {
         };
         return crate::notifications::toggle(key);
     }
-    if action == "select" {
+    if action == "select" || action.starts_with("seg:") {
         if let Some(name) = id.strip_prefix("app:") {
+            // The dropdown lists every policy; the cycling writer is also
+            // kept for the older select control.
+            if let Some(index) = action
+                .strip_prefix("seg:")
+                .and_then(|index| index.parse::<usize>().ok())
+            {
+                return crate::notifications::set_app_policy(
+                    name,
+                    ["all", "banners", "history", "off"]
+                        .get(index)
+                        .copied()
+                        .ok_or("Unknown notification policy")?,
+                );
+            }
             return crate::notifications::cycle_app(name);
         }
     }
@@ -8130,7 +8247,11 @@ fn preferences_action(page: &str, id: &str, action: &str) -> Result<(), String> 
                     "reduce-motion" => prefs.reduce_motion = !prefs.reduce_motion,
                     "zoom" => {
                         let zoom = hypr_option("cursor:zoom_factor").unwrap_or(1.0);
-                        return set_zoom(if zoom > 1.0 { 1.0 } else { 2.0 });
+                        if zoom > 1.0 {
+                            *last_zoom().lock().unwrap() = zoom as f64;
+                            return set_zoom(1.0);
+                        }
+                        return set_zoom(last_zoom().lock().unwrap().max(1.5));
                     }
                     "orca" => {
                         let running = Command::new("pgrep")
@@ -8138,6 +8259,9 @@ fn preferences_action(page: &str, id: &str, action: &str) -> Result<(), String> 
                             .output()
                             .map(|out| out.status.success())
                             .unwrap_or(false);
+                        if !running && !crate::util::command_exists("orca") {
+                            crate::updates::pacman_install(&["orca".into()])?;
+                        }
                         let mut command = Command::new("orca");
                         if running {
                             command.arg("--quit");
@@ -8157,9 +8281,13 @@ fn preferences_action(page: &str, id: &str, action: &str) -> Result<(), String> 
                     .map(|_| ())
                     .map_err(|error| error.to_string());
             }
+            if action == "action" && id == "kmag-install" {
+                return crate::updates::pacman_install(&["kmag".into()]);
+            }
             if id == "zoom-level" {
                 if let Some(value) = action.strip_prefix("slider:") {
                     let factor: f64 = value.parse().map_err(|_| "bad zoom".to_string())?;
+                    *last_zoom().lock().unwrap() = factor;
                     return set_zoom(factor);
                 }
             }
@@ -10677,6 +10805,32 @@ mod action_tests {
             super::keyboard_layout_choices("us").len(),
             super::KEYBOARD_LAYOUTS.len()
         );
+    }
+
+    #[test]
+    fn timeout_choices_keep_the_configured_custom_value() {
+        assert_eq!(super::timeout_options(300).len(), 7);
+        assert_eq!(
+            super::timeout_options(470).last().map(String::as_str),
+            Some("470 seconds")
+        );
+    }
+
+    #[test]
+    fn locale_choice_moves_every_regional_key_together() {
+        let args = super::locale_args("en_GB.UTF-8", "en_AU.UTF-8");
+        assert_eq!(args[0], "LANG=en_GB.UTF-8");
+        for key in ["LC_TIME", "LC_NUMERIC", "LC_MONETARY", "LC_MEASUREMENT"] {
+            assert_eq!(
+                args.iter()
+                    .filter(|arg| arg.starts_with(&format!("{key}=")))
+                    .count(),
+                1
+            );
+            assert!(args
+                .iter()
+                .all(|arg| !arg.starts_with(&format!("{key}=")) || arg.ends_with("en_AU.UTF-8")));
+        }
     }
 
     #[test]
