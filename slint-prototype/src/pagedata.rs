@@ -1982,7 +1982,11 @@ fn sound() -> Page {
             );
             continue;
         }
-        let mut block = group(title);
+        let mut block = Block {
+            kind: "picks".into(),
+            title: title.into(),
+            ..Block::default()
+        };
         let selected = devices
             .iter()
             .position(|device| default.as_deref() == Some(device.name.as_str()))
@@ -1991,12 +1995,18 @@ fn sound() -> Page {
         for (index, device) in devices.iter().enumerate() {
             let in_use = index == selected;
             let (name, location) = sound_friendly(device, kind);
+            let icon = match location.as_str() {
+                "Bluetooth" => "bluetooth",
+                "Screen" => "monitor",
+                _ if kind == "sources" => "mic",
+                _ => "volume",
+            };
             let row = Row {
-                kind: "line".into(),
+                kind: "pick".into(),
                 id: format!("pick:{kind}:{}", device.name),
                 label: name,
                 hint: format!("{location}{}", if in_use { " · in use" } else { "" }),
-                action: if in_use { String::new() } else { "Use".into() },
+                icon: crate::icons::commands(icon).into(),
                 checked: in_use,
                 ..Row::default()
             };
@@ -2024,8 +2034,9 @@ fn sound() -> Page {
         }
         if let Some(current) = devices.get(selected) {
             block.rows.push(Row {
-                kind: "slider".into(),
+                kind: "volume".into(),
                 id: format!("vol:{kind}"),
+                icon: crate::icons::commands(if kind == "sources" { "mic" } else { "volume" }).into(),
                 value: if current.mute {
                     "Muted".into()
                 } else {
@@ -2049,10 +2060,11 @@ fn sound() -> Page {
     };
     for stream in &streams {
         apps.rows.push(Row {
-            kind: "slider".into(),
+            kind: "volume".into(),
             id: format!("stream:{}", stream.index),
             label: stream.app.clone(),
             hint: stream.title.clone(),
+            icon: crate::icons::commands("volume").into(),
             value: if stream.mute {
                 "Muted".into()
             } else {

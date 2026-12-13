@@ -188,6 +188,50 @@ component IconTile inherits Rectangle {
     }
 }
 
+// One device card from frontend/src/lib/views/Sound.svelte's `.dev-card.pick`:
+// a 34px icon tile, the short name and where it lives, in a responsive grid.
+component PickCard inherits Rectangle {
+    in property <SpecRow> data;
+    callback picked();
+    min-height: 58px;
+    border-radius: Theme.radius;
+    background: Theme.surface;
+    border-width: 1px;
+    border-color: data.checked ? Theme.accent : Theme.line;
+    HorizontalLayout {
+        padding: 12px;
+        spacing: 10px;
+        alignment: start;
+        VerticalLayout {
+            horizontal-stretch: 0;
+            alignment: center;
+            IconTile { icon: data.icon; tile-size: 34px; tile-radius: 10px; glyph-size: 17px; }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 1px;
+            Text {
+                text: data.label;
+                font-family: Theme.body;
+                color: Theme.fg;
+                font-size: 13.5px;
+                horizontal-alignment: left;
+                wrap: word-wrap;
+            }
+            Text {
+                text: data.hint;
+                font-family: Theme.body;
+                color: Theme.muted;
+                font-size: 12px;
+                horizontal-alignment: left;
+                wrap: word-wrap;
+            }
+        }
+    }
+    TouchArea { clicked => { root.picked(); } }
+}
+
 component Chip inherits Rectangle {
     in property <string> text;
     in property <string> icon: "";
@@ -1001,7 +1045,7 @@ component SpecRowView inherits VerticalLayout {
         }
     }
 
-    if data.kind != "item" && data.kind != "bar" && data.kind != "line" && data.kind != "detail" && data.kind != "hint" && data.kind != "disclosure" && data.kind != "leftbutton" && data.kind != "chips" && data.kind != "tags" && data.kind != "provider" && data.kind != "place" && data.kind != "tagbutton" && data.kind != "user" && data.kind != "user-add" && data.kind != "hint" && data.kind != "empty": HorizontalLayout {
+    if data.kind != "item" && data.kind != "bar" && data.kind != "line" && data.kind != "detail" && data.kind != "hint" && data.kind != "disclosure" && data.kind != "leftbutton" && data.kind != "chips" && data.kind != "tags" && data.kind != "provider" && data.kind != "place" && data.kind != "tagbutton" && data.kind != "user" && data.kind != "user-add" && data.kind != "hint" && data.kind != "empty" && data.kind != "volume": HorizontalLayout {
         width: 100%;
         padding-top: 11px;
         padding-bottom: 11px;
@@ -1163,6 +1207,63 @@ component SpecRowView inherits VerticalLayout {
 
     // frontend/src/lib/components/EmptyState.svelte: a centred icon, a bold
     // title and a wrapped hint, 28px of padding.
+    // The shipping volume line: an icon-only mute button, the range and the
+    // percentage, with the app's name above it in the Apps group.
+    if data.kind == "volume": HorizontalLayout {
+        width: 100%;
+        padding-top: 6px;
+        padding-bottom: 12px;
+        spacing: 10px;
+        if data.label != "": VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 1px;
+            Text {
+                text: data.label;
+                font-family: Theme.body;
+                color: Theme.fg;
+                font-size: 13.5px;
+                horizontal-alignment: left;
+            }
+            if data.hint != "": Text {
+                text: data.hint;
+                font-family: Theme.body;
+                color: Theme.muted;
+                font-size: 12px;
+                horizontal-alignment: left;
+                overflow: elide;
+            }
+        }
+        HorizontalLayout {
+            horizontal-stretch: data.label != "" ? 2 : 1;
+            spacing: 10px;
+            alignment: center;
+            PillButton {
+                icon: data.icon;
+                text: "";
+                small: true;
+                ghost: true;
+                clicked => { root.act("action"); }
+            }
+            AccentSlider {
+                horizontal-stretch: 1;
+                value: data.amount;
+                minimum: data.min;
+                maximum: data.max;
+                changed(v) => { root.act("slider:" + round(v)); }
+            }
+            Text {
+                text: data.value;
+                min-width: 48px;
+                font-family: Theme.body;
+                color: Theme.muted;
+                font-size: 12px;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+            }
+        }
+    }
+
     if data.kind == "empty": VerticalLayout {
         padding-top: 28px;
         padding-bottom: 28px;
@@ -1411,6 +1512,33 @@ export component SpecPage inherits VerticalLayout {
                     col: Math.mod(row-index, cols);
                     width: card-width;
                     row-action(a) => { root.act(index, row-index, a); }
+                }
+            }
+
+            if block.kind == "picks": GroupBox {
+                title: block.title;
+                hint: block.hint;
+                grid := GridLayout {
+                    spacing: 8px;
+                    // The group's inner width: the page width minus 16px of
+                    // padding on each side. Reading self.width here would make
+                    // the layout depend on itself.
+                    property <length> inner: max(0px, root.width - 32px);
+                    property <int> cols: max(1, Math.floor((inner / 1px + 8) / 190));
+                    property <length> card-width: (inner - (cols - 1) * 8px) / cols;
+                    for row[row-index] in block.rows: PickCard {
+                        visible: row.kind == "pick";
+                        data: row;
+                        width: grid.card-width;
+                        row: Math.floor(row-index / grid.cols);
+                        col: Math.mod(row-index, grid.cols);
+                        picked => { root.act(index, row-index, "action"); }
+                    }
+                }
+                for row[row-index] in block.rows: SpecRowView {
+                    visible: row.kind != "pick";
+                    data: row;
+                    act(a) => { root.act(index, row-index, a); }
                 }
             }
 
