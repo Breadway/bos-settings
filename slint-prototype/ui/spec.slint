@@ -451,6 +451,7 @@ component SpecRowView inherits VerticalLayout {
     property <bool> editing-account: false;
     property <bool> confirming-removal: false;
     property <bool> confirming-action: false;
+    property <string> confirmation-id;
     width: 100%;
     spacing: 0px;
     alignment: start;
@@ -686,7 +687,10 @@ component SpecRowView inherits VerticalLayout {
                     primary: data.primary;
                     enabled: data.enabled;
                     clicked => {
-                        if data.tag == "confirm" || data.tag == "confirm-aur" { root.confirming-action = true; }
+                        if data.tag == "confirm" || data.tag == "confirm-aur" || data.tag == "confirm-explicit" {
+                            root.confirmation-id = data.id;
+                            root.confirming-action = true;
+                        }
                         else { root.act("action"); }
                     }
                 }
@@ -705,13 +709,13 @@ component SpecRowView inherits VerticalLayout {
         }
     }
 
-    if root.confirming-action: VerticalLayout {
+    if root.confirming-action && data.id == root.confirmation-id && data.enabled: VerticalLayout {
         padding: 12px;
         spacing: 6px;
         Text {
             text: data.tag == "confirm-aur"
                 ? "AUR packages contain community build scripts. Continue to interactive PKGBUILD review?"
-                : "Continue with this action? It cannot be undone here.";
+                : data.detail != "" ? data.detail : "Continue with this action? It cannot be undone here.";
             color: Theme.fg;
             wrap: word-wrap;
         }
@@ -719,7 +723,13 @@ component SpecRowView inherits VerticalLayout {
             alignment: start;
             spacing: 8px;
             PillButton { text: "Cancel"; clicked => { root.confirming-action = false; } }
-            PillButton { text: "Continue"; clicked => { root.confirming-action = false; root.act("action"); } }
+            PillButton {
+                text: data.tag == "confirm-explicit" ? data.action : "Continue";
+                clicked => {
+                    root.confirming-action = false;
+                    root.act(data.tag == "confirm-explicit" ? "confirmed" : "action");
+                }
+            }
         }
     }
 

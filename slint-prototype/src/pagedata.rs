@@ -1639,251 +1639,380 @@ fn storage() -> Page {
         "Storage",
         "See what is using space, and clear what you don't need.",
     );
-    let (total, used) = disk_usage("/");
-    let available = total.saturating_sub(used);
-    let pct = if total > 0 {
-        used as f32 / total as f32
-    } else {
-        0.0
-    };
-    let mut card = hero(
-        &format!("{} free", size(Some(available))),
-        &format!(
-            "This computer · {} of {} used",
-            size(Some(used)),
-            size(Some(total))
-        ),
-    );
-    card.amount = pct;
-    p = p.push(card);
-    let system_bytes: Option<u64> = ["/usr", "/etc", "/var", "/opt", "/boot"]
-        .iter()
-        .map(|dir| dir_size(&PathBuf::from(dir)))
-        .sum();
-    let files_bytes = dir_size(&home_dir());
-    let snapshots_bytes = dir_size(&PathBuf::from("/.snapshots"));
-    p = p.rows(
-        "Where space goes",
-        vec![
-            Row {
-                kind: "value".into(),
-                id: "breakdown-system".into(),
-                label: "System directories".into(),
-                value: size(system_bytes),
-                ..Row::default()
-            },
-            Row {
-                kind: "value".into(),
-                id: "breakdown-files".into(),
-                label: "Your files".into(),
-                value: size(files_bytes),
-                ..Row::default()
-            },
-            Row {
-                kind: "value".into(),
-                id: "breakdown-snapshots".into(),
-                label: "System snapshots".into(),
-                value: size(snapshots_bytes),
-                ..Row::default()
-            },
-        ],
-    );
-    let package_cache = dir_size(&PathBuf::from("/var/cache/pacman/pkg"));
-    let app_cache = dir_size(&home_dir().join(".cache"));
-    let trash = dir_size(&home_dir().join(".local/share/Trash"));
-    let mut free = vec![
-        Row {
-            kind: "item".into(),
-            id: "package-cache".into(),
-            label: "Old package downloads".into(),
-            hint: format!(
-                "{} · BOS keeps the last 3 versions of each package.",
-                size(package_cache)
+    let state = STORAGE.lock().unwrap().clone();
+    let [packages_size, cache_size, trash_size] = *STORAGE_SIZES
+        .lock()
+        .unwrap()
+        .get_or_insert_with(storage_sizes);
+    let mut source = None;
+    let mut root_used = None;
+    for path in [PathBuf::from("/"), home_dir()] {
+        let Some((device, total, used, available)) = disk_usage(&path) else {
+            p = p.push(note(&format!(
+                "Could not read disk usage for {}.",
+                path.display()
+            )));
+            continue;
+        };
+        if source.as_ref() == Some(&device) {
+            continue;
+        }
+        let location = if path == std::path::Path::new("/") {
+            root_used = Some(used);
+            "This computer"
+        } else {
+            path.to_str().unwrap_or("Home")
+        };
+        source = Some(device);
+        let pct = if total == 0 {
+            0.0
+        } else {
+            100.0 * used as f32 / total as f32
+        };
+        let mut card = hero(
+            &format!("{} free", size(Some(available))),
+            &format!(
+                "{location} · {} of {} used",
+                size(Some(used)),
+                size(Some(total))
             ),
-            action: "Clean".into(),
-            ..Row::default()
-        },
+        );
+        card.amount = pct;
+        card.arc = ring_arc(pct);
+        p = p.push(card);
+        if pct > 85.0 {
+            p = p.push(note("Getting full. Clearing the items below can help."));
+        }
+    }
+    let mut free = vec![
+        cleanup_row(
+            "package-cache",
+            "Old package downloads",
+            &format!(
+                "{} · BOS keeps the last 3 versions of each package.",
+                size(packages_size)
+            ),
+            "Clean",
+        ),
         Row {
-            kind: "item".into(),
-            id: "app-cache".into(),
-            label: "App caches".into(),
-            hint: format!("{} · apps rebuild these when needed.", size(app_cache)),
-            action: "Review".into(),
-            ..Row::default()
-        },
-        Row {
-            kind: "item".into(),
-            id: "trash".into(),
-            label: "Trash".into(),
-            hint: size(trash),
-            action: "Empty".into(),
-            ..Row::default()
-        },
-        Row {
-            kind: "item".into(),
-            id: "unused".into(),
-            label: "Unused packages".into(),
-            hint: "Installed to support apps that are gone now.".into(),
-            action: "Review".into(),
-            ..Row::default()
+            hint: format!("{} · apps rebuild these when needed.", size(cache_size)),
+            ..button("app-cache", "App caches", "Review")
         },
     ];
-    free.retain(|_| true);
-    let mut caches: Vec<(String, u64)> = std::fs::read_dir(home_dir().join(".cache"))
-        .map(|entries| {
-            entries
-                .flatten()
-                .filter_map(|entry| {
-                    let path = entry.path();
-                    if !path.is_dir() {
-                        return None;
-                    }
-                    let bytes = dir_size(&path)?;
-                    (bytes >= 1024 * 1024).then(|| {
-                        (
-                            path.file_name()
-                                .map(|name| name.to_string_lossy().to_string())
-                                .unwrap_or_default(),
-                            bytes,
-                        )
-                    })
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    caches.sort_by(|a, b| b.1.cmp(&a.1));
-    for (name, bytes) in caches.into_iter().take(8) {
-        free.push(Row {
-            kind: "line".into(),
-            id: format!("cache:{name}"),
-            label: format!("{name} cache"),
-            hint: format!("{} · close the app before cleaning it", size(Some(bytes))),
-            action: "Clean".into(),
-            ..Row::default()
-        });
+    if let Some(caches) = state.caches {
+        if caches.is_empty() {
+            free.push(row("hint", "No app caches found."));
+        }
+        for (name, bytes) in caches {
+            let mut cache =
+                cleanup_row(&format!("cache:{name}"), &name, &size(Some(bytes)), "Clean");
+            cache
+                .detail
+                .push_str(" Close the app first. It will rebuild its cache when needed.");
+            free.push(cache);
+        }
+        free.push(button("cache-open", "App cache folder", "Open"));
     }
+    let mut trash = cleanup_row("trash", "Trash", &size(trash_size), "Empty");
+    trash.enabled = trash_size != Some(0);
+    free.push(trash);
     free.push(Row {
-        kind: "line".into(),
-        id: "storage-refresh".into(),
-        label: "Refresh".into(),
-        action: "Refresh".into(),
-        ..Row::default()
+        hint: "Installed to support apps that are gone now.".into(),
+        ..button("unused", "Unused packages", "Review")
     });
-    free.push(Row {
-        kind: "line".into(),
-        id: "storage-open".into(),
-        label: "Open your files".into(),
-        action: "Open".into(),
-        ..Row::default()
-    });
+    if let Some(packages) = state.unused {
+        if packages.is_empty() {
+            free.push(row("hint", "Nothing unused."));
+        } else {
+            for package in packages {
+                free.push(Row {
+                    kind: "check".into(),
+                    id: format!("unused:{package}"),
+                    checked: state.selected.contains(&package),
+                    label: package,
+                    ..Row::default()
+                });
+            }
+            let count = state.selected.len();
+            free.push(Row {
+                enabled: count != 0,
+                detail: format!("Remove these unused dependencies? {}. Only the selected packages will be removed.", state.selected.join(", ")),
+                ..cleanup_row(&format!("unused-remove:{}", state.revision), "Unused dependencies", "", &format!("Remove {count} selected"))
+            });
+        }
+    }
     p = p.rows("Free up space", free);
-    p
+    let mut breakdown = vec![button("breakdown", "Measure folders", "Measure")];
+    if let Some(entries) = state.breakdown {
+        for (label, bytes) in entries {
+            breakdown.push(Row {
+                value: if label == "System snapshots"
+                    && bytes
+                        .zip(root_used)
+                        .is_some_and(|(bytes, used)| bytes > used)
+                {
+                    "Shared with the system".into()
+                } else {
+                    size(bytes)
+                },
+                ..row("value", label)
+            });
+        }
+        breakdown.push(row("hint", "Snapshots share space with the system, so these numbers overlap. Folders only the system can read aren't counted."));
+    }
+    p.rows("Where space goes", breakdown).rows(
+        "",
+        vec![
+            button("storage-refresh", "Refresh storage", "Refresh"),
+            button("storage-open", "Open your files", "Open"),
+        ],
+    )
+}
+
+#[derive(Clone, Default)]
+struct StorageReview {
+    unused: Option<Vec<String>>,
+    selected: Vec<String>,
+    revision: u64,
+    caches: Option<Vec<(String, u64)>>,
+    breakdown: Option<[(&'static str, Option<u64>); 3]>,
+}
+
+static STORAGE: std::sync::LazyLock<Mutex<StorageReview>> =
+    std::sync::LazyLock::new(|| Mutex::new(StorageReview::default()));
+
+static STORAGE_SIZES: Mutex<Option<[Option<u64>; 3]>> = Mutex::new(None);
+
+fn storage_sizes() -> [Option<u64>; 3] {
+    let data = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .unwrap_or_else(|| home_dir().join(".local/share"));
+    [
+        PathBuf::from("/var/cache/pacman/pkg"),
+        cache_home(),
+        data.join("Trash"),
+    ]
+    .map(|path| {
+        if path.exists() {
+            dir_size(&path)
+        } else {
+            Some(0)
+        }
+    })
+}
+
+fn cleanup_row(id: &str, label: &str, hint: &str, action: &str) -> Row {
+    Row {
+        kind: "line".into(),
+        hint: hint.into(),
+        tag: "confirm-explicit".into(),
+        detail: format!(
+            "{action} {label}? This permanently deletes these files and cannot be undone."
+        ),
+        ..button(id, label, action)
+    }
+}
+
+fn cache_home() -> PathBuf {
+    std::env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .unwrap_or_else(|| home_dir().join(".cache"))
+}
+
+fn cache_entries() -> Result<Vec<(String, u64)>, String> {
+    let entries = match std::fs::read_dir(cache_home()) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error.to_string()),
+    };
+    let mut caches: Vec<_> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            if !entry.file_type().ok()?.is_dir() || !valid_cache_name(&name) {
+                return None;
+            }
+            let bytes = dir_size(&entry.path())?;
+            (bytes >= 1024 * 1024).then_some((name, bytes))
+        })
+        .collect();
+    caches.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    Ok(caches)
+}
+
+fn valid_cache_name(name: &str) -> bool {
+    !name.is_empty()
+        && name != "."
+        && name != ".."
+        && name.len() <= 255
+        && !name.contains(['/', '\\', '\0', '\n', '\t'])
+}
+
+fn unused_dependencies() -> Result<Vec<String>, String> {
+    let out = Command::new("pacman")
+        .arg("-Qdtq")
+        .output()
+        .map_err(|error| error.to_string())?;
+    if !(out.status.success() || out.status.code() == Some(1) && out.stderr.is_empty()) {
+        return Err(crate::util::fail_output(
+            &out,
+            "Reviewing unused dependencies",
+        ));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter(|name| crate::util::valid_pkg_name(name))
+        .map(String::from)
+        .collect())
+}
+
+fn validate_unused(selected: &[String], current: &[String]) -> Result<(), String> {
+    if selected.is_empty()
+        || selected.len() > 500
+        || selected
+            .iter()
+            .any(|name| !crate::util::valid_pkg_name(name) || !current.contains(name))
+    {
+        return Err("Review the current unused dependency list before removing packages.".into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn unused_removal_requires_confirmation_and_current_valid_selection() {
+    let current = vec!["a".into(), "b".into()];
+    assert!(validate_unused(&["b".into()], &current).is_ok());
+    assert!(validate_unused(&[], &current).is_err());
+    assert!(validate_unused(&["installed".into()], &current).is_err());
+    assert!(validate_unused(&["--help".into()], &["--help".into()]).is_err());
+    assert!(validate_unused(&vec!["a".into(); 501], &current).is_err());
+    // A normal row click must return without querying or invoking pacman.
+    assert!(storage_action("unused-remove:0", "action").is_ok());
+    assert!(storage_action("unused-remove:18446744073709551615", "confirmed").is_err());
 }
 
 fn storage_action(id: &str, action: &str) -> Result<(), String> {
-    if action != "action" {
-        return Ok(());
-    }
-    if let Some(name) = id.strip_prefix("cache:") {
-        if name.is_empty() || name.contains(['/', '\\']) || name == ".." {
-            return Err("That cache name is not usable".into());
-        }
-        return std::fs::remove_dir_all(home_dir().join(".cache").join(name))
-            .map_err(|error| error.to_string());
-    }
-    if id == "storage-open" {
-        return Command::new("xdg-open")
-            .arg(home_dir())
-            .spawn()
-            .map(|_| ())
-            .map_err(|error| error.to_string());
-    }
-    if id == "storage-refresh" {
-        return Ok(());
-    }
-    match id {
-        "package-cache" => {
-            let out = Command::new("paccache")
-                .arg("-r")
-                .output()
-                .map_err(|error| error.to_string())?;
-            if out.status.success() {
-                Ok(())
+    if let Some(package) = id.strip_prefix("unused:").filter(|_| action == "toggle") {
+        let mut state = STORAGE.lock().unwrap();
+        if state
+            .unused
+            .as_ref()
+            .is_some_and(|list| list.iter().any(|name| name == package))
+        {
+            if let Some(index) = state.selected.iter().position(|name| name == package) {
+                state.selected.remove(index);
             } else {
-                Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+                state.selected.push(package.to_string());
             }
+            state.revision += 1;
         }
-        "app-cache" => Command::new("xdg-open")
-            .arg(home_dir().join(".cache"))
-            .spawn()
-            .map(|_| ())
-            .map_err(|error| error.to_string()),
-        "trash" => {
-            let base = home_dir().join(".local/share/Trash");
-            for folder in ["files", "info"] {
-                let dir = base.join(folder);
-                if let Ok(entries) = std::fs::read_dir(&dir) {
-                    for entry in entries.flatten() {
-                        let path = entry.path();
-                        if path.is_dir() {
-                            let _ = std::fs::remove_dir_all(&path);
-                        } else {
-                            let _ = std::fs::remove_file(&path);
-                        }
-                    }
-                }
-            }
-            Ok(())
-        }
-        "unused" => {
-            let out = Command::new("pacman")
-                .arg("-Qtdq")
-                .output()
-                .map_err(|error| error.to_string())?;
-            let packages: Vec<String> = String::from_utf8_lossy(&out.stdout)
-                .lines()
-                .map(str::trim)
-                .filter(|name| !name.is_empty())
-                .map(str::to_string)
-                .collect();
-            if packages.is_empty() {
-                return Err("there are no unused packages".into());
-            }
-            if packages
-                .iter()
-                .any(|name| !crate::util::valid_pkg_name(name))
-            {
-                return Err("pacman listed a package name this app will not remove".into());
-            }
-            return Command::new("kitty")
-                .args(["-e", "pkexec", "pacman", "-R", "--noconfirm", "--"])
-                .args(&packages)
-                .spawn()
-                .map(|_| ())
-                .map_err(|error| error.to_string());
-        }
-        _ => Ok(()),
+        return Ok(());
     }
+    if let Some(revision) = id
+        .strip_prefix("unused-remove:")
+        .filter(|_| action == "confirmed")
+    {
+        let selected = {
+            let state = STORAGE.lock().unwrap();
+            if revision.parse::<u64>().ok() != Some(state.revision) {
+                return Err("Selection changed. Review the packages again.".into());
+            }
+            state.selected.clone()
+        };
+        validate_unused(&selected, &unused_dependencies()?)?;
+        let mut args = vec!["pacman", "-R", "--noconfirm", "--"];
+        args.extend(selected.iter().map(String::as_str));
+        write("pkexec", &args)?;
+        *STORAGE_SIZES.lock().unwrap() = None;
+        let mut state = STORAGE.lock().unwrap();
+        state.selected.clear();
+        state.revision += 1;
+        state.unused = unused_dependencies().ok();
+        return Ok(());
+    }
+    match (id, action) {
+        ("unused", "action") => {
+            let packages = unused_dependencies();
+            let mut state = STORAGE.lock().unwrap();
+            state.selected.clear();
+            state.revision += 1;
+            state.unused = None;
+            state.unused = Some(packages?);
+        }
+        ("app-cache", "action") => STORAGE.lock().unwrap().caches = Some(cache_entries()?),
+        ("breakdown", "action") => {
+            let system = ["/usr", "/etc", "/var", "/opt", "/boot"]
+                .iter()
+                .map(|dir| dir_size(&PathBuf::from(dir)))
+                .sum();
+            let entries = [
+                ("System directories", system),
+                ("Your files", dir_size(&home_dir())),
+                ("System snapshots", dir_size(&PathBuf::from("/.snapshots"))),
+            ];
+            STORAGE.lock().unwrap().breakdown = Some(entries);
+        }
+        ("storage-open" | "cache-open", "action") => {
+            Command::new("xdg-open")
+                .arg(if id == "storage-open" {
+                    home_dir()
+                } else {
+                    cache_home()
+                })
+                .spawn()
+                .map_err(|error| error.to_string())?;
+        }
+        ("storage-refresh", "action") => {
+            let mut state = STORAGE.lock().unwrap();
+            if state.caches.is_some() {
+                state.caches = Some(cache_entries()?);
+            }
+        }
+        ("package-cache", "confirmed") => write("pkexec", &["paccache", "-r", "-k", "3"])?,
+        ("trash", "confirmed") => write("gio", &["trash", "--empty"])?,
+        (id, "confirmed") if id.starts_with("cache:") => {
+            let name = &id["cache:".len()..];
+            if !valid_cache_name(name) {
+                return Err("That cache name is not usable".into());
+            }
+            let path = cache_home().join(name);
+            if !std::fs::symlink_metadata(&path)
+                .map_err(|error| error.to_string())?
+                .is_dir()
+            {
+                return Err("That cache is no longer a directory".into());
+            }
+            std::fs::remove_dir_all(path).map_err(|error| error.to_string())?;
+            STORAGE.lock().unwrap().caches = Some(cache_entries()?);
+        }
+        _ => {}
+    }
+    if action == "confirmed" || id == "storage-refresh" {
+        *STORAGE_SIZES.lock().unwrap() = None;
+    }
+    Ok(())
 }
 
-fn disk_usage(path: &str) -> (u64, u64) {
-    let out = Command::new("df")
-        .args(["-B1", "--output=size,used", path])
-        .output();
-    if let Ok(o) = out {
-        let text = String::from_utf8_lossy(&o.stdout);
-        let fields: Vec<u64> = text
-            .lines()
-            .nth(1)
-            .unwrap_or("")
-            .split_whitespace()
-            .filter_map(|v| v.parse().ok())
-            .collect();
-        if fields.len() >= 2 {
-            return (fields[0], fields[1]);
-        }
-    }
-    (0, 0)
+fn disk_usage(path: &std::path::Path) -> Option<(String, u64, u64, u64)> {
+    let output = run(
+        "df",
+        &[
+            "-B1",
+            "--output=source,size,used,avail",
+            "--",
+            path.to_str()?,
+        ],
+    )?;
+    let mut columns = output.lines().nth(1)?.split_whitespace();
+    Some((
+        columns.next()?.into(),
+        columns.next()?.parse().ok()?,
+        columns.next()?.parse().ok()?,
+        columns.next()?.parse().ok()?,
+    ))
 }
 
 pub(crate) fn dir_size(path: &PathBuf) -> Option<u64> {
