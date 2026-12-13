@@ -45,3 +45,6 @@ graphify-out/
 .cargo/
 .dev-deps/
 dev-deps.lock.txt
+
+# Python bytecode from parity tooling
+__pycache__/

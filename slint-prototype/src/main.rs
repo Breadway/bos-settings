@@ -55,6 +55,34 @@ mod tests {
 
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().collect();
+    if let Some(position) = args
+        .iter()
+        .position(|arg| arg == "--dump-page" || arg == "--dump-pages")
+    {
+        let all = args[position] == "--dump-pages";
+        let requested = if all {
+            None
+        } else {
+            Some(
+                args.get(position + 1)
+                    .ok_or_else(|| anyhow::anyhow!("--dump-page needs a page id"))?
+                    .as_str(),
+            )
+        };
+        let ids: Vec<String> = match requested {
+            Some(id) => vec![page_destination(id).to_string()],
+            None => nav_items(0)
+                .iter()
+                .map(|item| item.id.to_string())
+                .collect(),
+        };
+        let mut pages = serde_json::Map::new();
+        for id in ids {
+            pages.insert(id.clone(), serde_json::to_value(pagedata::load(&id))?);
+        }
+        println!("{}", serde_json::to_string_pretty(&pages)?);
+        return Ok(());
+    }
     if args.iter().any(|arg| arg == "--scheduled-backup") {
         return backup::scheduled_backup().map_err(anyhow::Error::msg);
     }

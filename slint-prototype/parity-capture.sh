@@ -23,6 +23,8 @@ if [[ ${1:-} != --sandbox ]]; then
         --clearenv --setenv PATH /usr/bin:/bin --setenv LANG C.UTF-8 \
         --setenv HOME /tmp/home --setenv USER parity \
         --setenv XDG_RUNTIME_DIR /tmp/runtime \
+        --setenv PARITY_WIDTHS "${PARITY_WIDTHS:-1920 960 860}" \
+        --setenv SLINT_ARGS "${SLINT_ARGS:-}" \
         --setenv WLR_BACKENDS headless --setenv WLR_HEADLESS_OUTPUTS 1 \
         --setenv WLR_RENDERER pixman --setenv WLR_LIBINPUT_NO_DEVICES 1 \
         --setenv GDK_BACKEND wayland --setenv WEBKIT_DISABLE_COMPOSITING_MODE 1 \
@@ -38,7 +40,7 @@ if [[ ${HOME:-} != /tmp/home || ${XDG_RUNTIME_DIR:-} != /tmp/runtime \
     exit 2
 fi
 
-widths=(1920 960 860)
+widths=(${PARITY_WIDTHS:-1920 960 860})
 views=("$@")
 if (( ${#views[@]} == 0 )); then
     views=(home network bluetooth sharing displays sound power mouse keyboard printers
@@ -75,13 +77,28 @@ done
 export SWAYSOCK=${sockets[0]} WAYLAND_DISPLAY=${wayland[0]##*/}
 
 failed=0
+rendered() {
+    python3 - "$1" <<'PY'
+import sys
+import numpy as np
+from PIL import Image
+
+image = np.asarray(Image.open(sys.argv[1]).convert("L"))
+# The sidebar rail is 64px wide; the content area must not be a flat fill.
+sys.exit(0 if image[:, 64:].std() >= 2 else 1)
+PY
+}
 for view in "${views[@]}"; do
     for width in "${widths[@]}"; do
         for frontend in svelte slint; do
             name="$view-$width"
             binary=/tmp/bos-settings
-            if [[ $frontend == slint ]]; then binary+=-slint; fi
-            "$binary" --page "$view" > "/tmp/results/$frontend/$name.log" 2>&1 &
+            extra=()
+            if [[ $frontend == slint ]]; then
+                binary+=-slint
+                read -r -a extra <<< "${SLINT_ARGS:-}"
+            fi
+            "$binary" "${extra[@]}" --page "$view" > "/tmp/results/$frontend/$name.log" 2>&1 &
             app=$!
             container=
             for (( attempt=0; attempt<120; attempt++ )); do
@@ -115,9 +132,14 @@ for view in "${views[@]}"; do
             if [[ $rect != "0,0 ${width}x1200" ]]; then
                 echo "$frontend $name: compositor reported unexpected geometry: $rect" >&2
                 failed=1
-            elif timeout 10 grim -g "$rect" "/tmp/results/$frontend/$name.png"; then
+            elif timeout 75 bash -c "$(declare -f rendered); for i in {1..240}; do
+                    timeout 10 grim -g '$rect' '/tmp/results/$frontend/$name.png' || exit 1
+                    rendered '/tmp/results/$frontend/$name.png' && exit 0
+                    sleep .25
+                done; exit 1"; then
                 echo "Captured $frontend $view at ${width}x1200"
             else
+                echo "$frontend $name: content never rendered" >&2
                 failed=1
             fi
             kill "$app"

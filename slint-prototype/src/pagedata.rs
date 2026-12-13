@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::{Mutex, OnceLock};
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize)]
 pub struct Row {
     pub kind: String,
     pub id: String,
@@ -63,7 +63,7 @@ impl Default for Row {
     }
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, serde::Serialize)]
 pub struct Block {
     pub kind: String,
     pub title: String,
@@ -85,7 +85,7 @@ pub struct Block {
     pub chip: i32,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, serde::Serialize)]
 pub struct Page {
     pub id: String,
     pub crumb: String,
