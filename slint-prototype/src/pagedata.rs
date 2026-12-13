@@ -1442,6 +1442,10 @@ struct AutostartRow {
 /// The same hypr/autostart.json the shipping page edits.
 fn autostart_rows() -> Vec<AutostartRow> {
     let text = std::fs::read_to_string(autostart_json_path()).unwrap_or_default();
+    parse_autostart(&text)
+}
+
+fn parse_autostart(text: &str) -> Vec<AutostartRow> {
     let value: serde_json::Value = text.parse().unwrap_or(serde_json::Value::Null);
     value
         .get("extra")
@@ -1459,6 +1463,11 @@ fn autostart_rows() -> Vec<AutostartRow> {
 }
 
 fn save_autostart_rows(rows: &[AutostartRow]) -> Result<(), String> {
+    crate::config::atomic_write(&autostart_json_path(), &autostart_body(rows)?)
+        .map_err(|error| error.to_string())
+}
+
+fn autostart_body(rows: &[AutostartRow]) -> Result<String, String> {
     let extra: Vec<serde_json::Value> = rows
         .iter()
         .map(|row| {
@@ -1469,9 +1478,8 @@ fn save_autostart_rows(rows: &[AutostartRow]) -> Result<(), String> {
             })
         })
         .collect();
-    let body = serde_json::to_string_pretty(&serde_json::json!({ "extra": extra }))
-        .map_err(|error| error.to_string())?;
-    crate::config::atomic_write(&autostart_json_path(), &body).map_err(|error| error.to_string())
+    serde_json::to_string_pretty(&serde_json::json!({ "extra": extra }))
+        .map_err(|error| error.to_string())
 }
 
 /// "gtk-launch org.gnome.Nautilus.desktop" -> "org.gnome.Nautilus";
@@ -10146,25 +10154,22 @@ mod action_tests {
 #[cfg(test)]
 mod startup_tests {
     #[test]
-    fn toggling_hidden_keeps_the_entry() {
-        let dir =
-            std::env::temp_dir().join(format!("bos-settings-slint-startup-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("thing.desktop");
-        std::fs::write(
-            &path,
-            "[Desktop Entry]\nType=Application\nName=Thing\nExec=thing\n",
-        )
-        .unwrap();
-        let id = format!("startup:{}", path.display());
-        super::startup_action(&id, "toggle").unwrap();
-        let text = std::fs::read_to_string(&path).unwrap();
-        assert!(text.contains("Hidden=true"));
-        assert!(text.contains("Exec=thing"));
-        super::startup_action(&id, "toggle").unwrap();
-        let text = std::fs::read_to_string(&path).unwrap();
-        assert!(!text.contains("Hidden=true"));
-        let _ = std::fs::remove_dir_all(&dir);
+    fn autostart_entries_round_trip_with_their_state() {
+        let text = r#"{"extra": [
+            {"command": "gtk-launch org.gnome.Nautilus.desktop", "label": "Files", "enabled": true},
+            {"command": "breadhelp --autostart", "label": "Bread help", "enabled": false}
+        ]}"#;
+        let rows = super::parse_autostart(text);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].label, "Files");
+        assert!(rows[0].enabled);
+        assert!(!rows[1].enabled);
+        let body = super::autostart_body(&rows).unwrap();
+        let again = super::parse_autostart(&body);
+        assert_eq!(again.len(), 2);
+        assert_eq!(again[0].command, rows[0].command);
+        assert_eq!(again[1].enabled, false);
+        assert!(super::parse_autostart("not json").is_empty());
     }
 }
 
