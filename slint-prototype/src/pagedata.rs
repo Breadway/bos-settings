@@ -210,7 +210,7 @@ fn toggle(id: &str, label: &str, hint: &str, on: bool) -> Row {
     }
 }
 
-fn button(id: &str, label: &str, action: &str) -> Row {
+pub(crate) fn button(id: &str, label: &str, action: &str) -> Row {
     Row {
         kind: "button".into(),
         id: id.into(),
@@ -7017,12 +7017,37 @@ fn memory() -> Page {
     p.push(recent)
 }
 
-const KEYBOARD_LAYOUTS: [(&str, &str); 6] = [
+const KEYBOARD_LAYOUTS: [(&str, &str); 31] = [
     ("us", "English (US)"),
     ("gb", "English (UK)"),
     ("de", "German"),
     ("fr", "French"),
     ("es", "Spanish"),
+    ("it", "Italian"),
+    ("pt", "Portuguese"),
+    ("nl", "Dutch"),
+    ("se", "Swedish"),
+    ("no", "Norwegian"),
+    ("dk", "Danish"),
+    ("fi", "Finnish"),
+    ("pl", "Polish"),
+    ("cz", "Czech"),
+    ("sk", "Slovak"),
+    ("hu", "Hungarian"),
+    ("ro", "Romanian"),
+    ("gr", "Greek"),
+    ("tr", "Turkish"),
+    ("ru", "Russian"),
+    ("ua", "Ukrainian"),
+    ("jp", "Japanese"),
+    ("kr", "Korean"),
+    ("cn", "Chinese"),
+    ("br", "Portuguese (Brazil)"),
+    ("ca", "English (Canada)"),
+    ("ch", "German (Switzerland)"),
+    ("be", "Belgian"),
+    ("at", "German (Austria)"),
+    ("ie", "English (Ireland)"),
     ("dvorak", "Dvorak"),
 ];
 
@@ -7048,114 +7073,9 @@ fn keyboard_layout_choices(current: &str) -> Vec<(&str, &str)> {
     choices
 }
 
-fn edit_binds(
-    mut change: impl FnMut(&mut serde_json::Value) -> Result<(), String>,
-) -> Result<(), String> {
-    let path = config_dir().join("hypr/binds.json");
-    let text = std::fs::read_to_string(&path).map_err(|error| error.to_string())?;
-    let mut root: serde_json::Value =
-        serde_json::from_str(&text).map_err(|error| error.to_string())?;
-    change(&mut root)?;
-    let body = serde_json::to_string_pretty(&root).map_err(|error| error.to_string())?;
-    crate::config::atomic_write(&path, &body).map_err(|error| error.to_string())?;
-    crate::util::hypr_reload();
-    Ok(())
-}
-
 fn keyboard_action(id: &str, action: &str, checked: bool) -> Result<(), String> {
-    if let Some(label) = id.strip_prefix("bind-mods:") {
-        if action.starts_with("input:") {
-            let mods: Vec<String> = action
-                .trim_start_matches("input:")
-                .split_whitespace()
-                .map(|modifier| modifier.to_uppercase())
-                .collect();
-            if mods
-                .iter()
-                .any(|modifier| !["SUPER", "SHIFT", "CTRL", "ALT"].contains(&modifier.as_str()))
-            {
-                return Err("Modifiers are SUPER, SHIFT, CTRL and ALT".into());
-            }
-            return edit_binds(|root| {
-                let binds = root
-                    .get_mut("bindings")
-                    .and_then(|value| value.as_array_mut())
-                    .ok_or("binds.json has no bindings list")?;
-                let bind = binds
-                    .iter_mut()
-                    .find(|bind| bind.get("label").and_then(|v| v.as_str()) == Some(label))
-                    .ok_or("that shortcut is no longer in the file")?;
-                bind["mods"] = serde_json::Value::Array(
-                    mods.iter()
-                        .map(|m| serde_json::Value::String(m.clone()))
-                        .collect(),
-                );
-                Ok(())
-            });
-        }
-    }
-    if let Some(label) = id.strip_prefix("bind-remove:") {
-        if action == "action" {
-            return edit_binds(|root| {
-                let binds = root
-                    .get_mut("bindings")
-                    .and_then(|value| value.as_array_mut())
-                    .ok_or("binds.json has no bindings list")?;
-                binds.retain(|bind| bind.get("label").and_then(|v| v.as_str()) != Some(label));
-                Ok(())
-            });
-        }
-    }
-    if id == "bind-add" && action.starts_with("input:") {
-        let text = action.trim_start_matches("input:");
-        let mut parts = text.split('|').map(str::trim);
-        let label = parts.next().unwrap_or("");
-        let key = parts.next().unwrap_or("");
-        let command = parts.next().unwrap_or("");
-        if label.is_empty() || key.is_empty() || command.is_empty() {
-            return Err("Use Label | KEY | command".into());
-        }
-        return edit_binds(|root| {
-            let binds = root
-                .get_mut("bindings")
-                .and_then(|value| value.as_array_mut())
-                .ok_or("binds.json has no bindings list")?;
-            binds.push(serde_json::json!({
-                "action": "exec",
-                "command": command,
-                "key": key,
-                "label": label,
-                "category": "apps",
-            }));
-            Ok(())
-        });
-    }
-    if let Some(label) = id.strip_prefix("bind-key:") {
-        if let Some(key) = action.strip_prefix("input:") {
-            let key = key.trim();
-            if key.is_empty() || key.chars().any(char::is_whitespace) {
-                return Err("type one key name, like RETURN or bracketright".into());
-            }
-            let path = config_dir().join("hypr/binds.json");
-            let text = std::fs::read_to_string(&path).map_err(|error| error.to_string())?;
-            let mut root: serde_json::Value =
-                serde_json::from_str(&text).map_err(|error| error.to_string())?;
-            let Some(bindings) = root.get_mut("bindings").and_then(|v| v.as_array_mut()) else {
-                return Err("binds.json has no bindings list".into());
-            };
-            let Some(bind) = bindings
-                .iter_mut()
-                .find(|bind| bind.get("label").and_then(|value| value.as_str()) == Some(label))
-            else {
-                return Err("that shortcut is no longer in the file".into());
-            };
-            bind["key"] = serde_json::Value::String(key.to_string());
-            let body = serde_json::to_string_pretty(&root).map_err(|error| error.to_string())?;
-            crate::config::atomic_write(&path, &body).map_err(|error| error.to_string())?;
-            crate::util::hypr_reload();
-            return Ok(());
-        }
-        return Ok(());
+    if id.starts_with("shortcut-") {
+        return crate::shortcuts::action(id, action);
     }
     if let Some(index) = action
         .strip_prefix("seg:")
@@ -9415,24 +9335,7 @@ fn keyboard() -> Page {
         }],
     );
 
-    let mut keys = group("Shortcuts");
-    keys.hint = "Every shortcut on this computer, grouped by what it does.".into();
-    // The shipping page filters this table by category. Here the shortcuts are
-    // one list, so there is no filter control: an inert chip row (there used to
-    // be two, drawn twice and wired to nothing) is worse than none.
-    keys.rows = keybind_rows()
-        .into_iter()
-        .chain(std::iter::once(Row {
-            kind: "input".into(),
-            id: "bind-add".into(),
-            label: "Add a shortcut".into(),
-            hint: "Label | KEY | command, like Files | SUPER E | breadbox".into(),
-            value: String::new(),
-            action: "Add".into(),
-            ..Row::default()
-        }))
-        .collect();
-    p = p.push(keys);
+    p.blocks.extend(crate::shortcuts::blocks());
 
     let ime_status = crate::ime::status();
     let mut ime = group("Input method");
@@ -9495,71 +9398,6 @@ fn keyboard() -> Page {
         });
     }
     p.rows("Packages", package_rows)
-}
-
-fn keybind_rows() -> Vec<Row> {
-    let path = config_dir().join("hypr/binds.json");
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return vec![Row {
-            kind: "hint".into(),
-            id: "no-binds".into(),
-            label: "No shortcuts set up.".into(),
-            ..Row::default()
-        }];
-    };
-    let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) else {
-        return Vec::new();
-    };
-    let Some(items) = json.get("bindings").and_then(|b| b.as_array()) else {
-        return Vec::new();
-    };
-    items
-        .iter()
-        .filter_map(|b| {
-            let label = b.get("label").and_then(|v| v.as_str())?;
-            let key = b.get("key").and_then(|v| v.as_str()).unwrap_or("");
-            let mods = b
-                .get("mods")
-                .and_then(|v| v.as_array())
-                .map(|m| {
-                    m.iter()
-                        .filter_map(|v| v.as_str())
-                        .collect::<Vec<_>>()
-                        .join(" ")
-                })
-                .unwrap_or_default();
-            let keys = format!("{mods} {key}").trim().to_uppercase();
-            Some((
-                label.to_string(),
-                Row {
-                    kind: "input".into(),
-                    id: format!("bind-key:{label}"),
-                    label: label.into(),
-                    hint: format!("{keys} · type a new key and press Enter"),
-                    value: key.to_string(),
-                    action: "Set".into(),
-                    ..Row::default()
-                },
-                Row {
-                    kind: "input".into(),
-                    id: format!("bind-mods:{label}"),
-                    label: "Modifiers".into(),
-                    hint: "SUPER, SUPER SHIFT, or empty for none.".into(),
-                    value: mods.to_uppercase(),
-                    action: "Save".into(),
-                    ..Row::default()
-                },
-                Row {
-                    kind: "line".into(),
-                    id: format!("bind-remove:{label}"),
-                    label: "Remove shortcut".into(),
-                    action: "Remove".into(),
-                    ..Row::default()
-                },
-            ))
-        })
-        .flat_map(|(_, key, mods, remove)| [key, mods, remove])
-        .collect()
 }
 
 pub fn to_blocks(page: Page) -> Vec<crate::SpecBlock> {

@@ -34,6 +34,7 @@ mod pagedata;
 mod power_settings;
 mod prefs;
 mod service;
+mod shortcuts;
 mod sound;
 mod theme;
 mod updates;

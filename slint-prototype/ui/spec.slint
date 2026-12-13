@@ -1195,7 +1195,7 @@ component SpecRowView inherits VerticalLayout {
                         }
                     }
                 }
-                if data.kind == "input": HorizontalLayout {
+                if data.kind == "input" || data.kind == "shortcut-key": HorizontalLayout {
                     spacing: 6px;
                     field := InputBox {
                         text: data.value;
@@ -1203,10 +1203,34 @@ component SpecRowView inherits VerticalLayout {
                         box-width: 200px;
                         accepted(text) => { root.act("input:" + text); }
                     }
-                    if data.id == "restic-target" || data.id.starts-with("backup-") || data.id.starts-with("box-name:") || data.id == "password" || data.id == "saved-query" || data.id.starts-with("sn-"): PillButton {
+                    if data.id == "restic-target" || data.id.starts-with("backup-") || data.id.starts-with("box-name:") || data.id == "password" || data.id == "saved-query" || data.id.starts-with("sn-") || data.id.starts-with("shortcut-"): PillButton {
                         text: data.action;
                         small: true;
                         clicked => { root.act("input:" + field.text); }
+                    }
+                    if data.kind == "shortcut-key": HorizontalLayout {
+                        capture := FocusScope {
+                            width: 0px;
+                            height: 0px;
+                            key-pressed(event) => {
+                                if event.text == Key.Escape {
+                                    self.clear-focus();
+                                    return accept;
+                                }
+                                if event.text == Key.Shift || event.text == Key.Control || event.text == Key.Alt || event.text == Key.Meta || event.text == Key.ShiftR || event.text == Key.ControlR || event.text == Key.MetaR {
+                                    return accept;
+                                }
+                                let name = event.text == Key.Return ? "Return" : event.text == Key.Tab ? "Tab" : event.text == Key.Space ? "Space" : event.text == Key.Backspace ? "BackSpace" : event.text == Key.Delete ? "Delete" : event.text;
+                                self.clear-focus();
+                                root.act("capture:" + (event.modifiers.meta ? "SUPER " : "") + (event.modifiers.control ? "CTRL " : "") + (event.modifiers.alt ? "ALT " : "") + (event.modifiers.shift ? "SHIFT " : "") + name);
+                                return accept;
+                            }
+                        }
+                        PillButton {
+                            text: capture.has-focus ? "Press keys…" : "Capture";
+                            small: true;
+                            clicked => { capture.focus(); }
+                        }
                     }
                 }
             }
@@ -1241,13 +1265,17 @@ component SpecRowView inherits VerticalLayout {
     if data.kind == "multiline": VerticalLayout {
         spacing: 8px;
         padding: 4px;
-        editor := TextEdit { text: data.value; height: 200px; }
+        private property <bool> editing-options: data.tag != "shortcut";
+        editor := TextEdit { text: data.value; height: editing-options ? 200px : 0px; visible: editing-options; }
         HorizontalLayout {
             alignment: start;
             PillButton {
-                text: data.action;
+                text: editing-options ? data.action : "Edit action and options";
                 small: true;
-                clicked => { root.act("input:" + editor.text); }
+                clicked => {
+                    if editing-options { root.act("input:" + editor.text); }
+                    else { editing-options = true; }
+                }
             }
         }
     }
