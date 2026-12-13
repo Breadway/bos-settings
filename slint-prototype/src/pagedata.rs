@@ -373,7 +373,7 @@ fn notifications() -> Page {
         "History and appearance",
         vec![
             button("history", "Notification history", "Open history"),
-            button("theme", "Notification appearance", "Choose a theme"),
+            button("theme", "Notification appearance", "open:appearance"),
         ],
     )
 }
@@ -497,6 +497,7 @@ fn sharing() -> Page {
         } else {
             "Get LocalSend".into()
         },
+        tag: if localsend { "" } else { "open:getapps" }.into(),
         ..Row::default()
     });
     let mut phone = item(
@@ -524,15 +525,17 @@ fn sharing() -> Page {
         });
     }
     if ssh_installed {
-        remote.push(toggle(
-            "ssh",
-            "Remote login (SSH)",
-            "Lets you open a terminal on this computer from another one. Asks for your password.",
-            ssh_running,
-        ));
+        remote.push(Row {
+            kind: "line".into(),
+            hint: "Open a terminal on this computer from another one. Asks for your password.".into(),
+            tag: if ssh_running { "" } else { "confirm-explicit" }.into(),
+            detail: "Enable remote login? Other computers can try to log in using SSH. Firewall rules still apply.".into(),
+            ..button(if ssh_running { "ssh-disable" } else { "ssh-enable" }, "Remote login (SSH)", if ssh_running { "Disable" } else { "Enable" })
+        });
     }
     let mut firewall = item("firewall", "", "Firewall", "Choose what can connect in.");
-    firewall.action = "Open".into();
+    firewall.action = "open:privacy".into();
+    firewall.tag = "open:privacy".into();
     remote.push(firewall);
     p = p.rows("Remote login", remote);
 
@@ -620,19 +623,22 @@ fn defaults() -> Page {
             }
         }
         let options = default_app_options(mimes);
+        let mut choices = vec!["Not set".to_string()];
+        choices.extend(options.iter().map(|(_, name)| name.clone()));
         let selected = options
             .iter()
             .position(|(desktop, _)| desktop == &value)
-            .map(|index| index as i32)
-            .unwrap_or(-1);
+            .map(|index| index as i32 + 1)
+            .unwrap_or(0);
         rows.push(Row {
-            kind: "select".into(),
+            kind: "choice".into(),
             id: format!("cat:{id}"),
             label: (*label).into(),
+            hint: "Applies as you change it.".into(),
             value: desktop_name(&value),
             detail: value,
             selected,
-            options: options.into_iter().map(|(_, name)| name).collect(),
+            options: choices,
             ..Row::default()
         });
     }
@@ -708,12 +714,18 @@ fn default_app_options(mimes: &[&str]) -> Vec<(String, String)> {
 }
 
 fn defaults_action(id: &str, action: &str) -> Result<(), String> {
-    if action != "select" {
-        return Ok(());
-    }
     let Some(category) = id.strip_prefix("cat:") else {
         return Ok(());
     };
+    let index: usize = match action.strip_prefix("seg:") {
+        Some(index) => index.parse().map_err(|_| "Unknown app choice")?,
+        // The old cycling control is kept working for any row still using it.
+        None if action == "select" => 1,
+        None => return Ok(()),
+    };
+    if index == 0 {
+        return Ok(());
+    }
     let path = config_dir().join("mimeapps.list");
     let text = std::fs::read_to_string(&path).unwrap_or_default();
     let mimes = default_mimes(category);
@@ -732,12 +744,27 @@ fn defaults_action(id: &str, action: &str) -> Result<(), String> {
             }
         })
         .unwrap_or_default();
-    let index = options
-        .iter()
-        .position(|(desktop, _)| desktop == &current)
-        .map(|index| (index + 1) % options.len())
-        .unwrap_or(0);
-    let desktop = options[index].0.clone();
+    let index = if action == "select" {
+        options
+            .iter()
+            .position(|(desktop, _)| desktop == &current)
+            .map(|index| (index + 1) % options.len())
+            .unwrap_or(0)
+    } else {
+        index - 1
+    };
+    let desktop = options
+        .get(index)
+        .ok_or("That app is no longer installed")?
+        .0
+        .clone();
+    if category == "terminal" {
+        crate::config::atomic_write(
+            &config_dir().join("xdg-terminals.list"),
+            &format!("{desktop}\n"),
+        )
+        .map_err(|error| error.to_string())?;
+    }
     let mut lines: Vec<String> = Vec::new();
     let mut in_defaults = false;
     let mut wrote = false;
@@ -2222,15 +2249,11 @@ fn sound() -> Page {
             label: stream.app.clone(),
             hint: stream.title.clone(),
             icon: crate::icons::commands("volume").into(),
-            value: if stream.mute {
-                "Muted".into()
-            } else {
-                format!("{}%", stream.percent)
-            },
+            value: format!("{}%", stream.percent),
             amount: stream.percent as f32,
             min: 0.0,
             max: 150.0,
-            action: if stream.mute { "Unmute" } else { "Mute" }.into(),
+            action: if stream.mute { "Muted" } else { "Mute" }.into(),
             ..Row::default()
         });
     }
@@ -2392,11 +2415,20 @@ fn power() -> Page {
     h.arc = ring_arc(info.percent.unwrap_or(0.0));
     p = p.push(h);
     let mut performance = group("Performance");
+    let automatic = crate::power_settings::automatic_enabled();
+    let profiles = power_profiles();
     performance.rows = vec![
         Row {
             kind: "seg".into(),
             id: "power-mode".into(),
             label: "Power mode".into(),
+            hint: if automatic {
+                "Chosen automatically right now."
+            } else {
+                ""
+            }
+            .into(),
+            enabled: !automatic,
             options: vec![
                 "Battery saver".into(),
                 "Balanced".into(),
@@ -2405,12 +2437,14 @@ fn power() -> Page {
             selected: power_mode_index(),
             ..Row::default()
         },
-        toggle(
-            "auto-power-mode",
-            "Switch automatically",
-            "Performance when plugged in. Balanced on battery, Battery saver below 20%.",
-            crate::power_settings::automatic_enabled(),
-        ),
+        Row {
+            hint: "Performance when plugged in, Balanced on battery, Battery saver below 20%."
+                .into(),
+            enabled: ["power-saver", "balanced", "performance"]
+                .iter()
+                .all(|profile| profiles.iter().any(|listed| listed == profile)),
+            ..toggle("auto-power-mode", "Switch automatically", "", automatic)
+        },
     ];
     // Same branch as the shipping page: with no profile service there is
     // nothing to pick, so the group holds one setup row instead of a
@@ -2436,97 +2470,94 @@ fn power() -> Page {
         }];
     }
     p = p.push(performance);
-    p = p.rows(
-        "Screen",
-        vec![Row {
-            kind: "slider".into(),
-            id: "brightness".into(),
-            label: "Brightness".into(),
-            value: format!("{}%", brightness_percent()),
-            amount: brightness_percent() as f32,
-            min: 0.0,
-            max: 100.0,
-            ..Row::default()
-        }],
-    );
-    let mut battery = vec![toggle(
-        "battery-protect",
-        "Protect battery",
-        if crate::power_settings::protection_info().is_some() {
-            "Stops charging at about 80% so the battery lasts longer. Needs your password."
-        } else {
-            "This battery has no protection mode to switch."
-        },
-        crate::power_settings::protection_info().is_some_and(|info| info.enabled),
-    )];
-    if let Some((start, end)) = crate::power_settings::charge_thresholds() {
-        battery.push(Row {
-            kind: "slider".into(),
-            id: "charge-start".into(),
-            label: "Start charging below".into(),
-            value: format!("{start}%"),
-            amount: start as f32,
-            min: 0.0,
-            max: 100.0,
-            ..Row::default()
-        });
-        battery.push(Row {
-            kind: "slider".into(),
-            id: "charge-end".into(),
-            label: "Stop charging at".into(),
-            value: format!("{end}%"),
-            amount: end as f32,
-            min: 0.0,
-            max: 100.0,
-            ..Row::default()
-        });
+    if command_exists("brightnessctl") {
+        p = p.rows(
+            "Screen",
+            vec![Row {
+                kind: "slider".into(),
+                id: "brightness".into(),
+                label: "Brightness".into(),
+                value: format!("{}%", brightness_percent()),
+                amount: brightness_percent() as f32,
+                min: 1.0,
+                max: 100.0,
+                ..Row::default()
+            }],
+        );
     }
-    p = p.rows("Battery", battery);
+    let protection = crate::power_settings::protection_info();
+    let thresholds = crate::power_settings::charge_thresholds();
+    if protection.is_some() || thresholds.is_some() {
+        let mut battery = Vec::new();
+        if let Some(protection) = &protection {
+            battery.push(toggle(
+                "battery-protect",
+                "Protect battery",
+                if protection.kind == "thresholds" {
+                    "Stops charging at the configured limit and starts again below it, so the battery lasts longer. Needs your password."
+                } else {
+                    "Stops charging at about 80% so the battery lasts longer. Needs your password."
+                },
+                protection.enabled,
+            ));
+        }
+        if let Some((start, end)) = thresholds {
+            battery.push(disclosure_row("charge-limits", "Exact charge limits"));
+            if disclosure_open("charge-limits", false) {
+                battery.push(Row {
+                    kind: "slider".into(),
+                    id: "charge-start".into(),
+                    label: "Start charging below".into(),
+                    value: format!("{start}%"),
+                    amount: start as f32,
+                    min: 0.0,
+                    max: 100.0,
+                    ..Row::default()
+                });
+                battery.push(Row {
+                    kind: "slider".into(),
+                    id: "charge-end".into(),
+                    label: "Stop charging at".into(),
+                    value: format!("{end}%"),
+                    amount: end as f32,
+                    min: 1.0,
+                    max: 100.0,
+                    ..Row::default()
+                });
+            }
+        }
+        p = p.rows("Battery", battery);
+    }
     let mut away = group("When you step away");
-    away.rows = vec![
+    away.rows = [
+        ("dim", "Dim the screen after", idle.dim),
+        ("screen-off", "Turn off the screen after", idle.screen_off),
+        ("lock-after", "Lock after", idle.lock),
+        ("sleep-after", "Sleep after", idle.sleep),
+    ]
+    .into_iter()
+    .map(|(id, label, seconds)| {
+        let options = timeout_options(seconds);
         Row {
-            kind: "select".into(),
-            id: "dim".into(),
-            label: "Dim the screen after".into(),
-            value: timeout_label(idle.dim),
-            options: timeout_options(),
-            selected: timeout_index(idle.dim),
+            kind: "choice".into(),
+            id: id.into(),
+            label: label.into(),
+            value: timeout_label(seconds),
+            selected: options
+                .iter()
+                .position(|option| *option == timeout_label(seconds))
+                .unwrap_or_default() as i32,
+            options,
             ..Row::default()
-        },
-        Row {
-            kind: "select".into(),
-            id: "screen-off".into(),
-            label: "Turn off the screen after".into(),
-            value: timeout_label(idle.screen_off),
-            options: timeout_options(),
-            selected: timeout_index(idle.screen_off),
-            ..Row::default()
-        },
-        Row {
-            kind: "select".into(),
-            id: "lock-after".into(),
-            label: "Lock after".into(),
-            value: timeout_label(idle.lock),
-            options: timeout_options(),
-            selected: timeout_index(idle.lock),
-            ..Row::default()
-        },
-        Row {
-            kind: "select".into(),
-            id: "sleep-after".into(),
-            label: "Sleep after".into(),
-            value: timeout_label(idle.sleep),
-            options: timeout_options(),
-            selected: timeout_index(idle.sleep),
-            ..Row::default()
-        },
-        toggle(
-            "sleep-on-battery",
-            "Sleep only on battery",
-            "Stay awake while plugged in.",
-            idle.sleep_on_battery,
-        ),
-    ];
+        }
+    })
+    .collect();
+    away.rows.push(toggle(
+        "sleep-on-battery",
+        "Sleep only on battery",
+        "Stay awake while plugged in.",
+        idle.sleep_on_battery,
+    ));
     p = p.push(away);
     let mut buttons = group("Buttons and lid");
     buttons.hint = "These two take effect after you restart the computer.".into();
@@ -2566,26 +2597,29 @@ fn power() -> Page {
     p
 }
 
-fn timeout_options() -> Vec<String> {
-    vec![
-        "Never".into(),
-        "1 minute".into(),
-        "5 minutes".into(),
-        "10 minutes".into(),
-        "20 minutes".into(),
-        "30 minutes".into(),
-        "1 hour".into(),
+fn timeout_options(current: u32) -> Vec<String> {
+    let mut options = vec![
+        "Never",
+        "1 minute",
+        "5 minutes",
+        "10 minutes",
+        "20 minutes",
+        "30 minutes",
+        "1 hour",
     ]
+    .into_iter()
+    .map(String::from)
+    .collect::<Vec<_>>();
+    // The value already in hypridle.conf stays selectable even when it is not
+    // one of the presets, so the dropdown never disagrees with the file.
+    let label = timeout_label(current);
+    if !options.contains(&label) {
+        options.push(label);
+    }
+    options
 }
 
 const TIMEOUTS: [u32; 7] = [0, 60, 300, 600, 1200, 1800, 3600];
-
-fn timeout_index(seconds: u32) -> i32 {
-    TIMEOUTS
-        .iter()
-        .position(|value| *value == seconds)
-        .unwrap_or(0) as i32
-}
 
 fn timeout_label(seconds: u32) -> String {
     match seconds {
@@ -2600,22 +2634,29 @@ fn timeout_label(seconds: u32) -> String {
     }
 }
 
+fn power_profiles() -> Vec<String> {
+    ["powerprofilesctl", "tlpctl"]
+        .iter()
+        .find_map(|backend| {
+            let out = Command::new(backend).arg("list").output().ok()?;
+            if !out.status.success() {
+                return None;
+            }
+            let listed = String::from_utf8_lossy(&out.stdout);
+            let profiles: Vec<String> = ["power-saver", "balanced", "performance"]
+                .into_iter()
+                .filter(|profile| listed.contains(profile))
+                .map(String::from)
+                .collect();
+            (!profiles.is_empty()).then_some(profiles)
+        })
+        .unwrap_or_default()
+}
+
 /// True when a profile backend lists at least one profile, the same check
 /// the shipping page's `get_power_modes` makes.
 fn power_profiles_available() -> bool {
-    ["powerprofilesctl", "tlpctl"].iter().any(|backend| {
-        Command::new(backend)
-            .arg("list")
-            .output()
-            .map(|out| {
-                let listed = String::from_utf8_lossy(&out.stdout);
-                out.status.success()
-                    && ["power-saver", "balanced", "performance"]
-                        .iter()
-                        .any(|profile| listed.contains(profile))
-            })
-            .unwrap_or(false)
-    })
+    !power_profiles().is_empty()
 }
 
 fn power_action(id: &str, action: &str) -> Result<(), String> {
@@ -2676,25 +2717,33 @@ fn power_action(id: &str, action: &str) -> Result<(), String> {
                 idle.power_button = ["menu", "suspend", "poweroff", "ignore"][index.min(3)].into();
                 return crate::power_settings::save(&idle);
             }
+            "dim" | "screen-off" | "lock-after" | "sleep-after" => {
+                let current = match id {
+                    "dim" => idle.dim,
+                    "screen-off" => idle.screen_off,
+                    "lock-after" => idle.lock,
+                    _ => idle.sleep,
+                };
+                let label = timeout_options(current)
+                    .get(index)
+                    .cloned()
+                    .ok_or("Unknown timeout")?;
+                let seconds = TIMEOUTS
+                    .iter()
+                    .copied()
+                    .find(|value| timeout_label(*value) == label)
+                    .or_else(|| label.strip_suffix(" seconds")?.parse().ok())
+                    .ok_or("Unknown timeout")?;
+                match id {
+                    "dim" => idle.dim = seconds,
+                    "screen-off" => idle.screen_off = seconds,
+                    "lock-after" => idle.lock = seconds,
+                    _ => idle.sleep = seconds,
+                }
+                return crate::power_settings::save(&idle);
+            }
             _ => return Ok(()),
         }
-    }
-    if action == "select" {
-        let (field, current) = match id {
-            "dim" => (0, idle.dim),
-            "screen-off" => (1, idle.screen_off),
-            "lock-after" => (2, idle.lock),
-            "sleep-after" => (3, idle.sleep),
-            _ => return Ok(()),
-        };
-        let next = TIMEOUTS[(timeout_index(current) as usize + 1) % TIMEOUTS.len()];
-        match field {
-            0 => idle.dim = next,
-            1 => idle.screen_off = next,
-            2 => idle.lock = next,
-            _ => idle.sleep = next,
-        }
-        return crate::power_settings::save(&idle);
     }
     Ok(())
 }
@@ -3317,33 +3366,19 @@ fn monitor_count() -> usize {
 
 // ------------------------------------------------------------------- bluetooth
 
-fn sharing_action(id: &str, action: &str, checked: bool) -> Result<(), String> {
-    if id == "ssh" && action == "toggle" {
-        let verb = if checked { "disable" } else { "enable" };
-        let out = Command::new("systemctl")
-            .args([verb, "--now", "sshd.service"])
-            .output()
-            .map_err(|error| error.to_string())?;
-        return if out.status.success() {
-            Ok(())
-        } else {
-            Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
-        };
+fn sharing_action(id: &str, action: &str, _checked: bool) -> Result<(), String> {
+    match (id, action) {
+        ("ssh-enable", "confirmed") => {
+            return write("pkexec", &["systemctl", "enable", "--now", "sshd.service"])
+        }
+        ("ssh-disable", "action") => {
+            return write("pkexec", &["systemctl", "disable", "--now", "sshd.service"])
+        }
+        _ => {}
     }
     if id == "hostname" && action.starts_with("input:") {
         let name = action.trim_start_matches("input:").trim();
-        if name.is_empty() || name.contains(char::is_whitespace) {
-            return Err("enter a single name".into());
-        }
-        let out = Command::new("hostnamectl")
-            .args(["set-hostname", name])
-            .output()
-            .map_err(|error| error.to_string())?;
-        return if out.status.success() {
-            Ok(())
-        } else {
-            Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
-        };
+        return crate::data::set_hostname(name);
     }
     if id == "receive-files" && action == "action" {
         let flatpak = run("flatpak", &["info", "org.localsend.localsend_app"]).is_some();
@@ -3364,7 +3399,7 @@ fn sharing_action(id: &str, action: &str, checked: bool) -> Result<(), String> {
     }
     if id == "phone-link" && action == "action" {
         if !which("kdeconnect-settings") {
-            return Err("install KDE Connect first".into());
+            return crate::updates::pacman_install(&["kdeconnect".into()]);
         }
         return Command::new("kdeconnect-settings")
             .spawn()
@@ -3429,7 +3464,7 @@ fn bluetooth() -> Page {
                         id: "bt-start".into(),
                         label: "Start Bluetooth".into(),
                         hint: "Starts the background service now.".into(),
-                        action: "Start".into(),
+                        action: "Start Bluetooth".into(),
                         primary: true,
                         ..Row::default()
                     },
@@ -3437,7 +3472,7 @@ fn bluetooth() -> Page {
                         kind: "line".into(),
                         id: "bt-check".into(),
                         label: "Check again".into(),
-                        action: "Check".into(),
+                        action: "Check again".into(),
                         ..Row::default()
                     },
                 ],
@@ -3463,15 +3498,43 @@ fn bluetooth() -> Page {
                 ..Row::default()
             });
         }
-        for device in found.iter().filter(|device| device.paired == false) {
-            block.rows.push(Row {
-                kind: "line".into(),
-                id: format!("pair:{}", device.address),
-                label: device.name.clone(),
-                hint: device.address.clone(),
-                action: "Pair".into(),
-                ..Row::default()
-            });
+        let unnamed = |device: &crate::bluetooth::Device| {
+            device.name.is_empty()
+                || device
+                    .name
+                    .replace('-', ":")
+                    .eq_ignore_ascii_case(&device.address)
+        };
+        let pair_row = |device: &crate::bluetooth::Device| Row {
+            kind: "line".into(),
+            id: format!("pair:{}", device.address),
+            label: if unnamed(device) {
+                "Unnamed device".into()
+            } else {
+                device.name.clone()
+            },
+            hint: device.address.clone(),
+            action: "Pair".into(),
+            ..Row::default()
+        };
+        block.rows.extend(
+            found
+                .iter()
+                .filter(|device| !device.paired && !unnamed(device))
+                .map(pair_row),
+        );
+        if found.iter().any(|device| !device.paired && unnamed(device)) {
+            block
+                .rows
+                .push(disclosure_row("bt-unnamed", "Unnamed devices"));
+            if disclosure_open("bt-unnamed", false) {
+                block.rows.extend(
+                    found
+                        .iter()
+                        .filter(|device| !device.paired && unnamed(device))
+                        .map(pair_row),
+                );
+            }
         }
         block.rows.push(Row {
             kind: "line".into(),
@@ -3490,6 +3553,15 @@ fn bluetooth() -> Page {
         p = p.push(block);
     }
 
+    if devices.is_empty() {
+        return p.rows(
+            "Devices",
+            vec![row(
+                "hint",
+                "No devices yet. Choose Add device to pair one.",
+            )],
+        );
+    }
     let mut block = Block {
         kind: "devgrid".into(),
         ..Block::default()
@@ -3559,6 +3631,11 @@ fn bluetooth_found() -> Vec<crate::bluetooth::Device> {
 }
 
 fn bluetooth_action(id: &str, action: &str, checked: bool) -> Result<(), String> {
+    if id == "bt-unnamed" && action == "action" {
+        let open = disclosure_open(id, false);
+        disclosure_state().lock().unwrap().insert(id.into(), !open);
+        return Ok(());
+    }
     if id == "bt-start" && action == "action" {
         crate::bluetooth::start_service()?;
         return Ok(());
@@ -4607,6 +4684,50 @@ fn network_action(id: &str, action: &str, checked: bool) -> Result<(), String> {
 
 // ----------------------------------------------------------------------- mouse
 
+const FOLLOW_MOUSE_MODES: [(&str, &str); 4] = [
+    ("0", "Click to focus"),
+    ("1", "Follow mouse"),
+    ("2", "Follow, keep focus on click"),
+    ("3", "Mouse and keys independent"),
+];
+
+/// A setting in hypr/settings.json that this app edits alongside its own
+/// managed files. Unknown keys and comments-free JSON siblings are kept.
+fn save_hypr_setting(key: &str, value: serde_json::Value) -> Result<(), String> {
+    let path = config_dir().join("hypr/settings.json");
+    let mut stored = match std::fs::read_to_string(&path) {
+        Ok(text) => {
+            serde_json::from_str::<serde_json::Value>(&text).map_err(|error| error.to_string())?
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => serde_json::json!({}),
+        Err(error) => return Err(error.to_string()),
+    };
+    stored
+        .as_object_mut()
+        .ok_or("appearance settings must be a JSON object")?
+        .insert(key.into(), value);
+    crate::config::atomic_write(
+        &path,
+        &serde_json::to_string_pretty(&stored).map_err(|error| error.to_string())?,
+    )
+    .map_err(|error| error.to_string())?;
+    crate::util::hypr_reload();
+    Ok(())
+}
+
+fn follow_mouse() -> i64 {
+    std::fs::read_to_string(config_dir().join("hypr/settings.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .and_then(|config| {
+            config
+                .get("follow_mouse")?
+                .as_i64()
+                .or_else(|| config.get("follow_mouse")?.as_str()?.parse().ok())
+        })
+        .unwrap_or(1)
+}
+
 fn mouse() -> Page {
     let mut p = page(
         "mouse",
@@ -4621,10 +4742,14 @@ fn mouse() -> Page {
             kind: "slider".into(),
             id: "speed".into(),
             label: "Speed".into(),
-            value: if prefs.pointer_speed.abs() < 0.01 {
+            value: if prefs.pointer_speed.abs() < 0.001 {
                 "Normal".into()
             } else {
-                format!("{:+.2}", prefs.pointer_speed)
+                format!(
+                    "{}{:.0}%",
+                    if prefs.pointer_speed > 0.0 { "+" } else { "" },
+                    prefs.pointer_speed * 100.0
+                )
             },
             amount: prefs.pointer_speed as f32,
             min: -1.0,
@@ -4644,7 +4769,7 @@ fn mouse() -> Page {
                 prefs.disable_while_typing,
             ),
             Row {
-                kind: "select".into(),
+                kind: "choice".into(),
                 id: "click-method".into(),
                 label: "Click method".into(),
                 value: if prefs.click_method == "buttonareas" {
@@ -4672,6 +4797,25 @@ fn mouse() -> Page {
             },
         ],
     );
+    let focus = follow_mouse();
+    p = p.rows(
+        "Windows",
+        vec![Row {
+            kind: "choice".into(),
+            id: "follow-mouse".into(),
+            label: "Focus".into(),
+            hint: "Which window gets your typing.".into(),
+            options: FOLLOW_MOUSE_MODES
+                .iter()
+                .map(|(_, label)| (*label).into())
+                .collect(),
+            selected: FOLLOW_MOUSE_MODES
+                .iter()
+                .position(|(value, _)| *value == focus.to_string())
+                .unwrap_or(1) as i32,
+            ..Row::default()
+        }],
+    );
     p
 }
 
@@ -4698,11 +4842,18 @@ fn lock() -> Page {
             kind: "input".into(),
             id: "background-path".into(),
             label: "Picture file".into(),
-            hint: "A PNG on this computer.".into(),
+            hint: cfg
+                .background_path
+                .rsplit('/')
+                .next()
+                .filter(|name| !name.is_empty())
+                .unwrap_or("None chosen")
+                .into(),
             value: cfg.background_path.clone(),
             action: "Set".into(),
             ..Row::default()
         });
+        rows.push(button("lock-browse", "Choose a picture", "Choose…"));
         rows.push(toggle(
             "background-blur",
             "Blur the picture",
@@ -4728,38 +4879,56 @@ fn lock() -> Page {
         "",
         cfg.clock_format.contains("%S"),
     ));
+    let mut fonts: Vec<String> = LOCK_FONTS.iter().map(|font| font.to_string()).collect();
+    if !fonts.contains(&cfg.font_family) {
+        fonts.push(cfg.font_family.clone());
+    }
     rows.push(Row {
-        kind: "select".into(),
+        kind: "choice".into(),
         id: "font".into(),
         label: "Font".into(),
-        value: cfg.font_family.clone(),
-        options: LOCK_FONTS.iter().map(|font| font.to_string()).collect(),
+        options: fonts.clone(),
+        selected: fonts
+            .iter()
+            .position(|font| *font == cfg.font_family)
+            .unwrap_or(0) as i32,
         ..Row::default()
     });
-    let waits = ["Don't wait", "1 second", "2 seconds"];
+    let waits = wait_values(cfg.fail_timeout_ms);
     rows.push(Row {
-        kind: "seg".into(),
+        kind: "choice".into(),
         id: "fail-timeout".into(),
         label: "After a wrong password, wait".into(),
-        options: waits.iter().map(|wait| wait.to_string()).collect(),
-        selected: match cfg.fail_timeout_ms {
-            0 => 0,
-            2000 => 2,
-            _ => 1,
-        },
+        options: waits.iter().map(|ms| wait_label(*ms)).collect(),
+        selected: waits
+            .iter()
+            .position(|ms| *ms == cfg.fail_timeout_ms)
+            .unwrap_or(0) as i32,
         ..Row::default()
     });
     p = p.rows("Look", rows);
     p = p.rows(
-        "Advanced",
-        vec![
+        "",
+        vec![Row {
+            kind: "leftbutton".into(),
+            id: "lock-now".into(),
+            action: "Lock now to preview".into(),
+            ..Row::default()
+        }],
+    );
+    let mut advanced = vec![disclosure_row("lock-advanced", "Advanced")];
+    if disclosure_open("lock-advanced", false) {
+        advanced.extend([
             Row {
-                kind: "line".into(),
-                id: "lock-now".into(),
-                label: "Lock now to preview".into(),
-                action: "Lock".into(),
+                kind: "input".into(),
+                id: "clock-custom".into(),
+                label: "Clock format".into(),
+                hint: "Write your own, like %A %H:%M for the weekday too.".into(),
+                value: cfg.clock_format.clone(),
+                action: "Save".into(),
                 ..Row::default()
             },
+            button("clock-reset", "Reset the clock format", "Reset"),
             Row {
                 kind: "line".into(),
                 id: "open-lock-config".into(),
@@ -4768,17 +4937,45 @@ fn lock() -> Page {
                 action: "Open".into(),
                 ..Row::default()
             },
-            Row {
+        ]);
+        if example_path().is_some() {
+            advanced.push(Row {
                 kind: "line".into(),
                 id: "open-lock-example".into(),
                 label: "Example settings file".into(),
                 hint: "The full set of options.".into(),
                 action: "Open".into(),
                 ..Row::default()
-            },
-        ],
-    );
-    p
+            });
+        }
+    }
+    p.rows("Advanced", advanced)
+}
+
+fn wait_values(current: i64) -> Vec<i64> {
+    let mut values = vec![0, 500, 1000, 2000, current];
+    values.sort_unstable();
+    values.dedup();
+    values
+}
+
+fn wait_label(ms: i64) -> String {
+    match ms {
+        0 => "Don't wait".into(),
+        500 => "Half a second".into(),
+        1000 => "1 second".into(),
+        _ => format!("{:.0} seconds", ms as f64 / 1000.0),
+    }
+}
+
+fn example_path() -> Option<&'static str> {
+    [
+        "/usr/share/doc/breadlock/breadlock.example.toml",
+        "/usr/share/breadlock/breadlock.example.toml",
+        "/usr/share/doc/breadlock/examples/breadlock.example.toml",
+    ]
+    .into_iter()
+    .find(|path| std::path::Path::new(path).is_file())
 }
 
 type LockConf = crate::lock::Config;
@@ -7788,7 +7985,28 @@ fn lock_action(id: &str, action: &str) -> Result<(), String> {
                 cfg.clock_format = crate::lock::clock_format(index == 1, seconds).into();
                 return crate::lock::save(&cfg);
             }
-            _ => return Ok(()),
+            "font" => {
+                let fonts = {
+                    let mut fonts: Vec<String> =
+                        LOCK_FONTS.iter().map(|font| font.to_string()).collect();
+                    if !fonts.contains(&cfg.font_family) {
+                        fonts.push(cfg.font_family.clone());
+                    }
+                    fonts
+                };
+                if let Some(font) = fonts.get(index) {
+                    cfg.font_family = font.clone();
+                    return crate::lock::save(&cfg);
+                }
+                return Ok(());
+            }
+            "fail-timeout" => {
+                cfg.fail_timeout_ms = *wait_values(cfg.fail_timeout_ms)
+                    .get(index)
+                    .ok_or("Unknown wait time")?;
+                return crate::lock::save(&cfg);
+            }
+            _ => {}
         }
     }
     if action == "toggle" && id == "seconds" {
@@ -7797,21 +8015,27 @@ fn lock_action(id: &str, action: &str) -> Result<(), String> {
         cfg.clock_format = crate::lock::clock_format(twelve, seconds).into();
         return crate::lock::save(&cfg);
     }
-    if action == "seg:" {
-        return Ok(());
-    }
-    if let Some(index) = action
-        .strip_prefix("seg:")
-        .and_then(|v| v.parse::<usize>().ok())
-    {
-        if id == "fail-timeout" {
-            cfg.fail_timeout_ms = match index {
-                0 => 0,
-                2 => 2000,
-                _ => 1000,
-            };
+    if action == "action" && id == "lock-browse" {
+        if let Some(path) = crate::util::choose_file("Choose a lock screen picture", "png")? {
+            cfg.background_path = path;
             return crate::lock::save(&cfg);
         }
+        return Ok(());
+    }
+    if action == "action" && id == "clock-reset" {
+        cfg.clock_format = "%H:%M".into();
+        return crate::lock::save(&cfg);
+    }
+    if let Some(format) = action
+        .strip_prefix("input:")
+        .filter(|_| id == "clock-custom")
+    {
+        let format = format.trim();
+        if format.is_empty() || format.contains(['\n', '\0']) {
+            return Err("Enter a clock format like %H:%M".into());
+        }
+        cfg.clock_format = format.into();
+        return crate::lock::save(&cfg);
     }
     if action == "toggle" && id == "background-blur" {
         cfg.background_blur = !cfg.background_blur;
@@ -7841,14 +8065,6 @@ fn lock_action(id: &str, action: &str) -> Result<(), String> {
             return spawn_editor(std::path::Path::new(path));
         }
         return Err("no example file is installed".into());
-    }
-    if action == "select" && id == "font" {
-        let current = LOCK_FONTS
-            .iter()
-            .position(|font| *font == cfg.font_family)
-            .unwrap_or(0);
-        cfg.font_family = LOCK_FONTS[(current + 1) % LOCK_FONTS.len()].into();
-        return crate::lock::save(&cfg);
     }
     Ok(())
 }
@@ -7882,6 +8098,29 @@ fn preferences_action(page: &str, id: &str, action: &str) -> Result<(), String> 
                     "clickfinger".into()
                 };
                 return crate::prefs::save(&prefs);
+            }
+            if let Some(index) = action
+                .strip_prefix("seg:")
+                .and_then(|value| value.parse::<usize>().ok())
+            {
+                match id {
+                    "click-method" => {
+                        prefs.click_method = if index == 1 {
+                            "buttonareas"
+                        } else {
+                            "clickfinger"
+                        }
+                        .into();
+                        return crate::prefs::save(&prefs);
+                    }
+                    "follow-mouse" => {
+                        let (value, _) =
+                            FOLLOW_MOUSE_MODES.get(index).ok_or("Unknown focus mode")?;
+                        let number: i64 = value.parse().map_err(|_| "Unknown focus mode")?;
+                        return save_hypr_setting("follow_mouse", serde_json::json!(number));
+                    }
+                    _ => {}
+                }
             }
         }
         "a11y" => {
@@ -9421,10 +9660,6 @@ fn keyboard() -> Page {
     p.rows("Packages", package_rows)
 }
 
-pub fn to_blocks(page: Page) -> Vec<crate::SpecBlock> {
-    spec_blocks(page.blocks)
-}
-
 /// Turns page data into Slint models, moving strings and vectors instead of
 /// cloning them: the whole page is transient, so peak memory is one copy.
 pub fn spec_blocks(blocks: Vec<Block>) -> Vec<crate::SpecBlock> {
@@ -10256,6 +10491,20 @@ pub fn apply_block_action(page: &str, block: usize, action: &str) -> Page {
     if page == "updates" && action == "again" {
         return current;
     }
+    if page == "bluetooth"
+        && action == "action"
+        && current
+            .blocks
+            .get(block)
+            .is_some_and(|hero| hero.kind == "hero" && hero.on)
+    {
+        let status = bluetooth_action("add-device", action, false);
+        let mut reloaded = load(page);
+        if let Err(error) = status {
+            reloaded.status = error;
+        }
+        return reloaded;
+    }
     if page == "updates" && action == "action" {
         return dispatch_action(page, block, usize::MAX, action, current);
     }
@@ -10579,9 +10828,9 @@ mod link_tests {
             linked.push(&part[..end]);
         }
         for target in &linked {
-            // Home and About are built in main.rs.
+            // Home, Appearance and About are custom pages built in main.rs.
             assert!(
-                ids.contains(*target) || matches!(*target, "home" | "about"),
+                ids.contains(*target) || matches!(*target, "home" | "appearance" | "about"),
                 "open:{target} has no page"
             );
         }

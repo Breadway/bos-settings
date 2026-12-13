@@ -1398,7 +1398,7 @@ pub fn set_hostname(name: &str) -> Result<(), String> {
         return Err("use a short name without spaces".into());
     }
     let out = std::process::Command::new("hostnamectl")
-        .args(["set-hostname", name])
+        .args(["set-hostname", "--", name])
         .output()
         .map_err(|error| error.to_string())?;
     if out.status.success() {

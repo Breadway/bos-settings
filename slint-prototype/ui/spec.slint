@@ -513,7 +513,7 @@ component SpecRowView inherits VerticalLayout {
                     primary: data.primary;
                     small: true;
                     ghost: !data.primary;
-                    clicked => { root.act("action"); }
+                    clicked => { root.act(data.tag.starts-with("open:") ? data.tag : "action"); }
                 }
                 if data.kind == "check": CheckBox {
                     checked: data.checked;
@@ -1131,8 +1131,9 @@ component SpecRowView inherits VerticalLayout {
                     clicked => { root.act("select"); }
                 }
                 if data.kind == "choice": ComboBox {
+                    width: 200px;
                     model: data.options;
-                    current-index: data.selected;
+                    current-index: Math.max(data.selected, 0);
                     enabled: data.enabled;
                     selected => { root.act("seg:" + self.current-index); }
                 }
@@ -1203,7 +1204,7 @@ component SpecRowView inherits VerticalLayout {
                         box-width: 200px;
                         accepted(text) => { root.act("input:" + text); }
                     }
-                    if data.id == "restic-target" || data.id.starts-with("backup-") || data.id.starts-with("box-name:") || data.id == "password" || data.id == "saved-query" || data.id.starts-with("sn-") || data.id.starts-with("shortcut-"): PillButton {
+                    if data.id == "restic-target" || data.id.starts-with("backup-") || data.id.starts-with("box-name:") || data.id == "password" || data.id == "saved-query" || data.id.starts-with("sn-") || data.id.starts-with("shortcut-") || data.id == "hostname": PillButton {
                         text: data.action;
                         small: true;
                         clicked => { root.act("input:" + field.text); }
@@ -1296,23 +1297,6 @@ component SpecRowView inherits VerticalLayout {
         }
     }
 
-    if data.kind == "hint": HorizontalLayout {
-        width: 100%;
-        padding-top: 4px;
-        padding-bottom: 10px;
-        padding-left: 2px;
-        alignment: start;
-        Text {
-            text: data.label;
-            font-family: Theme.body;
-            color: Theme.muted;
-            font-size: 12px;
-            wrap: word-wrap;
-            horizontal-alignment: left;
-            horizontal-stretch: 1;
-        }
-    }
-
     // frontend/src/lib/components/EmptyState.svelte: a centred icon, a bold
     // title and a wrapped hint, 28px of padding.
     // The shipping volume line: an icon-only mute button, the range and the
@@ -1347,8 +1331,8 @@ component SpecRowView inherits VerticalLayout {
             spacing: 10px;
             alignment: center;
             PillButton {
-                icon: data.icon;
-                text: "";
+                icon: data.id.starts-with("stream:") ? "" : data.icon;
+                text: data.id.starts-with("stream:") ? data.action : "";
                 small: true;
                 ghost: true;
                 clicked => { root.act("action"); }

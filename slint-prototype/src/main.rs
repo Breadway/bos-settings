@@ -498,21 +498,6 @@ fn main() -> anyhow::Result<()> {
     });
 
     let weak = window.as_weak();
-    window.on_rename_hostname(move |name| {
-        let Some(window) = weak.upgrade() else {
-            return;
-        };
-        let status = match data::set_hostname(name.trim()) {
-            Ok(()) => String::new(),
-            Err(err) => err,
-        };
-        window.set_about_status(status.into());
-        if window.get_about_status().is_empty() {
-            window.set_about_hostname(name.trim().into());
-        }
-    });
-
-    let weak = window.as_weak();
     window.on_run_checks(move || {
         let Some(window) = weak.upgrade() else {
             return;
@@ -579,12 +564,6 @@ fn main() -> anyhow::Result<()> {
                 if page == *loaded.lock().unwrap() || busy.load(std::sync::atomic::Ordering::SeqCst)
                 {
                     return;
-                }
-                if page == "about" && *loaded.lock().unwrap() != "about" {
-                    let data = pagedata::load("datetime");
-                    window.set_about_blocks(slint::ModelRc::new(slint::VecModel::from(
-                        pagedata::to_blocks(data),
-                    )));
                 }
                 if page == "home" || page == "appearance" || page == "about" {
                     *loaded.lock().unwrap() = page.clone();

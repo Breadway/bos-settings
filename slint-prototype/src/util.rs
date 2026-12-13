@@ -45,19 +45,33 @@ pub fn command_exists(name: &str) -> bool {
 }
 
 pub fn choose_folder(title: &str) -> Result<Option<String>, String> {
-    let output = Command::new("zenity")
-        .args(["--file-selection", "--directory", "--title", title])
-        .output()
-        .map_err(|error| {
-            format!("Could not open the folder picker ({error}). Enter the path instead.")
-        })?;
+    choose("--directory", title, None)
+}
+
+pub fn choose_file(title: &str, extension: &str) -> Result<Option<String>, String> {
+    choose(
+        "--file-selection",
+        title,
+        Some(&format!("--file-filter=Supported files | *.{extension}")),
+    )
+}
+
+fn choose(mode: &str, title: &str, filter: Option<&str>) -> Result<Option<String>, String> {
+    let mut command = Command::new("zenity");
+    command.args([mode, "--title", title]);
+    if let Some(filter) = filter {
+        command.arg(filter);
+    }
+    let output = command.output().map_err(|error| {
+        format!("Could not open the file picker ({error}). Enter the path instead.")
+    })?;
     if output.status.code() == Some(1) && output.stderr.is_empty() {
         return Ok(None);
     }
     if !output.status.success() {
-        return Err(fail_output(&output, "Choosing a folder"));
+        return Err(fail_output(&output, "Choosing a file"));
     }
-    let path = String::from_utf8(output.stdout).map_err(|_| "Folder path is not UTF-8")?;
+    let path = String::from_utf8(output.stdout).map_err(|_| "The chosen path is not UTF-8")?;
     Ok(Some(path.trim_end_matches('\n').into()))
 }
 

@@ -93,7 +93,6 @@ export component AppWindow inherits Window {
     in property <string> page-title;
     in property <string> page-lede;
     in property <[SpecBlock]> page-blocks;
-    in property <[SpecBlock]> about-blocks;
     callback page-act(int, int, string);
     callback page-block-act(int, string);
     callback page-chip(int, int);
@@ -108,7 +107,6 @@ export component AppWindow inherits Window {
     callback monitor-selected(string);
     callback same-all-changed(bool);
     callback copy-info();
-    callback rename-hostname(string);
     callback run-checks();
 
     HorizontalLayout {
@@ -233,18 +231,6 @@ export component AppWindow inherits Window {
                                 copy-info => { root.copy-info(); }
                                 run-checks => { root.run-checks(); }
                                 navigate(id) => { root.page = id; }
-                                rename-hostname(name) => { root.rename-hostname(name); }
-                            }
-                            if page == "about": SpecPage {
-                                header: false;
-                                crumb: "";
-                                title: "";
-                                lede: "";
-                                status: "";
-                                blocks: root.about-blocks;
-                                act(b, r, a) => { root.page-act(b, r, a); }
-                                block-act(b, a) => { root.page-block-act(b, a); }
-                                chip(b, c) => { root.page-chip(b, c); }
                             }
                             if page != "home" && page != "appearance" && page != "about": SpecPage {
                                 crumb: root.page-crumb;
