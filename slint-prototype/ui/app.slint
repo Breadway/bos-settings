@@ -19,6 +19,9 @@ export component AppWindow inherits Window {
     icon: @image-url("../../src/icons/128x128.png");
     in-out property <string> page: "home";
     in-out property <string> page-status: "";
+    in property <string> update-stage;
+    in property <string> update-log;
+    in property <bool> update-busy;
 
     // Responsive widths, set from main.rs (a binding to self.width would put
     // the layout and the window size in a dependency cycle).
@@ -247,6 +250,9 @@ export component AppWindow inherits Window {
                                 title: root.page-title;
                                 lede: root.page-lede;
                                 status: root.page-status;
+                                operation-stage: page == "updates" || page == "firmware" || page == "channel" ? root.update-stage : "";
+                                operation-log: page == "updates" || page == "firmware" || page == "channel" ? root.update-log : "";
+                                actions-locked: (page == "updates" || page == "firmware" || page == "channel") && root.update-busy;
                                 blocks: root.page-blocks;
                                 act(b, r, a) => { root.page-act(b, r, a); }
                                 block-act(b, a) => { root.page-block-act(b, a); }

@@ -5011,7 +5011,8 @@ fn updates() -> Page {
     );
     let pacman = crate::updates::pacman_updates();
     let bakery = crate::updates::bakery_updates();
-    let firmware = crate::updates::firmware();
+    let firmware_result = crate::updates::firmware();
+    let firmware = firmware_result.as_deref().unwrap_or_default();
     let (pacman, pacman_error) = match pacman {
         Ok(list) => (list, None),
         Err(error) => (Vec::new(), Some(error)),
@@ -5024,7 +5025,21 @@ fn updates() -> Page {
     let kernel = pacman
         .iter()
         .any(|update| update.name == "linux" || update.name.starts_with("linux-"));
-    let mut h = if total == 0 {
+    let failed = pacman_error.is_some() || bakery_error.is_some();
+    let mut h = if total == 0 && failed {
+        hero(
+            "Couldn't check for updates",
+            "Check your connection and try again. Details are below.",
+        )
+    } else if total == 0 && !firmware.is_empty() {
+        hero(
+            "No package updates",
+            &format!(
+                "{} firmware devices can be checked on the Firmware page.",
+                firmware.len()
+            ),
+        )
+    } else if total == 0 {
         hero("You're up to date", "System and bread apps are current.")
     } else {
         hero(
@@ -5065,10 +5080,15 @@ fn updates() -> Page {
             ),
         )
     };
-    h.icon = crate::icons::commands(if total == 0 { "check" } else { "download" }).into();
-    if total > 0 {
+    h.icon = crate::icons::commands(if total == 0 && !failed {
+        "check"
+    } else {
+        "download"
+    })
+    .into();
+    h.value = "Check again".into();
+    if total > 0 || !firmware.is_empty() {
         h.action = "Update everything".into();
-        h.value = "Check again".into();
         h.primary = true;
     }
     p = p.push(h);
@@ -5088,7 +5108,7 @@ fn updates() -> Page {
     }
 
     let mut what = group("What will update");
-    if total == 0 && pacman_error.is_none() && bakery_error.is_none() {
+    if total == 0 && !failed && firmware.is_empty() && firmware_result.is_ok() {
         what.rows.push(Row {
             kind: "hint".into(),
             id: "up-to-date".into(),
@@ -5111,6 +5131,12 @@ fn updates() -> Page {
             label: format!("Couldn't check bread app updates: {error}"),
             ..Row::default()
         });
+    }
+    if let Err(error) = &firmware_result {
+        what.rows.push(row(
+            "hint",
+            &format!("Couldn't check firmware devices: {error}"),
+        ));
     }
     let disclosure = |id: &str, label: String, open: bool| Row {
         kind: "disclosure".into(),
@@ -5161,7 +5187,6 @@ fn updates() -> Page {
                     id: format!("upd:pacman:{}", update.name),
                     label: update.name.clone(),
                     hint: update.latest.clone(),
-                    action: "Update".into(),
                     ..Row::default()
                 });
             }
@@ -5175,16 +5200,17 @@ fn updates() -> Page {
             open,
         ));
         if open {
-            for device in &firmware {
+            for device in firmware {
                 what.rows.push(Row {
                     kind: "line".into(),
-                    id: "upd:firmware:".to_string(),
+                    id: format!("firmware-device:{}", device.name),
                     label: device.name.clone(),
                     hint: format!("Firmware · version {}", device.version),
-                    action: "Update".into(),
                     ..Row::default()
                 });
             }
+            what.rows
+                .push(button("firmware-link", "Firmware", "open:firmware"));
         }
     }
     if total > 0 || !firmware.is_empty() {
@@ -5192,12 +5218,16 @@ fn updates() -> Page {
         what.rows
             .push(disclosure("upd-one", "Update one part only".into(), open));
         if open {
+            what.rows.push(Row {
+                enabled: !pacman.is_empty(),
+                ..button("upd-one-pacman", "System packages", "Update")
+            });
+            what.rows.push(Row {
+                enabled: !bakery.is_empty(),
+                ..button("upd-one-bakery", "Bread apps", "Update")
+            });
             what.rows
-                .push(button("upd-one-pacman", "System packages", "Update"));
-            what.rows
-                .push(button("upd-one-bakery", "Bread apps", "Update"));
-            what.rows
-                .push(button("upd-one-firmware", "Firmware", "open:updates"));
+                .push(button("upd-one-firmware", "Firmware", "open:firmware"));
         }
     }
     p = p.push(what);
@@ -5208,10 +5238,21 @@ fn updates() -> Page {
             kind: "line".into(),
             id: "rollback".into(),
             label: "Go back to before the update".into(),
-            hint: "Every update takes a snapshot first. Restart and pick it from the boot menu, or choose it in Backup & restore.".into(),
-            action: "Open".into(),
+            hint: match crate::backup::snapshot_available() {
+                (_, true) => "Snapshots aren't available in a live session.",
+                (false, _) => "Snapshots aren't set up on this system yet.",
+                _ => "Pick a snapshot in Backup & restore, or restart and choose it from the boot menu.",
+            }.into(),
+            action: "open:restore".into(),
             ..Row::default()
         }],
+    );
+    p = p.rows(
+        "Update settings",
+        vec![
+            button("link-firmware", "Firmware", "open:firmware"),
+            button("link-channel", "Update channel", "open:channel"),
+        ],
     );
     // Automations lives here (the shipping app reaches it from its Desktop
     // hub), so the link that opens it must exist somewhere reachable.
@@ -5262,12 +5303,9 @@ fn updates_action(id: &str, action: &str) -> Result<(), String> {
     if id == "breadd-logs" && action == "action" {
         return crate::service::open_logs("breadd.service");
     }
-    if let Some(rest) = id.strip_prefix("upd:") {
+    if let Some(name) = id.strip_prefix("upd:bakery:") {
         if action == "action" {
-            let mut parts = rest.splitn(2, ':');
-            let kind = parts.next().unwrap_or("");
-            let name = parts.next().unwrap_or("");
-            return crate::updates::update(kind, name);
+            return crate::updates::update("bakery", name);
         }
         return Ok(());
     }
@@ -8039,7 +8077,8 @@ fn firmware() -> Page {
         "Firmware",
         "Updates for the computer itself: the BIOS, camera, dock and other parts that support it.",
     );
-    let devices = crate::updates::firmware();
+    let result = crate::updates::firmware();
+    let devices = result.as_deref().unwrap_or_default();
     let regular: Vec<&crate::updates::Firmware> = devices
         .iter()
         .filter(|device| !device.security_database)
@@ -8049,7 +8088,12 @@ fn firmware() -> Page {
         .filter(|device| device.security_database)
         .collect();
     let mut block = group("Device firmware");
-    if devices.is_empty() {
+    if let Err(error) = &result {
+        block.rows.push(row(
+            "hint",
+            &format!("Couldn't check firmware devices: {error}"),
+        ));
+    } else if regular.is_empty() {
         block.rows.push(Row {
             kind: "hint".into(),
             id: "firmware-none".into(),
@@ -8091,6 +8135,7 @@ fn firmware() -> Page {
         id: "firmware-check".into(),
         label: "Check for firmware updates".into(),
         action: "Check".into(),
+        enabled: command_exists("fwupdmgr"),
         ..Row::default()
     });
     if !devices.is_empty() {
@@ -8113,12 +8158,13 @@ fn channel() -> Page {
         "Update channel",
         "How new the bread apps you get are. Nothing changes until you update.",
     );
-    let current = crate::updates::track().unwrap_or_else(|_| "stable".into());
+    let current = crate::updates::track();
     let options = vec!["Stable".into(), "Beta".into(), "Development".into()];
-    let selected = match current.as_str() {
-        "beta" => 1,
-        "dev" => 2,
-        _ => 0,
+    let selected = match current.as_deref() {
+        Ok("stable") => 0,
+        Ok("beta") => 1,
+        Ok("dev") => 2,
+        _ => -1,
     };
     let blurb = match selected {
         1 => "Releases being tested before they become stable.",
@@ -8126,7 +8172,10 @@ fn channel() -> Page {
         _ => "Finished releases. The safest choice.",
     };
     let mut block = group("Bread apps channel");
-    block.hint = blurb.into();
+    block.hint = current
+        .as_ref()
+        .map(|_| blurb.into())
+        .unwrap_or_else(|error| format!("Couldn't read the update channel: {error}"));
     block.rows = vec![
         Row {
             kind: "seg".into(),
@@ -8141,6 +8190,7 @@ fn channel() -> Page {
             id: "channel-update".into(),
             label: "Update bread apps now".into(),
             action: "Update".into(),
+            enabled: command_exists("bakery"),
             ..Row::default()
         },
     ];
@@ -10062,6 +10112,9 @@ fn dispatch_action(page: &str, block: usize, row: usize, action: &str, current: 
 /// block's current value to decide which way to switch.
 pub fn apply_block_action(page: &str, block: usize, action: &str) -> Page {
     let current = load(page);
+    if page == "updates" && action == "again" {
+        return current;
+    }
     if page == "updates" && action == "action" {
         return dispatch_action(page, block, usize::MAX, action, current);
     }

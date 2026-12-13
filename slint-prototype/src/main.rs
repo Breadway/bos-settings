@@ -549,6 +549,7 @@ fn main() -> anyhow::Result<()> {
         let weak = window.as_weak();
         let loaded = loaded.clone();
         let busy = busy.clone();
+        let mut update_revision = 0;
         page_timer.start(
             slint::TimerMode::Repeated,
             std::time::Duration::from_millis(80),
@@ -557,6 +558,20 @@ fn main() -> anyhow::Result<()> {
                     return;
                 };
                 let page = window.get_page().to_string();
+                if is_update_page(&page) {
+                    if let Some(progress) = updates::progress_since(update_revision) {
+                        update_revision = progress.revision;
+                        window.set_update_stage(progress.stage.into());
+                        window.set_update_log(
+                            progress
+                                .log
+                                .into_iter()
+                                .collect::<Vec<_>>()
+                                .join("\n")
+                                .into(),
+                        );
+                    }
+                }
                 if page == "sound" && crate::sound::take_changed() {
                     *loaded.lock().unwrap() = String::new();
                 }
@@ -575,6 +590,20 @@ fn main() -> anyhow::Result<()> {
                     return;
                 }
                 busy.store(true, std::sync::atomic::Ordering::SeqCst);
+                if is_update_page(&page) && !window.get_update_busy() {
+                    window.set_page_blocks(Default::default());
+                    window.set_page_crumb("System".into());
+                    window.set_page_title(
+                        match page.as_str() {
+                            "firmware" => "Firmware",
+                            "channel" => "Update channel",
+                            _ => "Updates",
+                        }
+                        .into(),
+                    );
+                    window.set_page_lede("Checking for updates…".into());
+                    window.set_page_status("".into());
+                }
                 let load_weak = window.as_weak();
                 let loaded = loaded.clone();
                 let busy = busy.clone();
@@ -614,6 +643,26 @@ fn main() -> anyhow::Result<()> {
             .row_data(block as usize)
             .and_then(|block| block.rows.row_data(row as usize))
             .map(|row| row.id.to_string());
+        let updating = is_update_page(&page)
+            && expected_id.as_deref().is_some_and(|id| {
+                id.starts_with("upd:bakery:")
+                    || matches!(
+                        id,
+                        "upd-one-pacman"
+                            | "upd-one-bakery"
+                            | "update-without-snapshot"
+                            | "firmware-check"
+                            | "firmware-install"
+                            | "channel"
+                            | "channel-update"
+                    )
+            });
+        if is_update_page(&page) && window.get_update_busy() {
+            return;
+        }
+        if updating {
+            begin_update(&window, "Working…");
+        }
         let weak = window.as_weak();
         let writes = row_writes.clone();
         std::thread::spawn(move || {
@@ -626,8 +675,13 @@ fn main() -> anyhow::Result<()> {
                 &action,
             );
             let _ = slint::invoke_from_event_loop(move || {
-                if let Some(window) = weak.upgrade().filter(|w| w.get_page().as_str() == page) {
-                    apply_page(&window, data);
+                if let Some(window) = weak.upgrade() {
+                    if updating {
+                        end_update(&window);
+                    }
+                    if window.get_page().as_str() == page {
+                        apply_page(&window, data);
+                    }
                 }
             });
         });
@@ -641,14 +695,33 @@ fn main() -> anyhow::Result<()> {
         };
         let page = window.get_page().to_string();
         let action = action.to_string();
+        let updating = page == "updates" && matches!(action.as_str(), "action" | "again");
+        if updating {
+            if window.get_update_busy() {
+                return;
+            }
+            begin_update(
+                &window,
+                if action == "again" {
+                    "Checking for updates…"
+                } else {
+                    "Preparing updates…"
+                },
+            );
+        }
         let weak = window.as_weak();
         let writes = block_writes.clone();
         std::thread::spawn(move || {
             let _write = writes.lock().unwrap();
             let data = pagedata::apply_block_action(&page, block as usize, &action);
             let _ = slint::invoke_from_event_loop(move || {
-                if let Some(window) = weak.upgrade().filter(|w| w.get_page().as_str() == page) {
-                    apply_page(&window, data);
+                if let Some(window) = weak.upgrade() {
+                    if updating {
+                        end_update(&window);
+                    }
+                    if window.get_page().as_str() == page {
+                        apply_page(&window, data);
+                    }
                 }
             });
         });
@@ -688,6 +761,24 @@ fn main() -> anyhow::Result<()> {
         anyhow::bail!("screenshot failed: {error}");
     }
     Ok(())
+}
+
+fn is_update_page(page: &str) -> bool {
+    matches!(page, "updates" | "firmware" | "channel")
+}
+
+fn begin_update(window: &AppWindow, stage: &str) {
+    updates::clear_progress(stage);
+    window.set_update_busy(true);
+    window.set_update_stage(stage.into());
+    window.set_update_log("".into());
+    window.set_page_status("".into());
+}
+
+fn end_update(window: &AppWindow) {
+    updates::stage("");
+    window.set_update_busy(false);
+    window.set_update_stage("".into());
 }
 
 fn parity_marker(page: &str) {

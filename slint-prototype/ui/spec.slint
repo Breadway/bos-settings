@@ -3,6 +3,7 @@
 // dev-card, hero-card and chips. The page data comes from src/pagedata.rs.
 
 import { Theme, PageTitle, Lede, GroupBox, SettingRow, PillButton, Toggle, AccentSlider, VectorIcon } from "theme.slint";
+import { TextEdit } from "std-widgets.slint";
 
 export struct SpecRow {
     kind: string,
@@ -1437,6 +1438,10 @@ export component SpecPage inherits VerticalLayout {
     in property <string> title;
     in property <string> lede;
     in property <string> status;
+    in property <string> operation-stage;
+    in property <string> operation-log;
+    in property <bool> actions-locked;
+    private property <bool> log-open: true;
     in property <[SpecBlock]> blocks;
     in property <bool> header: true;
     callback act(int, int, string);
@@ -1475,6 +1480,24 @@ export component SpecPage inherits VerticalLayout {
     VerticalLayout {
         spacing: 14px;
         alignment: start;
+        if root.operation-stage != "" || root.operation-log != "": GroupBox {
+            title: "PROGRESS";
+            if root.operation-stage != "": Lede { text: root.operation-stage; }
+            if root.operation-log != "": HorizontalLayout {
+                alignment: start;
+                PillButton {
+                    text: root.log-open ? "Hide log" : "Show log";
+                    small: true;
+                    clicked => { root.log-open = !root.log-open; }
+                }
+            }
+            if root.log-open && root.operation-log != "": TextEdit {
+                read-only: true;
+                height: 170px;
+                text: root.operation-log;
+                wrap: word-wrap;
+            }
+        }
         for block[index] in root.blocks: VerticalLayout {
             spacing: 0px;
             alignment: start;
@@ -1486,7 +1509,7 @@ export component SpecPage inherits VerticalLayout {
                 for row[row-index] in block.rows: SpecRowView {
                     data: row;
                     first: row-index == 0;
-                    act(a) => { root.act(index, row-index, a); }
+                    act(a) => { if !root.actions-locked { root.act(index, row-index, a); } }
                 }
             }
 
@@ -1497,8 +1520,8 @@ export component SpecPage inherits VerticalLayout {
                 action: block.action;
                 action2: block.value;
                 action-primary: block.primary;
-                action-clicked => { root.block-act(index, "action"); }
-                action2-clicked => { root.block-act(index, "again"); }
+                action-clicked => { if !root.actions-locked { root.block-act(index, "action"); } }
+                action2-clicked => { if !root.actions-locked { root.block-act(index, "again"); } }
                 toggle-visible: block.tag == "toggle";
                 on: block.on;
                 ring: block.amount;

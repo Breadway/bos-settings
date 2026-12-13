@@ -1,6 +1,44 @@
 //! Pending package, bakery and firmware updates.
 
-use std::process::Command;
+use std::io::{BufRead, BufReader};
+use std::process::{Command, Stdio};
+use std::sync::{LazyLock, Mutex};
+
+#[derive(Clone, Default)]
+pub struct Progress {
+    pub stage: String,
+    pub log: std::collections::VecDeque<String>,
+    pub revision: u64,
+}
+
+static PROGRESS: LazyLock<Mutex<Progress>> = LazyLock::new(|| Mutex::new(Progress::default()));
+
+pub fn progress_since(revision: u64) -> Option<Progress> {
+    let progress = PROGRESS.lock().unwrap();
+    (progress.revision != revision).then(|| progress.clone())
+}
+
+pub fn clear_progress(stage: &str) {
+    let mut progress = PROGRESS.lock().unwrap();
+    progress.log.clear();
+    progress.stage = stage.into();
+    progress.revision += 1;
+}
+
+pub fn stage(stage: &str) {
+    let mut progress = PROGRESS.lock().unwrap();
+    progress.stage = stage.into();
+    progress.revision += 1;
+}
+
+fn append(line: String) {
+    let mut progress = PROGRESS.lock().unwrap();
+    if progress.log.len() >= 400 {
+        progress.log.pop_front();
+    }
+    progress.log.push_back(line);
+    progress.revision += 1;
+}
 
 #[derive(Clone, Debug)]
 pub struct Pending {
@@ -93,43 +131,48 @@ pub fn bakery_updates() -> Result<Vec<Pending>, String> {
 // The escaping strip lives in util; a second copy here could drift from it.
 use crate::util::strip_ansi;
 
-pub fn firmware() -> Vec<Firmware> {
-    let Some((_, body)) = text("fwupdmgr", &["get-devices", "--json"]) else {
-        return Vec::new();
-    };
-    let Ok(root) = serde_json::from_str::<serde_json::Value>(&body) else {
-        return Vec::new();
-    };
-    root.get("Devices")
+pub fn firmware() -> Result<Vec<Firmware>, String> {
+    let output = Command::new("fwupdmgr")
+        .args(["get-devices", "--json"])
+        .output()
+        .map_err(|error| format!("Could not start fwupdmgr: {error}"))?;
+    if !output.status.success() {
+        return Err(crate::util::fail_output(
+            &output,
+            "Checking firmware devices",
+        ));
+    }
+    let root: serde_json::Value = serde_json::from_slice(&output.stdout)
+        .map_err(|error| format!("Could not read the firmware device list: {error}"))?;
+    let devices = root
+        .get("Devices")
         .and_then(|value| value.as_array())
-        .map(|devices| {
-            devices
-                .iter()
-                .filter(|device| {
-                    device
-                        .get("Flags")
-                        .and_then(|flags| flags.as_array())
-                        .map(|flags| flags.iter().any(|flag| flag.as_str() == Some("updatable")))
-                        .unwrap_or(false)
-                })
-                .filter_map(|device| {
-                    let name = device.get("Name")?.as_str()?.to_string();
-                    let lower = name.to_ascii_lowercase();
-                    Some(Firmware {
-                        version: device
-                            .get("Version")
-                            .and_then(|value| value.as_str())
-                            .unwrap_or("unknown")
-                            .to_string(),
-                        security_database: lower.contains("dbx")
-                            || lower.contains("secure boot")
-                            || lower.contains("certificate"),
-                        name,
-                    })
-                })
-                .collect()
+        .ok_or("Firmware response contained no device list")?;
+    Ok(devices
+        .iter()
+        .filter(|device| {
+            device
+                .get("Flags")
+                .and_then(|flags| flags.as_array())
+                .map(|flags| flags.iter().any(|flag| flag.as_str() == Some("updatable")))
+                .unwrap_or(false)
         })
-        .unwrap_or_default()
+        .filter_map(|device| {
+            let name = device.get("Name")?.as_str()?.to_string();
+            let lower = name.to_ascii_lowercase();
+            Some(Firmware {
+                version: device
+                    .get("Version")
+                    .and_then(|value| value.as_str())
+                    .unwrap_or("unknown")
+                    .to_string(),
+                security_database: lower.contains("dbx")
+                    || lower.contains("secure boot")
+                    || lower.contains("certificate"),
+                name,
+            })
+        })
+        .collect())
 }
 
 /// What an update runs, kept apart from running it so the arguments can be
@@ -140,7 +183,7 @@ fn plan_update(kind: &str, name: &str) -> Result<(&'static str, Vec<String>), St
         // prompt) and never waits on a terminal. yay used to be started in a
         // terminal window, which made updating depend on kitty being
         // installed and left no result the app could read.
-        "pacman" => (
+        "pacman" if name.is_empty() => (
             "pkexec",
             vec!["pacman".into(), "-Syu".into(), "--noconfirm".into()],
         ),
@@ -159,20 +202,51 @@ pub struct Outcome {
     pub output: String,
 }
 
-/// Run a package tool to completion, keeping everything it printed. The result
-/// is reported under the page lede instead of scrolling past in a terminal.
+/// Drain both streams while the command runs so a busy pipe cannot stall it.
 fn run_captured(program: &str, args: &[&str]) -> Result<Outcome, String> {
-    let out = Command::new(program)
+    let mut child = Command::new(program)
         .args(args)
-        .stdin(std::process::Stdio::null())
-        .output()
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .map_err(|error| format!("{program}: {error}"))?;
-    let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
-    text.push_str(&String::from_utf8_lossy(&out.stderr));
+    let stdout = child.stdout.take().unwrap();
+    let stderr = child.stderr.take().unwrap();
+    let (status, stdout, stderr) = std::thread::scope(|scope| {
+        let stdout = scope.spawn(|| stream_output(stdout));
+        let stderr = scope.spawn(|| stream_output(stderr));
+        (child.wait(), stdout.join().unwrap(), stderr.join().unwrap())
+    });
     Ok(Outcome {
-        ok: out.status.success(),
-        output: strip_ansi(&text),
+        ok: status.map_err(|error| error.to_string())?.success(),
+        output: format!("{stdout}\n{stderr}"),
     })
+}
+
+fn stream_output(reader: impl std::io::Read) -> String {
+    let mut tail = std::collections::VecDeque::with_capacity(8);
+    // Both normal lines and terminal-style carriage return progress records.
+    let mut reader = BufReader::new(reader);
+    let mut bytes = Vec::new();
+    while reader
+        .read_until(b'\n', &mut bytes)
+        .is_ok_and(|count| count != 0)
+    {
+        for line in String::from_utf8_lossy(&bytes)
+            .split(['\n', '\r'])
+            .filter(|line| !line.trim().is_empty())
+        {
+            let line: String = strip_ansi(line).chars().take(2000).collect();
+            if tail.len() == 8 {
+                tail.pop_front();
+            }
+            tail.push_back(line.clone());
+            append(line);
+        }
+        bytes.clear();
+    }
+    tail.into_iter().collect::<Vec<_>>().join("\n")
 }
 
 /// The last few non-empty lines, for a one-line status under the page lede.
@@ -213,10 +287,15 @@ pub enum UpdateAll {
 }
 
 pub fn update_all(allow_without_snapshot: bool) -> Result<UpdateAll, String> {
+    stage("Checking for a safety snapshot…");
     if !allow_without_snapshot && crate::backup::create_update_snapshot()?.is_none() {
         return Ok(UpdateAll::NeedsConfirmation);
     }
     for kind in ["pacman", "bakery", "firmware"] {
+        if kind == "firmware" && !crate::util::command_exists("fwupdmgr") {
+            append("Firmware skipped: fwupdmgr is not installed.".into());
+            continue;
+        }
         run_update(kind, "").map_err(|error| format!("{kind}: {error}"))?;
     }
     Ok(UpdateAll::Complete)
@@ -224,6 +303,11 @@ pub fn update_all(allow_without_snapshot: bool) -> Result<UpdateAll, String> {
 
 fn run_update(kind: &str, name: &str) -> Result<(), String> {
     let (program, args) = plan_update(kind, name)?;
+    stage(match kind {
+        "pacman" => "Updating system packages…",
+        "bakery" => "Updating bread apps…",
+        _ => "Installing firmware updates…",
+    });
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
     finish(run_captured(program, &refs)?, "The update")
 }
@@ -247,6 +331,7 @@ pub fn bakery_install(name: &str) -> Result<(), String> {
 }
 
 pub fn firmware_refresh() -> Result<(), String> {
+    stage("Checking for firmware updates…");
     finish(
         run_captured("fwupdmgr", &["refresh"])?,
         "The firmware check",
