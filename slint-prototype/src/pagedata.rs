@@ -1423,6 +1423,93 @@ fn is_system_startup(command: &str) -> bool {
         || (command.starts_with("hyprsunset ") && !command.contains(';'))
 }
 
+fn startup_form() -> &'static Mutex<Option<&'static str>> {
+    static FORM: OnceLock<Mutex<Option<&'static str>>> = OnceLock::new();
+    FORM.get_or_init(|| Mutex::new(None))
+}
+
+fn autostart_json_path() -> PathBuf {
+    config_dir().join("hypr/autostart.json")
+}
+
+#[derive(Clone)]
+struct AutostartRow {
+    command: String,
+    label: String,
+    enabled: bool,
+}
+
+/// The same hypr/autostart.json the shipping page edits.
+fn autostart_rows() -> Vec<AutostartRow> {
+    let text = std::fs::read_to_string(autostart_json_path()).unwrap_or_default();
+    let value: serde_json::Value = text.parse().unwrap_or(serde_json::Value::Null);
+    value
+        .get("extra")
+        .and_then(|extra| extra.as_array())
+        .map(|rows| {
+            rows.iter()
+                .map(|row| AutostartRow {
+                    command: row.get("command").and_then(|v| v.as_str()).unwrap_or_default().into(),
+                    label: row.get("label").and_then(|v| v.as_str()).unwrap_or_default().into(),
+                    enabled: row.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false),
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn save_autostart_rows(rows: &[AutostartRow]) -> Result<(), String> {
+    let extra: Vec<serde_json::Value> = rows
+        .iter()
+        .map(|row| {
+            serde_json::json!({
+                "command": row.command,
+                "label": row.label,
+                "enabled": row.enabled,
+            })
+        })
+        .collect();
+    let body = serde_json::to_string_pretty(&serde_json::json!({ "extra": extra }))
+        .map_err(|error| error.to_string())?;
+    crate::config::atomic_write(&autostart_json_path(), &body).map_err(|error| error.to_string())
+}
+
+/// "gtk-launch org.gnome.Nautilus.desktop" -> "org.gnome.Nautilus";
+/// a path -> its file name.
+fn startup_app_name(command: &str) -> String {
+    let mut words = command.split_whitespace();
+    let first = words.next().unwrap_or("");
+    let target = if first == "gtk-launch" {
+        words.next().unwrap_or("")
+    } else {
+        first
+    };
+    let name = target
+        .trim_end_matches(".desktop")
+        .rsplit('/')
+        .next()
+        .unwrap_or("");
+    if name.is_empty() {
+        "Command".into()
+    } else {
+        name.into()
+    }
+}
+
+fn startup_add(command: &str) -> Result<(), String> {
+    let command = command.trim();
+    if command.is_empty() || command.contains(['\n', '\r']) {
+        return Err("enter a command".into());
+    }
+    let mut rows = autostart_rows();
+    rows.push(AutostartRow {
+        label: startup_app_name(command),
+        command: command.into(),
+        enabled: true,
+    });
+    save_autostart_rows(&rows)
+}
+
 fn startup() -> Page {
     let mut p = page(
         "startup",
@@ -1430,179 +1517,109 @@ fn startup() -> Page {
         "Startup",
         "Apps that open when you log in.",
     );
-    let dir = config_dir().join("autostart");
-    let mut rows = Vec::new();
-    let mut services = Vec::new();
-    if let Ok(entries) = std::fs::read_dir(&dir) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("desktop") {
-                continue;
-            }
-            let text = std::fs::read_to_string(&path).unwrap_or_default();
-            let mut name = String::new();
-            let mut exec = String::new();
-            let mut hidden = false;
-            let mut in_entry = false;
-            for line in text.lines().map(str::trim) {
-                if line.starts_with('[') {
-                    in_entry = line.eq_ignore_ascii_case("[Desktop Entry]");
-                } else if in_entry {
-                    if let Some(v) = line.strip_prefix("Name=") {
-                        name = v.to_string();
-                    } else if let Some(v) = line.strip_prefix("Exec=") {
-                        exec = v.to_string();
-                    } else if line == "Hidden=true" {
-                        hidden = true;
-                    }
-                }
-            }
-            let label = if name.is_empty() {
-                path.file_stem()
-                    .map(|s| s.to_string_lossy().to_string())
-                    .unwrap_or_default()
-            } else {
-                name
-            };
-            if is_system_startup(&exec) {
-                services.push(Row {
-                    kind: "item".into(),
-                    id: format!("startup:{}", path.display()),
-                    label: label.clone(),
-                    hint: if hidden {
-                        format!("Turned off · {exec}")
-                    } else {
-                        format!("Runs at login · {exec}")
-                    },
-                    tag: if hidden { "".into() } else { "toggle".into() },
-                    checked: !hidden,
-                    ..Row::default()
-                });
-                continue;
-            }
-            rows.push(Row {
-                kind: "item".into(),
-                id: format!("startup:{}", path.display()),
-                label,
-                hint: if hidden {
-                    "Off".into()
-                } else {
-                    "Opens at login".into()
-                },
-                tag: if hidden { "".into() } else { "toggle".into() },
-                checked: !hidden,
-                ..Row::default()
-            });
-            rows.push(Row {
-                kind: "input".into(),
-                id: format!("startup-command:{}", path.display()),
-                label: "Command".into(),
-                hint: "Press Enter to save a different command.".into(),
-                value: exec.clone(),
-                action: "Save".into(),
-                ..Row::default()
-            });
-            rows.push(Row {
-                kind: "line".into(),
-                id: format!("startup-remove:{}", path.display()),
-                label: "Remove from startup".into(),
-                action: "Remove".into(),
-                ..Row::default()
-            });
+    let rows = autostart_rows();
+    let mut yours = group("Your apps");
+    for (index, entry) in rows.iter().enumerate() {
+        if is_system_startup(&entry.command) {
+            continue;
         }
+        yours.rows.push(Row {
+            kind: "item".into(),
+            id: format!("startup-json:{index}"),
+            label: if entry.label.is_empty() {
+                startup_app_name(&entry.command)
+            } else {
+                entry.label.clone()
+            },
+            hint: if entry.enabled { "Opens at login".into() } else { "Off".into() },
+            action: "Edit".into(),
+            tag: if entry.enabled { "toggle".into() } else { String::new() },
+            checked: entry.enabled,
+            ..Row::default()
+        });
     }
-    if rows.is_empty() {
-        let mut block = group("Your apps");
-        block.rows = vec![Row {
+    if !rows.iter().any(|entry| !is_system_startup(&entry.command)) {
+        yours.rows.push(Row {
             kind: "text".into(),
-            id: "empty".into(),
+            id: "startup-empty".into(),
             label: "Nothing opens at login yet.".into(),
             ..Row::default()
-        }];
-        p = p.push(block);
-    } else {
-        p = p.rows("Your apps", rows);
+        });
     }
-    if !services.is_empty() {
-        let mut block = group("Desktop services");
-        block.hint = "These run the bar, locking, screenshots and other parts of the desktop. Leave them on unless you are replacing one.".into();
-        block.rows = services;
-        p = p.push(block);
+    let mut add_app = row("leftbutton", "Add an app");
+    add_app.id = "startup-add-app".into();
+    add_app.action = "Add an app".into();
+    add_app.icon = crate::icons::commands("plus").into();
+    let mut add_command = row("leftbutton", "Add a command");
+    add_command.id = "startup-add-command".into();
+    add_command.action = "Add a command".into();
+    yours.rows.extend([add_app, add_command]);
+    p = p.push(yours);
+
+    let system: Vec<(usize, &AutostartRow)> = rows
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| is_system_startup(&entry.command))
+        .collect();
+    if !system.is_empty() {
+        let mut services = group("Desktop services");
+        let open = disclosure_open("startup-services", false);
+        services.rows.push(Row {
+            kind: "disclosure".into(),
+            id: "startup-services".into(),
+            label: format!("Started by BOS ({})", system.len()),
+            action: if open { "Hide" } else { "Show" }.into(),
+            ..Row::default()
+        });
+        if open {
+            for (index, entry) in system {
+                services.rows.push(Row {
+                    kind: "item".into(),
+                    id: format!("startup-json:{index}"),
+                    label: entry.label.clone(),
+                    hint: if entry.enabled { "Opens at login".into() } else { "Off".into() },
+                    tag: if entry.enabled { "toggle".into() } else { String::new() },
+                    checked: entry.enabled,
+                    ..Row::default()
+                });
+            }
+        }
+        p = p.push(services);
     }
-    p = p.rows(
-        "Add a command",
-        vec![
-            Row {
-                kind: "input".into(),
-                id: "new-startup".into(),
-                label: "Command".into(),
-                hint: "Runs once each time you log in.".into(),
-                value: String::new(),
-                action: "Add".into(),
-                ..Row::default()
-            },
-            Row {
-                kind: "input".into(),
-                id: "new-startup-app".into(),
-                label: "Add an app".into(),
-                hint: "An app id from /usr/share/applications, like org.gnome.Nautilus.desktop"
-                    .into(),
-                value: String::new(),
-                action: "Add".into(),
-                ..Row::default()
-            },
-        ],
-    );
+
+    let form = *startup_form()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    match form {
+        Some("app") => {
+            p = p.rows(
+                "Add an app",
+                vec![Row {
+                    kind: "input".into(),
+                    id: "startup-new-app".into(),
+                    label: "App id".into(),
+                    hint: "Like org.gnome.Nautilus.desktop".into(),
+                    action: "Add".into(),
+                    ..Row::default()
+                }],
+            );
+        }
+        Some("command") => {
+            p = p.rows(
+                "Add a command",
+                vec![Row {
+                    kind: "input".into(),
+                    id: "startup-new-command".into(),
+                    label: "Command".into(),
+                    hint: "Runs once each time you log in.".into(),
+                    action: "Add".into(),
+                    ..Row::default()
+                }],
+            );
+        }
+        _ => {}
+    }
     p
-}
-
-fn startup_add_app(id: &str) -> Result<(), String> {
-    let id = id.trim();
-    if id.is_empty() || !id.ends_with(".desktop") {
-        return Err("Enter an app id ending in .desktop".into());
-    }
-    if !id
-        .bytes()
-        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
-    {
-        return Err("That app id has characters a startup entry cannot hold".into());
-    }
-    let path = PathBuf::from("/usr/share/applications").join(id);
-    let text =
-        std::fs::read_to_string(&path).map_err(|_| "No such app is installed".to_string())?;
-    let name = text
-        .lines()
-        .find_map(|line| line.trim().strip_prefix("Name="))
-        .unwrap_or(id.trim_end_matches(".desktop"))
-        .to_string();
-    let slug: String = id
-        .chars()
-        .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '-' })
-        .collect();
-    let dir = config_dir().join("autostart");
-    std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
-    let body = format!(
-        "[Desktop Entry]\nType=Application\nName={name}\nExec=gtk-launch {id}\nTerminal=false\nX-GNOME-Autostart-enabled=true\n"
-    );
-    std::fs::write(dir.join(format!("{slug}.desktop")), body).map_err(|error| error.to_string())
-}
-
-fn startup_add(command: &str) -> Result<(), String> {
-    let command = command.trim();
-    if command.is_empty() || command.contains('\n') {
-        return Err("enter a command".into());
-    }
-    let dir = config_dir().join("autostart");
-    std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
-    let slug: String = command
-        .chars()
-        .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '-' })
-        .collect();
-    let name = command.split_whitespace().next().unwrap_or("command");
-    let body = format!(
-        "[Desktop Entry]\nType=Application\nName={name}\nExec={command}\nTerminal=false\nX-GNOME-Autostart-enabled=true\n"
-    );
-    std::fs::write(dir.join(format!("{slug}.desktop")), body).map_err(|error| error.to_string())
 }
 
 // --------------------------------------------------------------------- storage
@@ -6911,10 +6928,14 @@ fn desktop_action(id: &str, action: &str) -> Result<(), String> {
         return crate::breadshot::region_to_clipboard();
     }
     if id == "help-login" && action == "toggle" {
-        return match breadhelp_entry() {
-            Some(path) => startup_action(&format!("startup:{}", path.display()), "toggle"),
-            None => startup_add("breadhelp --autostart"),
-        };
+        let rows = autostart_rows();
+        if let Some(index) = rows
+            .iter()
+            .position(|entry| entry.command.trim().starts_with("breadhelp"))
+        {
+            return startup_action(&format!("startup-json:{index}"), "toggle");
+        }
+        return startup_add("breadhelp --autostart");
     }
     if (id == "help-open" || id == "help-guide" || id == "help-shortcuts") && action == "action" {
         return Command::new("breadhelp")
@@ -7240,9 +7261,6 @@ fn notifications_action(id: &str, action: &str) -> Result<(), String> {
         }
         return crate::notifications::save(&prefs);
     }
-    if action.starts_with("input:") && id == "new-startup" {
-        return startup_add(action.trim_start_matches("input:"));
-    }
     if action == "toggle" {
         let key = match id {
             "dnd" => "dnd",
@@ -7273,67 +7291,80 @@ fn notifications_action(id: &str, action: &str) -> Result<(), String> {
 }
 
 fn startup_action(id: &str, action: &str) -> Result<(), String> {
-    if id == "new-startup" && action.starts_with("input:") {
-        return startup_add(action.trim_start_matches("input:"));
+    if id == "startup-services" && action == "action" {
+        let mut state = disclosure_state()
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let open = !*state.get(id).unwrap_or(&false);
+        state.insert(id.to_string(), open);
+        return Ok(());
     }
-    if id == "new-startup-app" && action.starts_with("input:") {
-        return startup_add_app(action.trim_start_matches("input:"));
+    if action == "action" && (id == "startup-add-app" || id == "startup-add-command") {
+        *startup_form()
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) =
+            Some(if id == "startup-add-app" { "app" } else { "command" });
+        return Ok(());
     }
-    if let Some(path) = id.strip_prefix("startup-command:") {
-        if action.starts_with("input:") {
-            let command = action.trim_start_matches("input:").trim();
-            if command.is_empty() || command.contains(['\n', '\r']) {
-                return Err("Enter a single command".into());
-            }
-            let file = std::path::Path::new(path);
-            let text = std::fs::read_to_string(file).map_err(|error| error.to_string())?;
-            let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
-            let index = lines
-                .iter()
-                .position(|line| line.trim_start().starts_with("Exec="))
-                .ok_or("that startup entry has no command")?;
-            lines[index] = format!("Exec={command}");
-            return std::fs::write(file, lines.join("\n") + "\n")
-                .map_err(|error| error.to_string());
+    if id == "startup-new-command" && action.starts_with("input:") {
+        let command = action.trim_start_matches("input:").trim();
+        if command.is_empty() || command.contains(['\n', '\r']) {
+            return Err("Enter a single command".into());
         }
+        let mut rows = autostart_rows();
+        rows.push(AutostartRow {
+            label: startup_app_name(command),
+            command: command.into(),
+            enabled: true,
+        });
+        save_autostart_rows(&rows)?;
+        *startup_form().lock().unwrap_or_else(|error| error.into_inner()) = None;
+        return Ok(());
     }
-    if let Some(path) = id.strip_prefix("startup-remove:") {
-        if action == "action" {
-            return std::fs::remove_file(path).map_err(|error| error.to_string());
+    if id == "startup-new-app" && action.starts_with("input:") {
+        let app = action.trim_start_matches("input:").trim();
+        if !app.ends_with(".desktop")
+            || !app
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+        {
+            return Err("Enter an app id ending in .desktop".into());
         }
+        let text = std::fs::read_to_string(PathBuf::from("/usr/share/applications").join(app))
+            .map_err(|_| "No such app is installed".to_string())?;
+        let name = text
+            .lines()
+            .find_map(|line| line.trim().strip_prefix("Name="))
+            .unwrap_or(app.trim_end_matches(".desktop"))
+            .to_string();
+        let mut rows = autostart_rows();
+        rows.push(AutostartRow {
+            command: format!("gtk-launch {app}"),
+            label: name,
+            enabled: true,
+        });
+        save_autostart_rows(&rows)?;
+        *startup_form().lock().unwrap_or_else(|error| error.into_inner()) = None;
+        return Ok(());
     }
-    let Some(path) = id.strip_prefix("startup:") else {
+    let Some(index) = id.strip_prefix("startup-json:") else {
         return Ok(());
     };
+    let index: usize = index.parse().map_err(|_| "bad startup entry".to_string())?;
+    let mut rows = autostart_rows();
+    let entry = rows.get_mut(index).ok_or("that startup entry is gone")?;
+    if action == "toggle" {
+        entry.enabled = !entry.enabled;
+        return save_autostart_rows(&rows);
+    }
     if action == "action" {
-        std::process::Command::new("xdg-open")
-            .arg(path)
+        return std::process::Command::new("xdg-open")
+            .arg(autostart_json_path())
             .spawn()
-            .map_err(|error| error.to_string())?;
-        return Ok(());
+            .map(|_| ())
+            .map_err(|error| error.to_string());
     }
-    if action != "toggle" {
-        return Ok(());
-    }
-    let path = std::path::Path::new(path);
-    let text = std::fs::read_to_string(path).map_err(|error| error.to_string())?;
-    let hidden = text.lines().any(|line| line.trim() == "Hidden=true");
-    let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
-    let target = format!("Hidden={}", !hidden);
-    if let Some(index) = lines
-        .iter()
-        .position(|line| line.trim_start().starts_with("Hidden="))
-    {
-        lines[index] = target;
-    } else if let Some(index) = lines
-        .iter()
-        .position(|line| line.trim() == "[Desktop Entry]")
-    {
-        lines.insert(index + 1, target);
-    } else {
-        return Err("not a desktop entry".into());
-    }
-    std::fs::write(path, lines.join("\n") + "\n").map_err(|error| error.to_string())
+    Ok(())
 }
 
 fn spawn_editor(path: &std::path::Path) -> Result<(), String> {
