@@ -25,12 +25,26 @@ def content_std(image: np.ndarray) -> float:
     return float(image[:, 64:].std())
 
 
+def gaussian(radius: float) -> np.ndarray:
+    sigma = radius
+    half = max(1, int(round(3 * sigma)))
+    x = np.arange(-half, half + 1, dtype=np.float64)
+    kernel = np.exp(-(x * x) / (2 * sigma * sigma))
+    return kernel / kernel.sum()
+
+
 def window(image: np.ndarray, radius: float) -> np.ndarray:
-    return np.asarray(
-        Image.fromarray(image.astype(np.uint8)).filter(
-            ImageFilter.GaussianBlur(radius)
-        ),
-        dtype=np.float64,
+    # A real float64 Gaussian, not a PIL round trip through uint8: casting a
+    # squared luminance back to 8 bits wrapped it around and could report an
+    # impossible SSIM above 1.
+    kernel = gaussian(radius)
+    half = len(kernel) // 2
+    padded = np.pad(image, ((half, half), (half, half)), mode="reflect")
+    rows = np.apply_along_axis(
+        lambda line: np.convolve(line, kernel, mode="valid"), 1, padded
+    )
+    return np.apply_along_axis(
+        lambda line: np.convolve(line, kernel, mode="valid"), 0, rows
     )
 
 
@@ -39,13 +53,14 @@ def ssim(a: np.ndarray, b: np.ndarray, radius: float = 1.5) -> float:
         raise ValueError(f"size {a.shape[::-1]} != {b.shape[::-1]}")
     c1, c2 = (0.01 * 255) ** 2, (0.03 * 255) ** 2
     mu_a, mu_b = window(a, radius), window(b, radius)
-    var_a = window(a * a, radius) - mu_a**2
-    var_b = window(b * b, radius) - mu_b**2
+    # Subtracting blurred means can leave tiny negative variances.
+    var_a = np.maximum(window(a * a, radius) - mu_a**2, 0)
+    var_b = np.maximum(window(b * b, radius) - mu_b**2, 0)
     covariance = window(a * b, radius) - mu_a * mu_b
     score = ((2 * mu_a * mu_b + c1) * (2 * covariance + c2)) / (
         (mu_a**2 + mu_b**2 + c1) * (var_a + var_b + c2)
     )
-    return float(score.mean())
+    return float(min(score.mean(), 1.0))
 
 
 def main() -> int:
