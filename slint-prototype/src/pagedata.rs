@@ -7810,59 +7810,33 @@ fn getapps() -> Page {
         .unwrap_or_else(|e| e.into_inner())
         .clone();
     p = p.rows(
-        "More apps",
+        "Search apps",
         vec![
             Row {
-                kind: "line".into(),
-                id: "link-packages".into(),
-                label: "Installed packages".into(),
-                hint: "Everything pacman knows about.".into(),
-                action: "open:packages".into(),
+                kind: "input".into(),
+                id: "app-search".into(),
+                label: "Search for an app".into(),
+                hint: "Type a name and press Enter. BOS repositories, the AUR and Flathub are all searched.".into(),
+                value: search.query.clone(),
                 ..Row::default()
             },
             Row {
-                kind: "line".into(),
-                id: "link-aur".into(),
-                label: "AUR".into(),
-                hint: "Community packages, built on your computer.".into(),
-                action: "open:aur".into(),
+                kind: "chips".into(),
+                id: "app-category".into(),
+                options: APP_CATEGORIES.iter().map(|(_, label)| (*label).into()).collect(),
+                ..Row::default()
+            },
+            Row {
+                kind: "chips".into(),
+                id: "app-source".into(),
+                options: APP_SOURCES.iter().map(|(_, label)| (*label).into()).collect(),
+                selected: APP_SOURCES
+                    .iter()
+                    .position(|(source, _)| *source == search.source)
+                    .unwrap_or(0) as i32,
                 ..Row::default()
             },
         ],
-    );
-    p = p.rows(
-        "Search apps",
-        vec![Row {
-            kind: "input".into(),
-            id: "app-search".into(),
-            label: "Search for an app".into(),
-            hint: "Type a name and press Enter. BOS repositories, the AUR and Flathub are all searched.".into(),
-            value: search.query.clone(),
-            ..Row::default()
-        }],
-    );
-    p = p.rows(
-        "Browse by category",
-        APP_CATEGORIES
-            .iter()
-            .map(|(query, label)| button(&format!("app-category:{query}"), label, "Search"))
-            .collect(),
-    );
-    p = p.rows(
-        "App sources",
-        vec![Row {
-            kind: "chips".into(),
-            id: "app-source".into(),
-            options: APP_SOURCES
-                .iter()
-                .map(|(_, label)| (*label).into())
-                .collect(),
-            selected: APP_SOURCES
-                .iter()
-                .position(|(source, _)| *source == search.source)
-                .unwrap_or(0) as i32,
-            ..Row::default()
-        }],
     );
     if !search.errors.is_empty() {
         let mut block = group("Search");
@@ -7942,34 +7916,39 @@ fn getapps() -> Page {
     }
     p = p.push(recommended);
 
-    let packages = crate::apps::bakery_packages();
-    let mut bakery = group("Bread ecosystem (bakery)");
-    bakery.hint = "Everything installed from the BOS repositories.".into();
-    if packages.is_empty() {
-        bakery.rows.push(Row {
-            kind: "hint".into(),
-            id: "pkg-none".into(),
-            label: "No bakery packages recorded.".into(),
-            ..Row::default()
-        });
-    }
-    for (name, version) in packages {
-        bakery.rows.push(Row {
-            kind: "line".into(),
-            id: format!("pkg:{name}"),
-            label: name,
-            hint: version,
-            ..Row::default()
-        });
-    }
-    p.push(bakery)
+    p.rows(
+        "",
+        vec![
+            Row {
+                kind: "disclosure".into(),
+                id: "link-packages".into(),
+                label: "Installed packages and advanced management".into(),
+                action: "open:packages".into(),
+                ..Row::default()
+            },
+            Row {
+                kind: "disclosure".into(),
+                id: "link-aur".into(),
+                label: "AUR".into(),
+                action: "open:aur".into(),
+                ..Row::default()
+            },
+        ],
+    )
 }
 
 fn getapps_action(id: &str, action: &str) -> Result<(), String> {
+    if id == "app-category" {
+        if let Some((query, _)) = action.strip_prefix("chip:")
+            .and_then(|value| value.parse::<usize>().ok())
+            .and_then(|index| APP_CATEGORIES.get(index))
+        {
+            search_apps(query);
+        }
+        return Ok(());
+    }
     let query = if id == "app-search" {
         action.strip_prefix("input:")
-    } else if action == "action" {
-        id.strip_prefix("app-category:")
     } else {
         None
     };
