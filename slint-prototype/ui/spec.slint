@@ -3,7 +3,7 @@
 // dev-card, hero-card and chips. The page data comes from src/pagedata.rs.
 
 import { Theme, PageTitle, Lede, GroupBox, SettingRow, PillButton, Toggle, AccentSlider, VectorIcon } from "theme.slint";
-import { TextEdit } from "std-widgets.slint";
+import { ComboBox, TextEdit } from "std-widgets.slint";
 
 export struct SpecRow {
     kind: string,
@@ -1056,7 +1056,7 @@ component SpecRowView inherits VerticalLayout {
         }
     }
 
-    if data.kind != "item" && data.kind != "bar" && data.kind != "line" && data.kind != "detail" && data.kind != "hint" && data.kind != "disclosure" && data.kind != "leftbutton" && data.kind != "chips" && data.kind != "tags" && data.kind != "provider" && data.kind != "place" && data.kind != "tagbutton" && data.kind != "user" && data.kind != "user-add" && data.kind != "hint" && data.kind != "empty" && data.kind != "volume": HorizontalLayout {
+    if data.kind != "item" && data.kind != "bar" && data.kind != "line" && data.kind != "detail" && data.kind != "hint" && data.kind != "disclosure" && data.kind != "leftbutton" && data.kind != "chips" && data.kind != "tags" && data.kind != "provider" && data.kind != "place" && data.kind != "tagbutton" && data.kind != "user" && data.kind != "user-add" && data.kind != "hint" && data.kind != "empty" && data.kind != "volume" && data.kind != "multiline": HorizontalLayout {
         width: 100%;
         padding-top: 11px;
         padding-bottom: 11px;
@@ -1113,6 +1113,12 @@ component SpecRowView inherits VerticalLayout {
                     text: data.value;
                     enabled: data.enabled;
                     clicked => { root.act("select"); }
+                }
+                if data.kind == "choice": ComboBox {
+                    model: data.options;
+                    current-index: data.selected;
+                    enabled: data.enabled;
+                    selected => { root.act("seg:" + self.current-index); }
                 }
                 if data.kind == "seg": SegControl {
                     options: data.options;
@@ -1181,12 +1187,26 @@ component SpecRowView inherits VerticalLayout {
                         box-width: 200px;
                         accepted(text) => { root.act("input:" + text); }
                     }
-                    if data.id == "restic-target" || data.id.starts-with("backup-"): PillButton {
+                    if data.id == "restic-target" || data.id.starts-with("backup-") || data.id.starts-with("box-name:"): PillButton {
                         text: data.action;
                         small: true;
                         clicked => { root.act("input:" + field.text); }
                     }
                 }
+            }
+        }
+    }
+
+    if data.kind == "multiline": VerticalLayout {
+        spacing: 8px;
+        padding: 4px;
+        editor := TextEdit { text: data.value; height: 200px; }
+        HorizontalLayout {
+            alignment: start;
+            PillButton {
+                text: data.action;
+                small: true;
+                clicked => { root.act("input:" + editor.text); }
             }
         }
     }

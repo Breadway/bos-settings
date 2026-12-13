@@ -6862,13 +6862,26 @@ const KEYBOARD_LAYOUTS: [(&str, &str); 6] = [
     ("dvorak", "Dvorak"),
 ];
 
-fn next_layout(current: &str) -> &'static str {
-    let current = current.split(',').next().unwrap_or(current);
-    let index = KEYBOARD_LAYOUTS
-        .iter()
-        .position(|(code, _)| *code == current)
-        .unwrap_or(0);
-    KEYBOARD_LAYOUTS[(index + 1) % KEYBOARD_LAYOUTS.len()].0
+fn configured_keyboard_layout() -> String {
+    std::fs::read_to_string(config_dir().join("hypr/settings.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .and_then(|config| config.get("kb_layout")?.as_str().map(String::from))
+        .or_else(|| {
+            run("hyprctl", &["getoption", "input:kb_layout"]).and_then(|text| {
+                text.strip_prefix("str: ")
+                    .map(|value| value.trim().to_string())
+            })
+        })
+        .unwrap_or_else(|| "us".into())
+}
+
+fn keyboard_layout_choices(current: &str) -> Vec<(&str, &str)> {
+    let mut choices = KEYBOARD_LAYOUTS.to_vec();
+    if !choices.iter().any(|(key, _)| *key == current) {
+        choices.push((current, current));
+    }
+    choices
 }
 
 fn edit_binds(
@@ -6980,32 +6993,34 @@ fn keyboard_action(id: &str, action: &str, checked: bool) -> Result<(), String> 
         }
         return Ok(());
     }
-    if id == "layout" && action == "select" {
-        let live = run("hyprctl", &["getoption", "input:kb_layout"])
-            .and_then(|text| {
-                text.strip_prefix("str: ")
-                    .map(|value| value.trim().to_string())
-            })
-            .unwrap_or_else(|| "us".into());
-        let next = next_layout(&live);
+    if let Some(index) = action
+        .strip_prefix("seg:")
+        .filter(|_| id == "layout")
+        .and_then(|index| index.parse::<usize>().ok())
+    {
+        let current = configured_keyboard_layout();
+        let choices = keyboard_layout_choices(&current);
+        let (next, _) = choices.get(index).ok_or("Unknown keyboard layout")?;
         let path = config_dir().join("hypr/settings.json");
-        let mut stored = std::fs::read_to_string(&path)
-            .ok()
-            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
-            .unwrap_or_else(|| serde_json::json!({}));
+        let mut stored = match std::fs::read_to_string(&path) {
+            Ok(text) => serde_json::from_str::<serde_json::Value>(&text)
+                .map_err(|error| error.to_string())?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => serde_json::json!({}),
+            Err(error) => return Err(error.to_string()),
+        };
         let object = stored
             .as_object_mut()
             .ok_or("appearance settings must be a JSON object")?;
-        object.insert("kb_layout".into(), serde_json::Value::String(next.into()));
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-        }
-        std::fs::write(
+        object.insert(
+            "kb_layout".into(),
+            serde_json::Value::String((*next).into()),
+        );
+        crate::config::atomic_write(
             &path,
-            serde_json::to_string_pretty(&stored).map_err(|error| error.to_string())?,
+            &serde_json::to_string_pretty(&stored).map_err(|error| error.to_string())?,
         )
         .map_err(|error| error.to_string())?;
-        let _ = std::process::Command::new("hyprctl").arg("reload").status();
+        crate::util::hypr_reload();
         return Ok(());
     }
     if action == "action" && id == "ime-config" {
@@ -7062,18 +7077,88 @@ fn parse_i64(action: &str, min: i64, max: i64, unit: &str) -> Result<i64, String
 }
 
 fn desktop_action(id: &str, action: &str) -> Result<(), String> {
+    if action == "action"
+        && matches!(
+            id,
+            "bar-shape"
+                | "css"
+                | "shot-advanced"
+                | "notes-advanced"
+                | "search-more"
+                | "automation-advanced"
+        )
+    {
+        let open = disclosure_open(id, false);
+        disclosure_state().lock().unwrap().insert(id.into(), !open);
+        return Ok(());
+    }
+    for (prefix, unit) in [
+        ("box", "breadbox-sync.service"),
+        ("search", "breadmill.service"),
+    ] {
+        if action == "action" && id == format!("{prefix}-restart") {
+            return crate::service::action(unit, "restart");
+        }
+        if action == "action" && id == format!("{prefix}-logs") {
+            return crate::service::open_logs(unit);
+        }
+    }
+    if let Some(previous) = id.strip_prefix("box-name:") {
+        if let Some(name) = action.strip_prefix("input:") {
+            let name = name.trim();
+            let mut contexts = crate::breadbox::load();
+            if name.is_empty()
+                || name.contains(['\n', '\r'])
+                || contexts
+                    .iter()
+                    .any(|ctx| ctx.name == name && ctx.name != previous)
+            {
+                return Err("Choose a unique context name".into());
+            }
+            let context = contexts
+                .iter_mut()
+                .find(|ctx| ctx.name == previous)
+                .ok_or("This context has changed")?;
+            if context.name != "default" {
+                context.name = name.into();
+            }
+            return crate::breadbox::save(&contexts);
+        }
+    }
+    if action == "action"
+        && matches!(
+            id,
+            "shot-browse" | "search-roots-browse" | "search-excludes-browse"
+        )
+    {
+        let Some(path) = crate::util::choose_folder("Choose a folder")? else {
+            return Ok(());
+        };
+        if id == "shot-browse" {
+            let mut shot = crate::breadshot::load();
+            shot.save_dir = path;
+            return crate::breadshot::save(&shot);
+        }
+        let mut config = crate::breadsearch::load();
+        let folders = if id == "search-roots-browse" {
+            &mut config.index_roots
+        } else {
+            &mut config.index_excludes
+        };
+        if !folders.contains(&path) {
+            folders.push(path);
+        }
+        return crate::breadsearch::save(&config);
+    }
+    if let Some(css) = action.strip_prefix("input:").filter(|_| id == "css-all") {
+        return crate::breadbar::save_css(css).map(|_| ());
+    }
     if id == "font" {
         if let Some(index) = action
             .strip_prefix("seg:")
             .and_then(|v| v.parse::<usize>().ok())
         {
-            let fonts = [
-                "Varela Round",
-                "Outfit",
-                "Inter",
-                "Noto Sans",
-                "JetBrains Mono",
-            ];
+            let fonts = BAR_FONTS;
             let mut style = crate::breadbar::load();
             if let Some(font) = fonts.get(index) {
                 style.font_family = font.to_string();
@@ -7101,15 +7186,6 @@ fn desktop_action(id: &str, action: &str) -> Result<(), String> {
         crate::breadbar::save(&style)?;
         return Ok(());
     }
-    if id == "css" && action == "action" {
-        let editor = std::env::var("EDITOR").unwrap_or_else(|_| "nano".to_string());
-        return Command::new("kitty")
-            .args(["-e", &editor])
-            .arg(config_dir().join("breadbar/style.css"))
-            .spawn()
-            .map(|_| ())
-            .map_err(|error| error.to_string());
-    }
     if id == "shot-notify" && action == "toggle" {
         let mut shot = crate::breadshot::load();
         shot.silent = !shot.silent;
@@ -7127,7 +7203,7 @@ fn desktop_action(id: &str, action: &str) -> Result<(), String> {
             return crate::breadshot::save(&shot);
         }
     }
-    if action.starts_with("input:") {
+    if action.starts_with("input:") && matches!(id, "shot-timeout" | "shot-format") {
         let mut cfg = crate::breadshot::load();
         let text = action.trim_start_matches("input:").trim().to_string();
         match id {
@@ -7157,14 +7233,6 @@ fn desktop_action(id: &str, action: &str) -> Result<(), String> {
             .spawn()
             .map(|_| ())
             .map_err(|error| error.to_string());
-    }
-    if id == "css-all" && action.starts_with("input:") {
-        let css = action.trim_start_matches("input:");
-        if css.trim().is_empty() {
-            return Err("paste the style sheet first".into());
-        }
-        crate::breadbar::save_css(css)?;
-        return Ok(());
     }
     if id == "box-add" && action == "action" {
         let mut contexts = crate::breadbox::load();
@@ -8398,6 +8466,36 @@ fn search_apps(query: &str) {
 
 // --------------------------------------------------------------------- desktop
 
+const BAR_FONTS: [&str; 5] = [
+    "Varela Round",
+    "Outfit",
+    "Inter",
+    "Noto Sans",
+    "JetBrains Mono",
+];
+
+fn disclosure_row(id: &str, label: &str) -> Row {
+    Row {
+        kind: "disclosure".into(),
+        ..button(
+            id,
+            label,
+            if disclosure_open(id, false) {
+                "Hide"
+            } else {
+                "Show"
+            },
+        )
+    }
+}
+
+fn desktop_disclosure(rows: &mut Vec<Row>, after: usize, id: &str, label: &str) {
+    if !disclosure_open(id, false) {
+        rows.truncate(after);
+    }
+    rows.insert(after, disclosure_row(id, label));
+}
+
 fn desktop() -> Page {
     let mut p = page(
         "desktop",
@@ -8407,21 +8505,18 @@ fn desktop() -> Page {
     );
 
     let bar_style = crate::breadbar::load();
-    let fonts = [
-        "Varela Round",
-        "Outfit",
-        "Inter",
-        "Noto Sans",
-        "JetBrains Mono",
-    ];
+    let mut fonts: Vec<String> = BAR_FONTS.iter().map(|font| font.to_string()).collect();
+    if !fonts.contains(&bar_style.font_family) {
+        fonts.push(bar_style.font_family.clone());
+    }
     let mut bar = group("Bar");
     bar.rows = vec![
         Row {
-            kind: "select".into(),
+            kind: "choice".into(),
             id: "font".into(),
             label: "Font".into(),
             value: bar_style.font_family.clone(),
-            options: fonts.iter().map(|f| f.to_string()).collect(),
+            options: fonts.clone(),
             selected: fonts
                 .iter()
                 .position(|f| *f == bar_style.font_family)
@@ -8510,29 +8605,22 @@ fn desktop() -> Page {
             ..Row::default()
         },
     ];
+    desktop_disclosure(&mut bar.rows, 4, "bar-shape", "Shape and spacing");
     p = p.push(bar);
 
     let mut style = group("Bar style sheet");
     style.hint = "The CSS file behind the settings above, for changes they don't cover.".into();
-    style.rows = vec![
-        Row {
-            kind: "line".into(),
-            id: "css".into(),
-            label: "Edit the CSS".into(),
-            hint: "~/.config/breadbar/style.css".into(),
-            action: "Edit".into(),
-            ..Row::default()
-        },
-        Row {
-            kind: "input".into(),
+    style.rows = vec![disclosure_row("css", "Edit the CSS")];
+    if disclosure_open("css", false) {
+        style.rows.push(Row {
+            kind: "multiline".into(),
             id: "css-all".into(),
             label: "Replace the whole style sheet".into(),
-            hint: "Paste CSS and press Save. Comments and rules outside the settings above are kept when they are left out.".into(),
-            value: String::new(),
-            action: "Save".into(),
+            value: crate::breadbar::get_css(),
+            action: "Save CSS".into(),
             ..Row::default()
-        },
-    ];
+        });
+    }
     p = p.push(style);
 
     let contexts = crate::breadbox::load();
@@ -8565,6 +8653,14 @@ fn desktop() -> Page {
         });
         if ctx.name != "default" {
             launcher.rows.push(Row {
+                kind: "input".into(),
+                id: format!("box-name:{}", ctx.name),
+                label: "Context name".into(),
+                value: ctx.name.clone(),
+                action: "Save".into(),
+                ..Row::default()
+            });
+            launcher.rows.push(Row {
                 kind: "line".into(),
                 id: format!("box-remove:{}", ctx.name),
                 label: format!("Remove the {} list", ctx.name),
@@ -8595,6 +8691,10 @@ fn desktop() -> Page {
         },
         ..Row::default()
     });
+    launcher.rows.extend([
+        button("box-restart", "Launcher app list sync", "Restart"),
+        button("box-logs", "Launcher app list sync", "Logs"),
+    ]);
     p = p.push(launcher);
 
     let mut shots = group("Screenshots");
@@ -8608,6 +8708,7 @@ fn desktop() -> Page {
             action: "Save".into(),
             ..Row::default()
         },
+        button("shot-browse", "Screenshot folder", "Browse"),
         toggle(
             "shot-notify",
             "Show a notification",
@@ -8632,7 +8733,9 @@ fn desktop() -> Page {
             kind: "input".into(),
             id: "shot-format".into(),
             label: "File name".into(),
-            hint: "Looks like 2026-11-17-143000_breadshot.png".into(),
+            hint: run("date", &[&format!("+{}_breadshot.png", shot.date_format)])
+                .map(|value| format!("Looks like {}", value.trim()))
+                .unwrap_or_default(),
             value: shot.date_format.clone(),
             action: "Save".into(),
             ..Row::default()
@@ -8645,13 +8748,19 @@ fn desktop() -> Page {
             action: "Take one".into(),
             ..Row::default()
         },
-        Row {
-            kind: "disclosure".into(),
-            id: "shot-advanced".into(),
-            label: "Advanced".into(),
-            ..Row::default()
-        },
     ];
+    // Keep the screenshot and Keyboard entry points visible above Advanced.
+    let take = shots.rows.pop().unwrap();
+    shots.rows.insert(4, take);
+    shots.rows.insert(
+        5,
+        button(
+            "shot-keyboard",
+            "Edit screenshot shortcuts in Keyboard",
+            "open:keyboard",
+        ),
+    );
+    desktop_disclosure(&mut shots.rows, 6, "shot-advanced", "Advanced");
     for (shortcut, command) in crate::breadshot::binds() {
         shots.rows.push(Row {
             kind: "value".into(),
@@ -8707,7 +8816,7 @@ fn desktop() -> Page {
             ..Row::default()
         },
         Row {
-            kind: "select".into(),
+            kind: "choice".into(),
             id: "notes-type".into(),
             label: "New notes start as".into(),
             value: capitalise(&pad.default_type),
@@ -8742,113 +8851,119 @@ fn desktop() -> Page {
             ..Row::default()
         },
     ];
+    notes.rows.push(disclosure_row("notes-advanced", "More"));
     p = p.push(notes);
 
-    let mut model = group("Notes model");
-    model.hint = "Local model that sorts notes into a type.".into();
-    model.rows = vec![
-        toggle("notes-ollama", "Use Ollama", "", pad.ollama_enabled),
-        Row {
-            kind: "input".into(),
-            id: "notes-endpoint".into(),
-            label: "Ollama address".into(),
-            value: pad.ollama_endpoint.clone(),
-            action: "Save".into(),
-            ..Row::default()
-        },
-        Row {
-            kind: "input".into(),
-            id: "notes-model".into(),
-            label: "Ollama model".into(),
-            value: pad.ollama_model.clone(),
-            action: "Save".into(),
-            ..Row::default()
-        },
-        Row {
-            kind: "input".into(),
-            id: "notes-confidence".into(),
-            label: "Minimum confidence".into(),
-            value: format!("{:.2}", pad.ollama_confidence_threshold),
-            action: "Save".into(),
-            ..Row::default()
-        },
-        Row {
-            kind: "input".into(),
-            id: "notes-model-path".into(),
-            label: "Model file".into(),
-            value: pad.model_path.clone(),
-            action: "Save".into(),
-            ..Row::default()
-        },
-        Row {
-            kind: "input".into(),
-            id: "notes-tokenizer".into(),
-            label: "Tokenizer file".into(),
-            value: pad.tokenizer_path.clone(),
-            action: "Save".into(),
-            ..Row::default()
-        },
-    ];
-    p = p.push(model);
+    if disclosure_open("notes-advanced", false) {
+        let mut model = group("Notes model");
+        model.hint = "Local model that sorts notes into a type.".into();
+        model.rows = vec![
+            toggle("notes-ollama", "Use Ollama", "", pad.ollama_enabled),
+            Row {
+                kind: "input".into(),
+                id: "notes-endpoint".into(),
+                label: "Ollama address".into(),
+                value: pad.ollama_endpoint.clone(),
+                action: "Save".into(),
+                ..Row::default()
+            },
+            Row {
+                kind: "input".into(),
+                id: "notes-model".into(),
+                label: "Ollama model".into(),
+                value: pad.ollama_model.clone(),
+                action: "Save".into(),
+                ..Row::default()
+            },
+            Row {
+                kind: "input".into(),
+                id: "notes-confidence".into(),
+                label: "Minimum confidence".into(),
+                value: format!("{:.2}", pad.ollama_confidence_threshold),
+                action: "Save".into(),
+                ..Row::default()
+            },
+            Row {
+                kind: "input".into(),
+                id: "notes-model-path".into(),
+                label: "Model file".into(),
+                value: pad.model_path.clone(),
+                action: "Save".into(),
+                ..Row::default()
+            },
+            Row {
+                kind: "input".into(),
+                id: "notes-tokenizer".into(),
+                label: "Tokenizer file".into(),
+                value: pad.tokenizer_path.clone(),
+                action: "Save".into(),
+                ..Row::default()
+            },
+        ];
+        p = p.push(model);
 
-    let mut reminders = group("Reminders");
-    reminders.rows = vec![
-        Row {
-            kind: "input".into(),
-            id: "notes-morning".into(),
-            label: "Tomorrow morning means".into(),
-            hint: "24-hour time, like 08:00.".into(),
-            value: pad.reminders_default_morning.clone(),
-            action: "Save".into(),
-            ..Row::default()
-        },
-        Row {
-            kind: "input".into(),
-            id: "notes-grace".into(),
-            label: "Count as missed after (minutes)".into(),
-            value: pad.reminders_missed_grace_minutes.to_string(),
-            action: "Save".into(),
-            ..Row::default()
-        },
-    ];
-    p = p.push(reminders);
+        let mut reminders = group("Reminders");
+        reminders.rows = vec![
+            Row {
+                kind: "input".into(),
+                id: "notes-morning".into(),
+                label: "Tomorrow morning means".into(),
+                hint: "24-hour time, like 08:00.".into(),
+                value: pad.reminders_default_morning.clone(),
+                action: "Save".into(),
+                ..Row::default()
+            },
+            Row {
+                kind: "input".into(),
+                id: "notes-grace".into(),
+                label: "Count as missed after (minutes)".into(),
+                value: pad.reminders_missed_grace_minutes.to_string(),
+                action: "Save".into(),
+                ..Row::default()
+            },
+        ];
+        p = p.push(reminders);
 
-    let mut calendar = group("Calendar");
-    calendar.hint = "Notes with a date show up here, and on the bar.".into();
-    calendar.rows = vec![
-        toggle(
-            "notes-calendar",
-            "Connect a calendar",
-            "",
-            pad.calendar_enabled,
-        ),
-        Row {
-            kind: "input".into(),
-            id: "notes-cal-url".into(),
-            label: "Calendar address".into(),
-            value: pad.calendar_url.clone(),
-            action: "Save".into(),
-            ..Row::default()
-        },
-        Row {
-            kind: "input".into(),
-            id: "notes-cal-user".into(),
-            label: "Username".into(),
-            value: pad.calendar_username.clone(),
-            action: "Save".into(),
-            ..Row::default()
-        },
-        Row {
-            kind: "input".into(),
-            id: "notes-cal-password".into(),
-            label: "Password".into(),
-            hint: "Leave empty to keep the saved one.".into(),
-            value: String::new(),
-            action: "Save".into(),
-            ..Row::default()
-        },
-    ];
-    p = p.push(calendar);
+        let mut calendar = group("Calendar");
+        calendar.hint = "Notes with a date show up here, and on the bar.".into();
+        calendar.rows = vec![
+            toggle(
+                "notes-calendar",
+                "Connect a calendar",
+                "",
+                pad.calendar_enabled,
+            ),
+            Row {
+                kind: "input".into(),
+                id: "notes-cal-url".into(),
+                label: "Calendar address".into(),
+                value: pad.calendar_url.clone(),
+                action: "Save".into(),
+                ..Row::default()
+            },
+            Row {
+                kind: "input".into(),
+                id: "notes-cal-user".into(),
+                label: "Username".into(),
+                value: pad.calendar_username.clone(),
+                action: "Save".into(),
+                ..Row::default()
+            },
+            Row {
+                kind: "input".into(),
+                id: "notes-cal-password".into(),
+                label: "Password".into(),
+                hint: "Leave empty to keep the saved one.".into(),
+                value: String::new(),
+                action: "Save".into(),
+                ..Row::default()
+            },
+        ];
+        if !pad.calendar_enabled {
+            calendar.rows.truncate(1);
+        }
+        p = p.push(calendar);
+    }
 
     let search_cfg = crate::breadsearch::load();
     let mut search = group("File search");
@@ -8880,6 +8995,12 @@ fn desktop() -> Page {
         action: "Save".into(),
         ..Row::default()
     });
+    search.rows.push(button(
+        "search-roots-browse",
+        "Add a folder to search",
+        "Browse",
+    ));
+    let search_basic = search.rows.len();
     search.rows.push(Row {
         kind: "input".into(),
         id: "search-excludes".into(),
@@ -8889,6 +9010,11 @@ fn desktop() -> Page {
         action: "Save".into(),
         ..Row::default()
     });
+    search.rows.push(button(
+        "search-excludes-browse",
+        "Add a folder to skip",
+        "Browse",
+    ));
     search.rows.push(Row {
         kind: "input".into(),
         id: "search-extensions".into(),
@@ -8899,7 +9025,7 @@ fn desktop() -> Page {
         ..Row::default()
     });
     search.rows.push(Row {
-        kind: "select".into(),
+        kind: "choice".into(),
         id: "search-backend".into(),
         label: "Speed up with".into(),
         hint: "Which chip does the indexing work.".into(),
@@ -8958,6 +9084,11 @@ fn desktop() -> Page {
         },
         ..Row::default()
     });
+    search.rows.extend([
+        button("search-restart", "Search indexer", "Restart"),
+        button("search-logs", "Search indexer", "Logs"),
+    ]);
+    desktop_disclosure(&mut search.rows, search_basic, "search-more", "More");
     p = p.push(search);
 
     let mut auto = group("Automations");
@@ -8976,78 +9107,87 @@ fn desktop() -> Page {
             ..Row::default()
         },
     ];
+    auto.rows
+        .push(disclosure_row("automation-advanced", "Advanced"));
+    auto.rows.push(button(
+        "automation-settings",
+        "All automation settings",
+        "open:bread",
+    ));
     p = p.push(auto);
 
-    let mut daemon = group("Daemon");
-    daemon.rows = vec![
-        toggle("breadd", "Run in the background", "", true),
-        Row {
+    if disclosure_open("automation-advanced", false) {
+        let mut daemon = group("Daemon");
+        daemon.rows = vec![
+            toggle("breadd", "Run in the background", "", true),
+            Row {
+                kind: "line".into(),
+                id: "breadd-restart".into(),
+                label: "Restart the daemon".into(),
+                hint: "Reloads every module and rule.".into(),
+                action: "Restart".into(),
+                ..Row::default()
+            },
+        ];
+        p = p.push(daemon);
+
+        let mut lua = group("Lua");
+        lua.rows = vec![Row {
             kind: "line".into(),
-            id: "breadd-restart".into(),
-            label: "Restart the daemon".into(),
-            hint: "Reloads every module and rule.".into(),
-            action: "Restart".into(),
+            id: "lua-entry".into(),
+            label: "Entry point".into(),
+            hint: "~/.config/bread/init.lua".into(),
+            action: "Edit".into(),
             ..Row::default()
-        },
-    ];
-    p = p.push(daemon);
+        }];
+        p = p.push(lua);
 
-    let mut lua = group("Lua");
-    lua.rows = vec![Row {
-        kind: "line".into(),
-        id: "lua-entry".into(),
-        label: "Entry point".into(),
-        hint: "~/.config/bread/init.lua".into(),
-        action: "Edit".into(),
-        ..Row::default()
-    }];
-    p = p.push(lua);
+        let mut modules = group("Modules");
+        modules.rows = vec![Row {
+            kind: "line".into(),
+            id: "modules".into(),
+            label: "Loaded modules".into(),
+            hint: "From ~/.config/bread/modules".into(),
+            action: "Open".into(),
+            ..Row::default()
+        }];
+        p = p.push(modules);
 
-    let mut modules = group("Modules");
-    modules.rows = vec![Row {
-        kind: "line".into(),
-        id: "modules".into(),
-        label: "Loaded modules".into(),
-        hint: "From ~/.config/bread/modules".into(),
-        action: "Open".into(),
-        ..Row::default()
-    }];
-    p = p.push(modules);
+        let mut adapters = group("Adapters");
+        adapters.rows = vec![
+            toggle("adapter-hyprland", "Hyprland", "", true),
+            toggle("adapter-udev", "Devices", "", true),
+            toggle("adapter-power", "Power", "", true),
+            toggle("adapter-network", "Network", "", true),
+            toggle("adapter-bluetooth", "Bluetooth", "", true),
+        ];
+        p = p.push(adapters);
 
-    let mut adapters = group("Adapters");
-    adapters.rows = vec![
-        toggle("adapter-hyprland", "Hyprland", "", true),
-        toggle("adapter-udev", "Devices", "", true),
-        toggle("adapter-power", "Power", "", true),
-        toggle("adapter-network", "Network", "", true),
-        toggle("adapter-bluetooth", "Bluetooth", "", true),
-    ];
-    p = p.push(adapters);
+        let mut events = group("Events");
+        events.rows = vec![Row {
+            kind: "select".into(),
+            id: "dedup".into(),
+            label: "Ignore repeats within".into(),
+            value: "250 ms".into(),
+            options: vec![
+                "100 ms".into(),
+                "250 ms".into(),
+                "500 ms".into(),
+                "1 s".into(),
+            ],
+            ..Row::default()
+        }];
+        p = p.push(events);
 
-    let mut events = group("Events");
-    events.rows = vec![Row {
-        kind: "select".into(),
-        id: "dedup".into(),
-        label: "Ignore repeats within".into(),
-        value: "250 ms".into(),
-        options: vec![
-            "100 ms".into(),
-            "250 ms".into(),
-            "500 ms".into(),
-            "1 s".into(),
-        ],
-        ..Row::default()
-    }];
-    p = p.push(events);
-
-    let mut notifications = group("Notifications");
-    notifications.rows = vec![toggle(
-        "breadd-notify",
-        "Show a desktop notification",
-        "When an automation runs.",
-        false,
-    )];
-    p = p.push(notifications);
+        let mut notifications = group("Notifications");
+        notifications.rows = vec![toggle(
+            "breadd-notify",
+            "Show a desktop notification",
+            "When an automation runs.",
+            false,
+        )];
+        p = p.push(notifications);
+    }
 
     let mut help = group("Help");
     help.hint = "How the desktop fits together, and where to ask.".into();
@@ -9094,35 +9234,19 @@ fn keyboard() -> Page {
         "Keyboard",
         "Layouts, shortcuts and input methods.",
     );
-    let layout = run("hyprctl", &["getoption", "input:kb_layout"])
-        .and_then(|s| s.strip_prefix("str: ").map(|v| v.trim().to_string()))
-        .unwrap_or_else(|| "us".into());
-    p = p.rows(
-        "Input method",
-        vec![Row {
-            kind: "line".into(),
-            id: "link-ime".into(),
-            label: "Type in Japanese, Korean or Chinese".into(),
-            hint: "Installs and switches input methods.".into(),
-            action: "open:ime".into(),
-            ..Row::default()
-        }],
-    );
+    let layout = configured_keyboard_layout();
+    let choices = keyboard_layout_choices(&layout);
     p = p.rows(
         "Keyboard layout",
         vec![Row {
-            kind: "select".into(),
+            kind: "choice".into(),
             id: "layout".into(),
             label: "Keyboard layout".into(),
-            value: layout_label(&layout),
-            options: vec![
-                "English (US)".into(),
-                "English (UK)".into(),
-                "German".into(),
-                "French".into(),
-                "Spanish".into(),
-                "Dvorak".into(),
-            ],
+            options: choices.iter().map(|(_, label)| (*label).into()).collect(),
+            selected: choices
+                .iter()
+                .position(|(code, _)| *code == layout)
+                .unwrap_or_default() as i32,
             ..Row::default()
         }],
     );
@@ -9150,6 +9274,13 @@ fn keyboard() -> Page {
     let mut ime = group("Input method");
     ime.hint = "Type Japanese, Chinese or Korean with an input method.".into();
     ime.rows = vec![
+        Row {
+            kind: "line".into(),
+            id: "link-ime".into(),
+            label: "Input method settings".into(),
+            action: "open:ime".into(),
+            ..Row::default()
+        },
         toggle(
             "ime-enabled",
             "Use an input method",
@@ -9200,19 +9331,6 @@ fn keyboard() -> Page {
         });
     }
     p.rows("Packages", package_rows)
-}
-
-fn layout_label(code: &str) -> String {
-    match code.split(',').next().unwrap_or(code) {
-        "us" => "English (US)",
-        "gb" => "English (UK)",
-        "de" => "German",
-        "fr" => "French",
-        "es" => "Spanish",
-        "dvorak" => "Dvorak",
-        _ => code,
-    }
-    .into()
 }
 
 fn keybind_rows() -> Vec<Row> {
@@ -10279,11 +10397,14 @@ mod action_tests {
     }
 
     #[test]
-    fn keyboard_layouts_cycle_through_the_list() {
-        assert_eq!(super::next_layout("us"), "gb");
-        assert_eq!(super::next_layout("gb,us"), "de");
-        assert_eq!(super::next_layout("dvorak"), "us");
-        assert_eq!(super::next_layout("unknown"), "gb");
+    fn keyboard_layout_choices_keep_the_configured_custom_value() {
+        let options = super::keyboard_layout_choices("gb,us");
+        assert!(options.contains(&("gb", "English (UK)")));
+        assert_eq!(options.last(), Some(&("gb,us", "gb,us")));
+        assert_eq!(
+            super::keyboard_layout_choices("us").len(),
+            super::KEYBOARD_LAYOUTS.len()
+        );
     }
 
     #[test]
