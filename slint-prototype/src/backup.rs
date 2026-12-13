@@ -21,6 +21,7 @@ pub struct Snapshot {
 pub struct ResticSnapshot {
     pub id: String,
     pub time: String,
+    pub paths: Vec<String>,
 }
 
 fn home() -> PathBuf {
@@ -158,13 +159,24 @@ pub fn restic_snapshots() -> Result<Vec<ResticSnapshot>, String> {
         .map(|rows| {
             rows.iter()
                 .filter_map(|row| {
+                    let id = row
+                        .get("id")
+                        .or_else(|| row.get("short_id"))?
+                        .as_str()?
+                        .to_string();
+                    if id.is_empty() || !id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                        return None;
+                    }
                     Some(ResticSnapshot {
-                        id: row
-                            .get("id")
-                            .or_else(|| row.get("short_id"))?
-                            .as_str()?
-                            .to_string(),
+                        id,
                         time: row.get("time")?.as_str()?.to_string(),
+                        paths: row
+                            .get("paths")
+                            .and_then(|paths| paths.as_array())
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|path| path.as_str().map(String::from))
+                            .collect(),
                     })
                 })
                 .collect()

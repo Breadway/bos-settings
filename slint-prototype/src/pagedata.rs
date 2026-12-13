@@ -6240,6 +6240,7 @@ struct BackupPanel {
     ssh: Option<bool>,
     repo: Option<String>,
     snapshots: Option<Result<Vec<crate::backup::ResticSnapshot>, String>>,
+    snapshot_repo: String,
     snapshot: Option<String>,
     target: Option<String>,
     revision: u64,
@@ -6334,7 +6335,7 @@ fn file_backup_page() -> Page {
         },
     ]);
     p = p.rows("Back up your files", setup);
-    match state.snapshots {
+    match state.snapshots.filter(|_| state.snapshot_repo == cfg.repo) {
         None => {}
         Some(Err(error)) => p = p.rows("Restore files", vec![row("hint", &error)]),
         Some(Ok(snapshots)) if snapshots.is_empty() => {
@@ -6348,7 +6349,11 @@ fn file_backup_page() -> Page {
             for snapshot in snapshots.iter().rev() {
                 let selected = state.snapshot.as_deref() == Some(snapshot.id.as_str());
                 restore.push(Row {
-                    hint: format!("Backup {}", snapshot.id),
+                    hint: format!(
+                        "{} · {}",
+                        &snapshot.id[..snapshot.id.len().min(8)],
+                        snapshot.paths.join(", ")
+                    ),
                     enabled: !selected,
                     ..button(
                         &format!("restic-pick:{}", snapshot.id),
@@ -6481,6 +6486,7 @@ fn backup_panel_action(id: &str, action: &str) -> Result<Option<String>, String>
         }
         return Ok(Some("Backed up.".into()));
     } else if id == "restic-list" && action == "action" {
+        let repo = backup::load().repo;
         let snapshots = backup::restic_snapshots();
         let mut state = BACKUP_PANEL.lock().unwrap();
         state.snapshot = snapshots
@@ -6490,6 +6496,7 @@ fn backup_panel_action(id: &str, action: &str) -> Result<Option<String>, String>
             .map(|snapshot| snapshot.id.clone());
         state.target = state.snapshot.as_deref().map(backup::default_restore_dir);
         state.snapshots = Some(snapshots);
+        state.snapshot_repo = repo;
         state.revision += 1;
     } else if let Some(snapshot) = id
         .strip_prefix("restic-pick:")

@@ -13,7 +13,7 @@ import pathlib
 import sys
 
 import numpy as np
-from PIL import Image, ImageFilter
+from PIL import Image
 
 
 def load(path: pathlib.Path) -> np.ndarray:
@@ -26,12 +26,24 @@ def content_std(image: np.ndarray) -> float:
 
 
 def window(image: np.ndarray, radius: float) -> np.ndarray:
-    return np.asarray(
-        Image.fromarray(image.astype(np.uint8)).filter(
-            ImageFilter.GaussianBlur(radius)
-        ),
-        dtype=np.float64,
-    )
+    if radius <= 0:
+        return image
+    half = int(np.ceil(3 * radius))
+    offsets = np.arange(-half, half + 1)
+    weights = np.exp(-0.5 * (offsets / radius) ** 2)
+    weights /= weights.sum()
+    filtered = image.astype(np.float64, copy=False)
+    for axis in (0, 1):
+        padding = [(0, 0), (0, 0)]
+        padding[axis] = (half, half)
+        padded = np.pad(filtered, padding, mode="edge")
+        averaged = np.zeros_like(filtered)
+        for i, weight in enumerate(weights):
+            selection = [slice(None), slice(None)]
+            selection[axis] = slice(i, i + filtered.shape[axis])
+            averaged += weight * padded[tuple(selection)]
+        filtered = averaged
+    return filtered
 
 
 def ssim(a: np.ndarray, b: np.ndarray, radius: float = 1.5) -> float:
@@ -39,13 +51,13 @@ def ssim(a: np.ndarray, b: np.ndarray, radius: float = 1.5) -> float:
         raise ValueError(f"size {a.shape[::-1]} != {b.shape[::-1]}")
     c1, c2 = (0.01 * 255) ** 2, (0.03 * 255) ** 2
     mu_a, mu_b = window(a, radius), window(b, radius)
-    var_a = window(a * a, radius) - mu_a**2
-    var_b = window(b * b, radius) - mu_b**2
+    var_a = np.maximum(0, window(a * a, radius) - mu_a**2)
+    var_b = np.maximum(0, window(b * b, radius) - mu_b**2)
     covariance = window(a * b, radius) - mu_a * mu_b
     score = ((2 * mu_a * mu_b + c1) * (2 * covariance + c2)) / (
         (mu_a**2 + mu_b**2 + c1) * (var_a + var_b + c2)
     )
-    return float(score.mean())
+    return float(np.clip(score.mean(), -1, 1))
 
 
 def main() -> int:
@@ -58,20 +70,38 @@ def main() -> int:
     if args.views:
         views = sorted(set(args.views.read_text().split()))
     else:
-        views = sorted({path.stem.rsplit("-", 1)[0] for path in shots.glob("*.png")})
-    failed = False
+        views = sorted(
+            {
+                path.stem.rsplit("-", 1)[0]
+                for directory in (refs, shots)
+                for path in directory.glob("*.png")
+            }
+        )
+    failed = not views
+    if not views:
+        print("No screenshot pairs found.")
     scores = []
     for view in views:
-        pairs = sorted(shots.glob(f"{view}-*.png"))
+        pairs = sorted(
+            {
+                path.name
+                for directory in (refs, shots)
+                for path in directory.glob(f"{view}-*.png")
+                if path.stem.rsplit("-", 1)[0] == view
+            }
+        )
         if not pairs:
             print(f"{view:16} MISSING")
             failed = True
             continue
         view_scores = []
-        for shot in pairs:
-            ref = refs / shot.name
-            if not ref.is_file():
-                print(f"{view:16} MISSING {ref.name}")
+        for name in pairs:
+            ref, shot = refs / name, shots / name
+            missing = next(
+                (image for image in (ref, shot) if not image.is_file()), None
+            )
+            if missing:
+                print(f"{view:16} MISSING {missing.parent.name}/{name}")
                 failed = True
                 continue
             try:

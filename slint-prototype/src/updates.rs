@@ -1,6 +1,6 @@
 //! Pending package, bakery and firmware updates.
 
-use std::io::{BufRead, BufReader};
+use std::io::{BufReader, Read};
 use std::process::{Command, Stdio};
 use std::sync::{LazyLock, Mutex};
 
@@ -227,17 +227,10 @@ fn run_captured(program: &str, args: &[&str]) -> Result<Outcome, String> {
 fn stream_output(reader: impl std::io::Read) -> String {
     let mut tail = std::collections::VecDeque::with_capacity(8);
     // Both normal lines and terminal-style carriage return progress records.
-    let mut reader = BufReader::new(reader);
     let mut bytes = Vec::new();
-    while reader
-        .read_until(b'\n', &mut bytes)
-        .is_ok_and(|count| count != 0)
-    {
-        for line in String::from_utf8_lossy(&bytes)
-            .split(['\n', '\r'])
-            .filter(|line| !line.trim().is_empty())
-        {
-            let line: String = strip_ansi(line).chars().take(2000).collect();
+    let mut record = |bytes: &mut Vec<u8>| {
+        let line = strip_ansi(&String::from_utf8_lossy(bytes));
+        if !line.trim().is_empty() {
             if tail.len() == 8 {
                 tail.pop_front();
             }
@@ -245,7 +238,15 @@ fn stream_output(reader: impl std::io::Read) -> String {
             append(line);
         }
         bytes.clear();
+    };
+    for byte in BufReader::new(reader).bytes().map_while(Result::ok) {
+        match byte {
+            b'\r' | b'\n' => record(&mut bytes),
+            byte if bytes.len() < 4096 => bytes.push(byte),
+            _ => {}
+        }
     }
+    record(&mut bytes);
     tail.into_iter().collect::<Vec<_>>().join("\n")
 }
 

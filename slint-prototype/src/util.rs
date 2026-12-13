@@ -164,8 +164,10 @@ pub fn write_secure(path: &Path, contents: &str) -> Result<(), String> {
 }
 
 pub fn strip_ansi(s: &str) -> String {
-    let re = regex::Regex::new(r"\x1b\[[0-9;]*[A-Za-z]").expect("ansi regex");
-    re.replace_all(s, "").into_owned()
+    static RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"\x1b\[[0-9;]*[A-Za-z]").expect("ansi regex")
+    });
+    RE.replace_all(s, "").into_owned()
 }
 
 pub fn fail_output(output: &Output, what: &str) -> String {

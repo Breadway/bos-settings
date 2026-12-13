@@ -10,6 +10,22 @@ use crate::pagedata::{button, group, row, Block, Row};
 static QUERY: Mutex<String> = Mutex::new(String::new());
 static CATEGORY: Mutex<String> = Mutex::new(String::new());
 static CONFLICT: Mutex<Option<Conflict>> = Mutex::new(None);
+const ACTION_NAMES: &[&str] = &[
+    "exec",
+    "close",
+    "fullscreen",
+    "float",
+    "pseudo",
+    "resize",
+    "focus",
+    "focus_last",
+    "move",
+    "move_dir",
+    "resize_dir",
+    "drag",
+    "layout",
+    "exit",
+];
 
 #[derive(Clone)]
 struct Conflict {
@@ -383,6 +399,36 @@ pub fn action(id: &str, action: &str) -> Result<(), String> {
         } else {
             bind.insert("mods".into(), json!(modifiers));
         }
+    } else if let Some(id) = id.strip_prefix("shortcut-type:") {
+        let reference = pointer(&root, id)?;
+        let name = index(action)
+            .and_then(|index| ACTION_NAMES.get(index))
+            .ok_or("Choose an action, or edit the raw action for a custom type")?;
+        root.pointer_mut(reference)
+            .and_then(Value::as_object_mut)
+            .ok_or("Invalid shortcut")?
+            .insert("action".into(), json!(name));
+    } else if let Some((field, id)) = id
+        .strip_prefix("shortcut-field:")
+        .and_then(|id| id.split_once(':'))
+    {
+        let reference = pointer(&root, id)?;
+        let text = action
+            .strip_prefix("input:")
+            .ok_or("Enter an action option")?
+            .trim();
+        let value = match field {
+            "command" | "direction" | "layout" => json!(text),
+            "workspace" | "x" | "y" => serde_json::from_str::<Value>(text)
+                .ok()
+                .filter(|value| value.is_number() || value.is_string())
+                .unwrap_or_else(|| json!(text)),
+            _ => return Err("This action option is not editable here".into()),
+        };
+        root.pointer_mut(reference)
+            .and_then(Value::as_object_mut)
+            .ok_or("Invalid shortcut")?
+            .insert(field.into(), value);
     } else if let Some(id) = id.strip_prefix("shortcut-action:") {
         let reference = pointer(&root, id)?;
         let raw = action
@@ -485,6 +531,51 @@ fn index(action: &str) -> Option<usize> {
     action.strip_prefix("seg:")?.parse().ok()
 }
 
+fn action_options(bind: &Value, id: &str) -> Vec<Row> {
+    let action = bind
+        .get("action")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let mut choices: Vec<String> = ACTION_NAMES.iter().map(|name| (*name).into()).collect();
+    let selected = choices
+        .iter()
+        .position(|name| name == action)
+        .unwrap_or_else(|| {
+            choices.push(action.into());
+            choices.len() - 1
+        });
+    let mut rows = vec![Row {
+        kind: "choice".into(),
+        selected: selected as i32,
+        options: choices,
+        ..button(&format!("shortcut-type:{id}"), "Action", "")
+    }];
+    let fields: &[(&str, &str)] = match action {
+        "exec" => &[("command", "Command")],
+        "move_dir" | "resize_dir" => &[("direction", "Direction")],
+        "focus" | "move" => &[("workspace", "Workspace")],
+        "resize" => &[("x", "Horizontal change"), ("y", "Vertical change")],
+        "layout" => &[("layout", "Window layout")],
+        _ => &[],
+    };
+    for (field, label) in fields {
+        rows.push(Row {
+            kind: "input".into(),
+            value: bind
+                .get(field)
+                .map(|value| {
+                    value
+                        .as_str()
+                        .map(String::from)
+                        .unwrap_or_else(|| value.to_string())
+                })
+                .unwrap_or_default(),
+            ..button(&format!("shortcut-field:{field}:{id}"), label, "Save")
+        });
+    }
+    rows
+}
+
 fn categories(root: &Value) -> Vec<String> {
     let mut categories = std::collections::BTreeSet::new();
     for (path, _) in groups(root) {
@@ -500,6 +591,26 @@ fn categories(root: &Value) -> Vec<String> {
         }
     }
     std::iter::once(String::new()).chain(categories).collect()
+}
+
+#[cfg(test)]
+#[test]
+fn conflict_scope_keeps_distinct_named_layouts_and_honors_explicit_no_modifiers() {
+    let root = json!({
+        "active_layout":"us", "default_mods":["SUPER"],
+        "globals":[{"key":"F1", "mods":[], "action":"exec"}],
+        "common":[{"key":"A", "action":"exec"}],
+        "layouts":{"us":[{"key":"M", "action":"exec"}],"gb":[{"key":"M", "action":"exec"}]}
+    });
+    let us = signature(&root["layouts"]["us"][0], "/layouts/us", 0);
+    assert!(combo(&root, &us, "M", &["SUPER".into()]).is_none());
+    assert!(combo(&root, &us, "A", &["SUPER".into()]).is_some());
+    assert!(combo(&root, &us, "F1", &[]).is_some());
+    assert!(combo(&root, &us, "F1", &["SUPER".into()]).is_none());
+    assert_eq!(pointer(&root, &us).unwrap(), "/layouts/us/0");
+    let mut changed = root.clone();
+    changed["layouts"]["us"][0]["key"] = json!("X");
+    assert!(pointer(&changed, &us).is_err());
 }
 
 pub fn blocks() -> Vec<Block> {
@@ -656,6 +767,10 @@ pub fn blocks() -> Vec<Block> {
                     ..button(&format!("shortcut-remove:{id}"), "Shortcut", "Remove")
                 },
             ]);
+            let position = group.rows.len() - 2;
+            group
+                .rows
+                .splice(position..position, action_options(bind, &id));
         }
         group.rows.push(Row {
             kind: "input".into(),
