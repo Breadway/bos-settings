@@ -1526,13 +1526,15 @@ export component SpecPage inherits VerticalLayout {
                     property <length> inner: max(0px, root.width - 32px);
                     property <int> cols: max(1, Math.floor((inner / 1px + 8) / 190));
                     property <length> card-width: (inner - (cols - 1) * 8px) / cols;
-                    for row[row-index] in block.rows: PickCard {
-                        visible: row.kind == "pick";
-                        data: row;
-                        width: grid.card-width;
-                        row: Math.floor(row-index / grid.cols);
-                        col: Math.mod(row-index, grid.cols);
-                        picked => { root.act(index, row-index, "action"); }
+                    // A wrapper per row: `if` drops the card entirely for
+                    // rows that are not devices, and an empty wrapper has no
+                    // height, so it does not stretch the grid.
+                    for row[row-index] in block.rows: VerticalLayout {
+                        if row.kind == "pick": PickCard {
+                            data: row;
+                            width: grid.card-width;
+                            picked => { root.act(index, row-index, "action"); }
+                        }
                     }
                 }
                 for row[row-index] in block.rows: SpecRowView {
