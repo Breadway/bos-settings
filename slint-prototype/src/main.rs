@@ -691,8 +691,10 @@ fn main() -> anyhow::Result<()> {
 }
 
 fn parity_marker(page: &str) {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
     if std::env::var_os("BOS_SETTINGS_PARITY_MARKER").is_some() {
-        eprintln!("PAGE READY {page}");
+        let start = START.get_or_init(std::time::Instant::now);
+        eprintln!("PAGE READY {page} after {} ms", start.elapsed().as_millis());
     }
 }
 

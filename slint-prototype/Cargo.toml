@@ -31,5 +31,12 @@ tokio = { version = "1", features = ["rt", "macros", "process"] }
 [profile.dev.package."*"]
 opt-level = 2
 
+# A shipped settings binary is one-shot: pay the build time for a smaller,
+# faster executable instead of the default fat debug-info release.
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "debuginfo"
+
 [build-dependencies]
 slint-build = "1.18"

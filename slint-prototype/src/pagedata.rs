@@ -3462,16 +3462,15 @@ fn bluetooth_devices() -> Vec<(String, String, bool, Option<u32>)> {
         let Some((address, name)) = rest.split_once(' ') else {
             continue;
         };
-        let connected = run("bluetoothctl", &["info", address])
-            .map(|s| s.lines().any(|l| l.trim() == "Connected: yes"))
-            .unwrap_or(false);
-        let battery = run("bluetoothctl", &["info", address]).and_then(|s| {
-            s.lines().find_map(|l| {
-                l.trim()
-                    .strip_prefix("Battery Percentage:")
-                    .and_then(|v| v.split('(').next())
-                    .and_then(|v| v.trim().parse::<u32>().ok())
-            })
+        // One `bluetoothctl info` per device: it feeds both the connected
+        // flag and the battery level.
+        let info = run("bluetoothctl", &["info", address]).unwrap_or_default();
+        let connected = info.lines().any(|line| line.trim() == "Connected: yes");
+        let battery = info.lines().find_map(|line| {
+            line.trim()
+                .strip_prefix("Battery Percentage:")
+                .and_then(|value| value.split('(').next())
+                .and_then(|value| value.trim().parse::<u32>().ok())
         });
         rows.push((
             name.trim().to_string(),
