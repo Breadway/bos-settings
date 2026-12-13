@@ -1,5 +1,4 @@
-//! ufw firewall state. Status reads need no privilege; enabling and
-//! disabling go through systemd, which asks polkit for authorization.
+//! UFW firewall state. Only explicit user actions query privileged rule details.
 
 use std::process::Command;
 
@@ -11,14 +10,22 @@ pub fn service_active() -> Option<bool> {
         .map(|out| out.status.success())
 }
 
+#[derive(Clone)]
 pub struct Status {
     pub active: bool,
     pub rules: Vec<(String, String)>,
 }
 
-pub fn status() -> Result<Status, String> {
-    let out = Command::new("ufw")
-        .args(["status", "numbered"])
+static STATUS: std::sync::Mutex<Option<Status>> = std::sync::Mutex::new(None);
+
+pub fn status() -> Option<Status> {
+    STATUS.lock().unwrap().clone()
+}
+
+pub fn refresh() -> Result<(), String> {
+    *STATUS.lock().unwrap() = None;
+    let out = Command::new("pkexec")
+        .args(["ufw", "status", "numbered"])
         .output()
         .map_err(|error| error.to_string())?;
     if !out.status.success() {
@@ -30,10 +37,11 @@ pub fn status() -> Result<Status, String> {
         });
     }
     let text = String::from_utf8_lossy(&out.stdout);
-    let active = text
-        .lines()
-        .next()
-        .is_some_and(|line| line.trim() == "Status: active");
+    let active = match text.lines().next().map(str::trim) {
+        Some("Status: active") => true,
+        Some("Status: inactive") => false,
+        _ => return Err("UFW returned an unrecognized status".into()),
+    };
     let rules = text
         .lines()
         .filter_map(|line| {
@@ -43,7 +51,8 @@ pub fn status() -> Result<Status, String> {
             Some((number.trim().to_string(), text.trim().to_string()))
         })
         .collect();
-    Ok(Status { active, rules })
+    *STATUS.lock().unwrap() = Some(Status { active, rules });
+    Ok(())
 }
 
 fn valid_firewall_rule(rule: &str) -> bool {

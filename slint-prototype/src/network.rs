@@ -271,6 +271,37 @@ pub fn forget_network(ssid: &str) -> Result<(), String> {
     write_networks(&networks, &[])
 }
 
+pub fn rename_network(old: &str, new: &str) -> Result<(), String> {
+    let new = new.trim();
+    if new == old {
+        return Ok(());
+    }
+    if new.is_empty() || new.contains(['\n', '\r', '\0']) {
+        return Err("Enter a network name".into());
+    }
+    let path = networks_path();
+    let original = std::fs::read_to_string(&path).map_err(|error| error.to_string())?;
+    let mut doc = original
+        .parse::<toml_edit::DocumentMut>()
+        .map_err(|error| error.to_string())?;
+    let networks = doc
+        .get_mut("networks")
+        .and_then(|item| item.as_array_of_tables_mut())
+        .ok_or("No saved networks")?;
+    if networks
+        .iter()
+        .any(|network| network.get("ssid").and_then(|item| item.as_str()) == Some(new))
+    {
+        return Err("That network name is already saved".into());
+    }
+    let network = networks
+        .iter_mut()
+        .find(|network| network.get("ssid").and_then(|item| item.as_str()) == Some(old))
+        .ok_or("That network is no longer saved")?;
+    network.insert("ssid", toml_edit::value(new));
+    crate::util::write_secure(&path, &doc.to_string())
+}
+
 pub fn scan() -> Vec<Wifi> {
     let _ = Command::new("nmcli")
         .args(["dev", "wifi", "rescan"])
@@ -387,20 +418,21 @@ pub fn forget(ssid: &str) -> Result<(), String> {
     }
 }
 
-pub fn vpns() -> Vec<Vpn> {
-    let Some(list) = text(
-        "nmcli",
-        &[
+pub fn vpns() -> Result<Vec<Vpn>, String> {
+    let output = Command::new("nmcli")
+        .args([
             "-t",
             "-f",
             "NAME,TYPE,STATE,AUTOCONNECT",
             "connection",
             "show",
-        ],
-    ) else {
-        return Vec::new();
-    };
-    parse_vpns(&list)
+        ])
+        .output()
+        .map_err(|error| error.to_string())?;
+    if !output.status.success() {
+        return Err(crate::util::fail_output(&output, "Reading VPN connections"));
+    }
+    Ok(parse_vpns(&String::from_utf8_lossy(&output.stdout)))
 }
 
 fn nmcli_columns(line: &str) -> Vec<String> {
@@ -699,6 +731,48 @@ pub fn remove_place(name: &str) -> Result<(), String> {
     std::fs::write(path, doc.to_string()).map_err(|error| error.to_string())
 }
 
+pub fn leftover_places<'a>(
+    places: &'a [Place],
+    current: Option<&str>,
+    default: &str,
+) -> Vec<&'a str> {
+    places
+        .iter()
+        .filter(|place| {
+            matches!(place.name.as_str(), "home" | "work" | "away")
+                && place.networks.is_empty()
+                && place.detect.is_empty()
+                && place.bootstrap.is_empty()
+                && place.exit_node.is_empty()
+                && !place.tailscale
+                && !place.include_all
+                && Some(place.name.as_str()) != current
+                && place.name != default
+        })
+        .map(|place| place.name.as_str())
+        .collect()
+}
+
+pub fn tidy_places() -> Result<(), String> {
+    let path = breadcrumbs_path();
+    let text = std::fs::read_to_string(&path).map_err(|error| error.to_string())?;
+    let mut doc = text
+        .parse::<toml_edit::DocumentMut>()
+        .map_err(|error| error.to_string())?;
+    let current = self::text("breadcrumbs", &["profile", "get"]);
+    let default = parse_advanced(&text).default_profile;
+    let places = parse_places(&text);
+    if let Some(profiles) = doc
+        .get_mut("profiles")
+        .and_then(|item| item.as_table_like_mut())
+    {
+        for name in leftover_places(&places, current.as_deref(), &default) {
+            profiles.remove(name);
+        }
+    }
+    crate::config::atomic_write(&path, &doc.to_string()).map_err(|error| error.to_string())
+}
+
 pub fn rename_place(old: &str, new: &str) -> Result<(), String> {
     let new = new.trim();
     if !valid_id(new) || old == new {
@@ -839,13 +913,16 @@ pub fn save_setting(key: &str, value: &str) -> Result<(), String> {
             key,
             toml_edit::value(value.parse::<i64>().map_err(|_| "not a number")?),
         );
+        if key == "connect_wait" {
+            settings.remove("nmcli_wait");
+        }
     } else {
         settings.insert(key, toml_edit::value(value));
     }
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
     }
-    std::fs::write(path, doc.to_string()).map_err(|error| error.to_string())
+    crate::config::atomic_write(&path, &doc.to_string()).map_err(|error| error.to_string())
 }
 
 #[derive(Clone, Debug, Default)]

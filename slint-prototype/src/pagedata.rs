@@ -210,7 +210,7 @@ fn toggle(id: &str, label: &str, hint: &str, on: bool) -> Row {
     }
 }
 
-fn button(id: &str, label: &str, action: &str) -> Row {
+pub(crate) fn button(id: &str, label: &str, action: &str) -> Row {
     Row {
         kind: "button".into(),
         id: id.into(),
@@ -254,19 +254,19 @@ pub fn load(id: &str) -> Page {
         "lock" => lock(),
         "privacy" => privacy(),
         "updates" => updates(),
-        "restore" => restore(),
+        "restore" => restore_page(),
         "memory" => memory(),
         "getapps" => getapps(),
         "aur" => aur(),
         "packages" => packages(),
         "firmware" => firmware(),
         "channel" => channel(),
-        "snapshots" => snapshots(),
-        "backup" => backup(),
+        "snapshots" => snapshot_page(),
+        "backup" => file_backup_page(),
         "systemhub" => systemhub(),
         "inputhub" => inputhub(),
         "appshub" => appshub(),
-        "restorehub" => restore(),
+        "restorehub" => restore_page(),
         "privacyhub" => privacy(),
         "keyboardhub" => keyboard(),
         "desktophub" => desktop(),
@@ -329,22 +329,25 @@ fn notifications() -> Page {
                 "",
                 prefs.lock_screen,
             ));
-            rows.push(toggle(
-                "sound",
-                "Sound",
-                if prefs.sound_available {
-                    ""
-                } else {
-                    "Install libcanberra to enable notification sounds."
-                },
-                prefs.sound,
-            ));
+            rows.push(Row {
+                enabled: prefs.sound_available,
+                ..toggle(
+                    "sound",
+                    "Sound",
+                    if prefs.sound_available {
+                        ""
+                    } else {
+                        "Install libcanberra to enable notification sounds."
+                    },
+                    prefs.sound,
+                )
+            });
             p = p.rows("Notifications", rows);
             let mut apps: Vec<Row> = prefs
                 .apps
                 .iter()
                 .map(|(name, policy)| Row {
-                    kind: "select".into(),
+                    kind: "choice".into(),
                     id: format!("app:{name}"),
                     label: name.clone(),
                     value: policy_label(policy).into(),
@@ -359,6 +362,9 @@ fn notifications() -> Page {
                 })
                 .collect();
             apps.sort_by(|a, b| a.label.cmp(&b.label));
+            if apps.is_empty() {
+                apps.push(row("hint", "No apps have sent notifications yet. Apps appear here after their first notification."));
+            }
             let mut block = group("Apps");
             block.rows = apps;
             p = p.push(block);
@@ -373,7 +379,7 @@ fn notifications() -> Page {
         "History and appearance",
         vec![
             button("history", "Notification history", "Open history"),
-            button("theme", "Notification appearance", "Choose a theme"),
+            button("theme", "Notification appearance", "open:appearance"),
         ],
     )
 }
@@ -497,6 +503,7 @@ fn sharing() -> Page {
         } else {
             "Get LocalSend".into()
         },
+        tag: if localsend { "" } else { "open:getapps" }.into(),
         ..Row::default()
     });
     let mut phone = item(
@@ -524,15 +531,17 @@ fn sharing() -> Page {
         });
     }
     if ssh_installed {
-        remote.push(toggle(
-            "ssh",
-            "Remote login (SSH)",
-            "Lets you open a terminal on this computer from another one. Asks for your password.",
-            ssh_running,
-        ));
+        remote.push(Row {
+            kind: "line".into(),
+            hint: "Open a terminal on this computer from another one. Asks for your password.".into(),
+            tag: if ssh_running { "" } else { "confirm-explicit" }.into(),
+            detail: "Enable remote login? Other computers can try to log in using SSH. Firewall rules still apply.".into(),
+            ..button(if ssh_running { "ssh-disable" } else { "ssh-enable" }, "Remote login (SSH)", if ssh_running { "Disable" } else { "Enable" })
+        });
     }
     let mut firewall = item("firewall", "", "Firewall", "Choose what can connect in.");
-    firewall.action = "Open".into();
+    firewall.action = "open:privacy".into();
+    firewall.tag = "open:privacy".into();
     remote.push(firewall);
     p = p.rows("Remote login", remote);
 
@@ -620,19 +629,22 @@ fn defaults() -> Page {
             }
         }
         let options = default_app_options(mimes);
+        let mut choices = vec!["Not set".to_string()];
+        choices.extend(options.iter().map(|(_, name)| name.clone()));
         let selected = options
             .iter()
             .position(|(desktop, _)| desktop == &value)
-            .map(|index| index as i32)
-            .unwrap_or(-1);
+            .map(|index| index as i32 + 1)
+            .unwrap_or(0);
         rows.push(Row {
-            kind: "select".into(),
+            kind: "choice".into(),
             id: format!("cat:{id}"),
             label: (*label).into(),
+            hint: "Applies as you change it.".into(),
             value: desktop_name(&value),
             detail: value,
             selected,
-            options: options.into_iter().map(|(_, name)| name).collect(),
+            options: choices,
             ..Row::default()
         });
     }
@@ -661,13 +673,18 @@ fn default_mimes(id: &str) -> &'static [&'static str] {
     }
 }
 
-fn default_app_options(mimes: &[&str]) -> Vec<(String, String)> {
-    let mut options: Vec<(String, String)> = Vec::new();
-    for dir in [
+fn applications_dirs() -> [PathBuf; 3] {
+    [
         PathBuf::from("/usr/share/applications"),
         PathBuf::from("/usr/local/share/applications"),
         home_dir().join(".local/share/applications"),
-    ] {
+    ]
+}
+
+/// Every installed app's desktop id and display name, first directory wins.
+fn installed_apps() -> Vec<(String, String)> {
+    let mut options: Vec<(String, String)> = Vec::new();
+    for dir in applications_dirs() {
         let Ok(entries) = std::fs::read_dir(dir) else {
             continue;
         };
@@ -680,25 +697,17 @@ fn default_app_options(mimes: &[&str]) -> Vec<(String, String)> {
                 continue;
             };
             let mut name = String::new();
-            let mut handles = false;
             let mut in_entry = false;
             for line in text.lines().map(str::trim) {
                 if line.starts_with('[') {
                     in_entry = line.eq_ignore_ascii_case("[Desktop Entry]");
                 } else if in_entry {
-                    if let Some(value) = line.strip_prefix("Name=") {
-                        if name.is_empty() {
-                            name = value.to_string();
-                        }
-                    }
-                    if let Some(value) = line.strip_prefix("MimeType=") {
-                        handles = value
-                            .split(';')
-                            .any(|mime| mimes.iter().any(|wanted| wanted == &mime.trim()));
+                    if let Some(value) = line.strip_prefix("Name=").filter(|_| name.is_empty()) {
+                        name = value.to_string();
                     }
                 }
             }
-            if handles && !name.is_empty() {
+            if !name.is_empty() {
                 options.push((file, name));
             }
         }
@@ -707,13 +716,49 @@ fn default_app_options(mimes: &[&str]) -> Vec<(String, String)> {
     options
 }
 
+fn default_app_options(mimes: &[&str]) -> Vec<(String, String)> {
+    installed_apps()
+        .into_iter()
+        .filter(|(id, _)| {
+            for dir in applications_dirs() {
+                let Ok(text) = std::fs::read_to_string(dir.join(id)) else {
+                    continue;
+                };
+                let mut in_entry = false;
+                for line in text.lines().map(str::trim) {
+                    if line.starts_with('[') {
+                        in_entry = line.eq_ignore_ascii_case("[Desktop Entry]");
+                    } else if in_entry {
+                        if let Some(value) = line.strip_prefix("MimeType=") {
+                            if value
+                                .split(';')
+                                .any(|mime| mimes.iter().any(|wanted| wanted == &mime.trim()))
+                            {
+                                return true;
+                            }
+                        }
+                    }
+                }
+                break;
+            }
+            false
+        })
+        .collect()
+}
+
 fn defaults_action(id: &str, action: &str) -> Result<(), String> {
-    if action != "select" {
-        return Ok(());
-    }
     let Some(category) = id.strip_prefix("cat:") else {
         return Ok(());
     };
+    let index: usize = match action.strip_prefix("seg:") {
+        Some(index) => index.parse().map_err(|_| "Unknown app choice")?,
+        // The old cycling control is kept working for any row still using it.
+        None if action == "select" => 1,
+        None => return Ok(()),
+    };
+    if index == 0 {
+        return Ok(());
+    }
     let path = config_dir().join("mimeapps.list");
     let text = std::fs::read_to_string(&path).unwrap_or_default();
     let mimes = default_mimes(category);
@@ -732,12 +777,27 @@ fn defaults_action(id: &str, action: &str) -> Result<(), String> {
             }
         })
         .unwrap_or_default();
-    let index = options
-        .iter()
-        .position(|(desktop, _)| desktop == &current)
-        .map(|index| (index + 1) % options.len())
-        .unwrap_or(0);
-    let desktop = options[index].0.clone();
+    let index = if action == "select" {
+        options
+            .iter()
+            .position(|(desktop, _)| desktop == &current)
+            .map(|index| (index + 1) % options.len())
+            .unwrap_or(0)
+    } else {
+        index - 1
+    };
+    let desktop = options
+        .get(index)
+        .ok_or("That app is no longer installed")?
+        .0
+        .clone();
+    if category == "terminal" {
+        crate::config::atomic_write(
+            &config_dir().join("xdg-terminals.list"),
+            &format!("{desktop}\n"),
+        )
+        .map_err(|error| error.to_string())?;
+    }
     let mut lines: Vec<String> = Vec::new();
     let mut in_defaults = false;
     let mut wrote = false;
@@ -860,12 +920,24 @@ fn printers() -> Page {
                     rows.push(row);
                 }
             }
+            // One printer has nothing to choose between, so the shipping page
+            // hides Make default there; clear the lone row's action.
+            if rows.len() == 1 {
+                rows[0].action.clear();
+            }
             if rows.is_empty() {
                 state_text = "No printers configured yet. Add one below.".into();
             }
         }
-        Ok(_) => state_text = "The printing service isn't answering.".into(),
-        Err(_) => state_text = "The printing service isn't answering.".into(),
+        Ok(o) => {
+            let detail = String::from_utf8_lossy(&o.stderr).trim().to_string();
+            state_text = if detail.is_empty() {
+                "The printing service isn't answering.".into()
+            } else {
+                format!("The printing service isn't answering. {detail}")
+            }
+        }
+        Err(error) => state_text = format!("The printing service isn't answering. {error}"),
     }
     let mut block = group("Your printers");
     block.rows = rows;
@@ -882,31 +954,23 @@ fn printers() -> Page {
         "find",
         "",
         "Find a printer",
-        "Looks on your network and USB, and installs drivers.",
+        "Looks on your network and USB, installs drivers, and opens the queue settings.",
     );
     add.action = "Open".into();
     add.primary = true;
     let mut add_block = group("Add a printer");
-    add_block.rows = vec![
-        add,
-        Row {
-            kind: "line".into(),
-            id: "printer-settings".into(),
-            label: "Printer settings".into(),
-            hint: "Queues, drivers and options.".into(),
-            action: "Open".into(),
-            ..Row::default()
-        },
-        Row {
+    add_block.rows = vec![add, disclosure_row("printer-address", "Add by address")];
+    if disclosure_open("printer-address", false) {
+        add_block.rows.push(Row {
             kind: "input".into(),
             id: "printer-add".into(),
-            label: "Add by address".into(),
-            hint: "192.168.1.20 or ipp://printer.local/ipp/print".into(),
+            label: "Printer address".into(),
+            hint: "192.168.1.20 or ipp://printer.local/ipp/print. Works with most printers made after 2015.".into(),
             value: String::new(),
             action: "Add".into(),
             ..Row::default()
-        },
-    ];
+        });
+    }
     p.push(add_block)
 }
 
@@ -967,13 +1031,16 @@ fn datetime() -> Page {
         .unwrap_or_default();
     if !zones.is_empty() {
         time_rows.push(Row {
-            kind: "select".into(),
+            kind: "choice".into(),
             id: "tz".into(),
             label: "Time zone".into(),
             value: tz.replace('_', " "),
             detail: tz.clone(),
-            options: zones,
-            selected: 0,
+            options: zones
+                .iter()
+                .map(|zone| zone.replace('_', " "))
+                .collect::<Vec<_>>(),
+            selected: zones.iter().position(|zone| *zone == tz).unwrap_or(0) as i32,
             ..Row::default()
         });
     }
@@ -988,21 +1055,32 @@ fn datetime() -> Page {
     p = p.rows("Time", time_rows);
     if let Some(locale) = locale_info() {
         let mut lang = Row {
-            kind: "select".into(),
+            kind: "choice".into(),
             id: "language".into(),
             label: "Language".into(),
             value: locale_name(&locale.language),
             detail: locale.language.clone(),
+            selected: locale
+                .locales
+                .iter()
+                .position(|name| *name == locale.language)
+                .unwrap_or(0) as i32,
+            options: locale.locales.clone(),
             ..Row::default()
         };
         lang.options = locale.locales.clone();
         let mut formats = Row {
-            kind: "select".into(),
+            kind: "choice".into(),
             id: "region".into(),
             label: "Formats".into(),
             hint: sample_formats(&locale.region),
             value: locale_name(&locale.region),
             detail: locale.region.clone(),
+            selected: locale
+                .locales
+                .iter()
+                .position(|name| *name == locale.region)
+                .unwrap_or(0) as i32,
             ..Row::default()
         };
         formats.options = locale.locales.clone();
@@ -1019,6 +1097,18 @@ struct LocaleInfo {
     locales: Vec<String>,
     language: String,
     region: String,
+}
+
+/// The keys `localectl set-locale` gets: the language plus every regional
+/// format key, so dates, numbers, money and measurements stay consistent.
+fn locale_args(language: &str, region: &str) -> Vec<String> {
+    vec![
+        format!("LANG={language}"),
+        format!("LC_TIME={region}"),
+        format!("LC_NUMERIC={region}"),
+        format!("LC_MONETARY={region}"),
+        format!("LC_MEASUREMENT={region}"),
+    ]
 }
 
 fn clock_24h() -> bool {
@@ -1041,7 +1131,7 @@ fn datetime_action(id: &str, action: &str, checked: bool) -> Result<(), String> 
             Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
         };
     }
-    if id == "tz" && action == "select" {
+    if id == "tz" && (action == "select" || action.starts_with("seg:")) {
         let zones: Vec<String> = run("timedatectl", &["list-timezones"])
             .map(|text| text.lines().map(str::to_string).collect())
             .unwrap_or_default();
@@ -1053,13 +1143,20 @@ fn datetime_action(id: &str, action: &str, checked: bool) -> Result<(), String> 
             .trim()
             .trim_start_matches("Timezone=")
             .to_string();
-        let index = zones
-            .iter()
-            .position(|zone| zone == &current)
-            .map(|index| (index + 1) % zones.len())
-            .unwrap_or(0);
+        let index = match action
+            .strip_prefix("seg:")
+            .and_then(|index| index.parse::<usize>().ok())
+        {
+            Some(index) => index,
+            None => zones
+                .iter()
+                .position(|zone| zone == &current)
+                .map(|index| (index + 1) % zones.len())
+                .unwrap_or(0),
+        };
+        let zone = zones.get(index).ok_or("unknown time zone")?;
         let out = Command::new("timedatectl")
-            .args(["set-timezone", &zones[index]])
+            .args(["set-timezone", zone])
             .output()
             .map_err(|error| error.to_string())?;
         return if out.status.success() {
@@ -1075,7 +1172,7 @@ fn datetime_action(id: &str, action: &str, checked: bool) -> Result<(), String> 
         crate::config::atomic_write(&path, &body).map_err(|error| error.to_string())?;
         return Ok(());
     }
-    if (id == "language" || id == "region") && action == "select" {
+    if (id == "language" || id == "region") && (action == "select" || action.starts_with("seg:")) {
         let Some(locale) = locale_info() else {
             return Err("locale information is unavailable".into());
         };
@@ -1084,15 +1181,35 @@ fn datetime_action(id: &str, action: &str, checked: bool) -> Result<(), String> 
         } else {
             &locale.region
         };
-        let index = locale
+        let index = match action
+            .strip_prefix("seg:")
+            .and_then(|index| index.parse::<usize>().ok())
+        {
+            Some(index) => index,
+            None => locale
+                .locales
+                .iter()
+                .position(|name| name == current)
+                .map(|index| (index + 1) % locale.locales.len())
+                .unwrap_or(0),
+        };
+        let chosen = locale
             .locales
-            .iter()
-            .position(|name| name == current)
-            .map(|index| (index + 1) % locale.locales.len())
-            .unwrap_or(0);
-        let key = if id == "language" { "LANG" } else { "LC_TIME" };
-        let out = Command::new("localectl")
-            .args(["set-locale", &format!("{key}={}", locale.locales[index])])
+            .get(index)
+            .ok_or("Choose an installed locale")?
+            .clone();
+        let (language, region) = if id == "language" {
+            (chosen, locale.region.clone())
+        } else {
+            (locale.language.clone(), chosen)
+        };
+        // localed owns system persistence; all five region keys move together
+        // or dates, numbers, money and measurements disagree.
+        let args = locale_args(&language, &region);
+        let out = Command::new("pkexec")
+            .arg("localectl")
+            .arg("set-locale")
+            .args(&args)
             .output()
             .map_err(|error| error.to_string())?;
         return if out.status.success() {
@@ -1105,23 +1222,33 @@ fn datetime_action(id: &str, action: &str, checked: bool) -> Result<(), String> 
 }
 
 fn locale_info() -> Option<LocaleInfo> {
-    let out = run("localectl", &["status"])?;
-    let mut language = String::new();
-    let mut region = String::new();
-    for line in out.lines() {
+    // /etc/locale.conf is what localed wrote and does not need a running
+    // localectl or its D-Bus; localectl status only fills gaps.
+    let config = std::fs::read_to_string("/etc/locale.conf").unwrap_or_default();
+    let from_file = |key: &str| {
+        config.lines().find_map(|line| {
+            line.trim()
+                .strip_prefix(&format!("{key}="))
+                .map(|value| value.trim_matches('"').to_string())
+        })
+    };
+    let mut language = from_file("LANG").unwrap_or_default();
+    let mut region = from_file("LC_TIME").unwrap_or_default();
+    let status = run("localectl", &["status"]).unwrap_or_default();
+    for line in status.lines() {
         if let Some(v) = line.trim().strip_prefix("System Locale:") {
             for pair in v.split_whitespace() {
-                if let Some(lang) = pair.strip_prefix("LANG=") {
+                if let Some(lang) = pair.strip_prefix("LANG=").filter(|_| language.is_empty()) {
                     language = lang.to_string();
                 }
-                if let Some(lc) = pair.strip_prefix("LC_TIME=") {
+                if let Some(lc) = pair.strip_prefix("LC_TIME=").filter(|_| region.is_empty()) {
                     region = lc.to_string();
                 }
             }
         }
     }
     if language.is_empty() {
-        return None;
+        language = "C.UTF-8".into();
     }
     if region.is_empty() {
         region = language.clone();
@@ -1154,9 +1281,24 @@ fn locale_name(code: &str) -> String {
 }
 
 fn sample_formats(region: &str) -> String {
-    let _tag = region.split('.').next().unwrap_or(region).replace('_', "-");
-    let out = run("date", &[&format!("+%x")]).unwrap_or_default();
-    format!("{} · sample", out.trim())
+    if region.is_empty() {
+        return "Dates, numbers, currency and measurements.".into();
+    }
+    let date = run("env", &[&format!("LC_ALL={region}"), "date", "+%x"])
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    let number = run(
+        "env",
+        &[&format!("LC_ALL={region}"), "printf", "%'d", "1234"],
+    )
+    .unwrap_or_default()
+    .trim()
+    .to_string();
+    match (date.is_empty(), number.is_empty()) {
+        (false, false) => format!("{date} · {number}"),
+        _ => "Dates, numbers, currency and measurements.".into(),
+    }
 }
 
 // ------------------------------------------------------------------------ a11y
@@ -1250,7 +1392,7 @@ fn a11y() -> Page {
     );
     if kmag {
         p = p.rows(
-            "Magnifier",
+            "Other tools",
             vec![Row {
                 kind: "line".into(),
                 id: "kmag".into(),
@@ -1260,8 +1402,27 @@ fn a11y() -> Page {
                 ..Row::default()
             }],
         );
+    } else {
+        p = p.rows(
+            "Other tools",
+            vec![Row {
+                kind: "line".into(),
+                id: "kmag-install".into(),
+                label: "Magnifier window".into(),
+                hint: "KMag shows a zoomed copy of part of the screen in its own window.".into(),
+                action: "Install".into(),
+                ..Row::default()
+            }],
+        );
     }
     p
+}
+
+/// The zoom level the user last chose, so turning Zoom off and on again
+/// returns to it instead of jumping to a fixed 2x.
+fn last_zoom() -> &'static Mutex<f64> {
+    static LAST: OnceLock<Mutex<f64>> = OnceLock::new();
+    LAST.get_or_init(|| Mutex::new(2.0))
 }
 
 fn set_zoom(factor: f64) -> Result<(), String> {
@@ -1428,6 +1589,16 @@ fn startup_form() -> &'static Mutex<Option<&'static str>> {
     FORM.get_or_init(|| Mutex::new(None))
 }
 
+/// Desktop services stay locked until the user confirms the risk once.
+fn startup_unlocked_cell() -> &'static Mutex<bool> {
+    static UNLOCKED: OnceLock<Mutex<bool>> = OnceLock::new();
+    UNLOCKED.get_or_init(|| Mutex::new(false))
+}
+
+fn startup_unlocked() -> bool {
+    *startup_unlocked_cell().lock().unwrap()
+}
+
 fn autostart_json_path() -> PathBuf {
     config_dir().join("hypr/autostart.json")
 }
@@ -1453,9 +1624,20 @@ fn parse_autostart(text: &str) -> Vec<AutostartRow> {
         .map(|rows| {
             rows.iter()
                 .map(|row| AutostartRow {
-                    command: row.get("command").and_then(|v| v.as_str()).unwrap_or_default().into(),
-                    label: row.get("label").and_then(|v| v.as_str()).unwrap_or_default().into(),
-                    enabled: row.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false),
+                    command: row
+                        .get("command")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or_default()
+                        .into(),
+                    label: row
+                        .get("label")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or_default()
+                        .into(),
+                    enabled: row
+                        .get("enabled")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false),
                 })
                 .collect()
         })
@@ -1539,9 +1721,13 @@ fn startup() -> Page {
             } else {
                 entry.label.clone()
             },
-            hint: if entry.enabled { "Opens at login".into() } else { "Off".into() },
+            hint: if entry.enabled {
+                "Opens at login".into()
+            } else {
+                "Off".into()
+            },
             action: "Edit".into(),
-            tag: if entry.enabled { "toggle".into() } else { String::new() },
+            tag: "toggle".into(),
             checked: entry.enabled,
             ..Row::default()
         });
@@ -1585,10 +1771,23 @@ fn startup() -> Page {
                     kind: "item".into(),
                     id: format!("startup-json:{index}"),
                     label: entry.label.clone(),
-                    hint: if entry.enabled { "Opens at login".into() } else { "Off".into() },
-                    tag: if entry.enabled { "toggle".into() } else { String::new() },
+                    hint: if entry.enabled {
+                        "Runs at login".into()
+                    } else {
+                        "Turned off".into()
+                    },
+                    tag: "toggle".into(),
                     checked: entry.enabled,
+                    enabled: startup_unlocked(),
                     ..Row::default()
+                });
+            }
+            if !startup_unlocked() {
+                services.rows.push(Row {
+                    kind: "line".into(),
+                    tag: "confirm-explicit".into(),
+                    detail: "Turning one off can stop locking, screenshots, the wallpaper or other parts of the desktop.".into(),
+                    ..button("startup-unlock", "Change these…", "Change them")
                 });
             }
         }
@@ -1600,16 +1799,27 @@ fn startup() -> Page {
         .unwrap_or_else(|error| error.into_inner());
     match form {
         Some("app") => {
+            let apps = installed_apps();
             p = p.rows(
                 "Add an app",
-                vec![Row {
-                    kind: "input".into(),
-                    id: "startup-new-app".into(),
-                    label: "App id".into(),
-                    hint: "Like org.gnome.Nautilus.desktop".into(),
-                    action: "Add".into(),
-                    ..Row::default()
-                }],
+                vec![
+                    Row {
+                        kind: "choice".into(),
+                        id: "startup-pick-app".into(),
+                        label: "Installed apps".into(),
+                        options: apps.iter().map(|(_, name)| name.clone()).collect(),
+                        selected: 0,
+                        ..Row::default()
+                    },
+                    Row {
+                        kind: "input".into(),
+                        id: "startup-new-app".into(),
+                        label: "App id".into(),
+                        hint: "Like org.gnome.Nautilus.desktop".into(),
+                        action: "Add".into(),
+                        ..Row::default()
+                    },
+                ],
             );
         }
         Some("command") => {
@@ -1639,251 +1849,380 @@ fn storage() -> Page {
         "Storage",
         "See what is using space, and clear what you don't need.",
     );
-    let (total, used) = disk_usage("/");
-    let available = total.saturating_sub(used);
-    let pct = if total > 0 {
-        used as f32 / total as f32
-    } else {
-        0.0
-    };
-    let mut card = hero(
-        &format!("{} free", size(Some(available))),
-        &format!(
-            "This computer · {} of {} used",
-            size(Some(used)),
-            size(Some(total))
-        ),
-    );
-    card.amount = pct;
-    p = p.push(card);
-    let system_bytes: Option<u64> = ["/usr", "/etc", "/var", "/opt", "/boot"]
-        .iter()
-        .map(|dir| dir_size(&PathBuf::from(dir)))
-        .sum();
-    let files_bytes = dir_size(&home_dir());
-    let snapshots_bytes = dir_size(&PathBuf::from("/.snapshots"));
-    p = p.rows(
-        "Where space goes",
-        vec![
-            Row {
-                kind: "value".into(),
-                id: "breakdown-system".into(),
-                label: "System directories".into(),
-                value: size(system_bytes),
-                ..Row::default()
-            },
-            Row {
-                kind: "value".into(),
-                id: "breakdown-files".into(),
-                label: "Your files".into(),
-                value: size(files_bytes),
-                ..Row::default()
-            },
-            Row {
-                kind: "value".into(),
-                id: "breakdown-snapshots".into(),
-                label: "System snapshots".into(),
-                value: size(snapshots_bytes),
-                ..Row::default()
-            },
-        ],
-    );
-    let package_cache = dir_size(&PathBuf::from("/var/cache/pacman/pkg"));
-    let app_cache = dir_size(&home_dir().join(".cache"));
-    let trash = dir_size(&home_dir().join(".local/share/Trash"));
-    let mut free = vec![
-        Row {
-            kind: "item".into(),
-            id: "package-cache".into(),
-            label: "Old package downloads".into(),
-            hint: format!(
-                "{} · BOS keeps the last 3 versions of each package.",
-                size(package_cache)
+    let state = STORAGE.lock().unwrap().clone();
+    let [packages_size, cache_size, trash_size] = *STORAGE_SIZES
+        .lock()
+        .unwrap()
+        .get_or_insert_with(storage_sizes);
+    let mut source = None;
+    let mut root_used = None;
+    for path in [PathBuf::from("/"), home_dir()] {
+        let Some((device, total, used, available)) = disk_usage(&path) else {
+            p = p.push(note(&format!(
+                "Could not read disk usage for {}.",
+                path.display()
+            )));
+            continue;
+        };
+        if source.as_ref() == Some(&device) {
+            continue;
+        }
+        let location = if path == std::path::Path::new("/") {
+            root_used = Some(used);
+            "This computer"
+        } else {
+            path.to_str().unwrap_or("Home")
+        };
+        source = Some(device);
+        let pct = if total == 0 {
+            0.0
+        } else {
+            100.0 * used as f32 / total as f32
+        };
+        let mut card = hero(
+            &format!("{} free", size(Some(available))),
+            &format!(
+                "{location} · {} of {} used",
+                size(Some(used)),
+                size(Some(total))
             ),
-            action: "Clean".into(),
-            ..Row::default()
-        },
+        );
+        card.amount = pct;
+        card.arc = ring_arc(pct);
+        p = p.push(card);
+        if pct > 85.0 {
+            p = p.push(note("Getting full. Clearing the items below can help."));
+        }
+    }
+    let mut free = vec![
+        cleanup_row(
+            "package-cache",
+            "Old package downloads",
+            &format!(
+                "{} · BOS keeps the last 3 versions of each package.",
+                size(packages_size)
+            ),
+            "Clean",
+        ),
         Row {
-            kind: "item".into(),
-            id: "app-cache".into(),
-            label: "App caches".into(),
-            hint: format!("{} · apps rebuild these when needed.", size(app_cache)),
-            action: "Review".into(),
-            ..Row::default()
-        },
-        Row {
-            kind: "item".into(),
-            id: "trash".into(),
-            label: "Trash".into(),
-            hint: size(trash),
-            action: "Empty".into(),
-            ..Row::default()
-        },
-        Row {
-            kind: "item".into(),
-            id: "unused".into(),
-            label: "Unused packages".into(),
-            hint: "Installed to support apps that are gone now.".into(),
-            action: "Review".into(),
-            ..Row::default()
+            hint: format!("{} · apps rebuild these when needed.", size(cache_size)),
+            ..button("app-cache", "App caches", "Review")
         },
     ];
-    free.retain(|_| true);
-    let mut caches: Vec<(String, u64)> = std::fs::read_dir(home_dir().join(".cache"))
-        .map(|entries| {
-            entries
-                .flatten()
-                .filter_map(|entry| {
-                    let path = entry.path();
-                    if !path.is_dir() {
-                        return None;
-                    }
-                    let bytes = dir_size(&path)?;
-                    (bytes >= 1024 * 1024).then(|| {
-                        (
-                            path.file_name()
-                                .map(|name| name.to_string_lossy().to_string())
-                                .unwrap_or_default(),
-                            bytes,
-                        )
-                    })
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    caches.sort_by(|a, b| b.1.cmp(&a.1));
-    for (name, bytes) in caches.into_iter().take(8) {
-        free.push(Row {
-            kind: "line".into(),
-            id: format!("cache:{name}"),
-            label: format!("{name} cache"),
-            hint: format!("{} · close the app before cleaning it", size(Some(bytes))),
-            action: "Clean".into(),
-            ..Row::default()
-        });
+    if let Some(caches) = state.caches {
+        if caches.is_empty() {
+            free.push(row("hint", "No app caches found."));
+        }
+        for (name, bytes) in caches {
+            let mut cache =
+                cleanup_row(&format!("cache:{name}"), &name, &size(Some(bytes)), "Clean");
+            cache
+                .detail
+                .push_str(" Close the app first. It will rebuild its cache when needed.");
+            free.push(cache);
+        }
+        free.push(button("cache-open", "App cache folder", "Open"));
     }
+    let mut trash = cleanup_row("trash", "Trash", &size(trash_size), "Empty");
+    trash.enabled = trash_size != Some(0);
+    free.push(trash);
     free.push(Row {
-        kind: "line".into(),
-        id: "storage-refresh".into(),
-        label: "Refresh".into(),
-        action: "Refresh".into(),
-        ..Row::default()
+        hint: "Installed to support apps that are gone now.".into(),
+        ..button("unused", "Unused packages", "Review")
     });
-    free.push(Row {
-        kind: "line".into(),
-        id: "storage-open".into(),
-        label: "Open your files".into(),
-        action: "Open".into(),
-        ..Row::default()
-    });
+    if let Some(packages) = state.unused {
+        if packages.is_empty() {
+            free.push(row("hint", "Nothing unused."));
+        } else {
+            for package in packages {
+                free.push(Row {
+                    kind: "check".into(),
+                    id: format!("unused:{package}"),
+                    checked: state.selected.contains(&package),
+                    label: package,
+                    ..Row::default()
+                });
+            }
+            let count = state.selected.len();
+            free.push(Row {
+                enabled: count != 0,
+                detail: format!("Remove these unused dependencies? {}. Only the selected packages will be removed.", state.selected.join(", ")),
+                ..cleanup_row(&format!("unused-remove:{}", state.revision), "Unused dependencies", "", &format!("Remove {count} selected"))
+            });
+        }
+    }
     p = p.rows("Free up space", free);
-    p
+    let mut breakdown = vec![button("breakdown", "Measure folders", "Measure")];
+    if let Some(entries) = state.breakdown {
+        for (label, bytes) in entries {
+            breakdown.push(Row {
+                value: if label == "System snapshots"
+                    && bytes
+                        .zip(root_used)
+                        .is_some_and(|(bytes, used)| bytes > used)
+                {
+                    "Shared with the system".into()
+                } else {
+                    size(bytes)
+                },
+                ..row("value", label)
+            });
+        }
+        breakdown.push(row("hint", "Snapshots share space with the system, so these numbers overlap. Folders only the system can read aren't counted."));
+    }
+    p.rows("Where space goes", breakdown).rows(
+        "",
+        vec![
+            button("storage-refresh", "Refresh storage", "Refresh"),
+            button("storage-open", "Open your files", "Open"),
+        ],
+    )
+}
+
+#[derive(Clone, Default)]
+struct StorageReview {
+    unused: Option<Vec<String>>,
+    selected: Vec<String>,
+    revision: u64,
+    caches: Option<Vec<(String, u64)>>,
+    breakdown: Option<[(&'static str, Option<u64>); 3]>,
+}
+
+static STORAGE: std::sync::LazyLock<Mutex<StorageReview>> =
+    std::sync::LazyLock::new(|| Mutex::new(StorageReview::default()));
+
+static STORAGE_SIZES: Mutex<Option<[Option<u64>; 3]>> = Mutex::new(None);
+
+fn storage_sizes() -> [Option<u64>; 3] {
+    let data = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .unwrap_or_else(|| home_dir().join(".local/share"));
+    [
+        PathBuf::from("/var/cache/pacman/pkg"),
+        cache_home(),
+        data.join("Trash"),
+    ]
+    .map(|path| {
+        if path.exists() {
+            dir_size(&path)
+        } else {
+            Some(0)
+        }
+    })
+}
+
+fn cleanup_row(id: &str, label: &str, hint: &str, action: &str) -> Row {
+    Row {
+        kind: "line".into(),
+        hint: hint.into(),
+        tag: "confirm-explicit".into(),
+        detail: format!(
+            "{action} {label}? This permanently deletes these files and cannot be undone."
+        ),
+        ..button(id, label, action)
+    }
+}
+
+fn cache_home() -> PathBuf {
+    std::env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .unwrap_or_else(|| home_dir().join(".cache"))
+}
+
+fn cache_entries() -> Result<Vec<(String, u64)>, String> {
+    let entries = match std::fs::read_dir(cache_home()) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error.to_string()),
+    };
+    let mut caches: Vec<_> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            if !entry.file_type().ok()?.is_dir() || !valid_cache_name(&name) {
+                return None;
+            }
+            let bytes = dir_size(&entry.path())?;
+            (bytes >= 1024 * 1024).then_some((name, bytes))
+        })
+        .collect();
+    caches.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    Ok(caches)
+}
+
+fn valid_cache_name(name: &str) -> bool {
+    !name.is_empty()
+        && name != "."
+        && name != ".."
+        && name.len() <= 255
+        && !name.contains(['/', '\\', '\0', '\n', '\t'])
+}
+
+fn unused_dependencies() -> Result<Vec<String>, String> {
+    let out = Command::new("pacman")
+        .arg("-Qdtq")
+        .output()
+        .map_err(|error| error.to_string())?;
+    if !(out.status.success() || out.status.code() == Some(1) && out.stderr.is_empty()) {
+        return Err(crate::util::fail_output(
+            &out,
+            "Reviewing unused dependencies",
+        ));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter(|name| crate::util::valid_pkg_name(name))
+        .map(String::from)
+        .collect())
+}
+
+fn validate_unused(selected: &[String], current: &[String]) -> Result<(), String> {
+    if selected.is_empty()
+        || selected.len() > 500
+        || selected
+            .iter()
+            .any(|name| !crate::util::valid_pkg_name(name) || !current.contains(name))
+    {
+        return Err("Review the current unused dependency list before removing packages.".into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn unused_removal_requires_confirmation_and_current_valid_selection() {
+    let current = vec!["a".into(), "b".into()];
+    assert!(validate_unused(&["b".into()], &current).is_ok());
+    assert!(validate_unused(&[], &current).is_err());
+    assert!(validate_unused(&["installed".into()], &current).is_err());
+    assert!(validate_unused(&["--help".into()], &["--help".into()]).is_err());
+    assert!(validate_unused(&vec!["a".into(); 501], &current).is_err());
+    // A normal row click must return without querying or invoking pacman.
+    assert!(storage_action("unused-remove:0", "action").is_ok());
+    assert!(storage_action("unused-remove:18446744073709551615", "confirmed").is_err());
 }
 
 fn storage_action(id: &str, action: &str) -> Result<(), String> {
-    if action != "action" {
-        return Ok(());
-    }
-    if let Some(name) = id.strip_prefix("cache:") {
-        if name.is_empty() || name.contains(['/', '\\']) || name == ".." {
-            return Err("That cache name is not usable".into());
-        }
-        return std::fs::remove_dir_all(home_dir().join(".cache").join(name))
-            .map_err(|error| error.to_string());
-    }
-    if id == "storage-open" {
-        return Command::new("xdg-open")
-            .arg(home_dir())
-            .spawn()
-            .map(|_| ())
-            .map_err(|error| error.to_string());
-    }
-    if id == "storage-refresh" {
-        return Ok(());
-    }
-    match id {
-        "package-cache" => {
-            let out = Command::new("paccache")
-                .arg("-r")
-                .output()
-                .map_err(|error| error.to_string())?;
-            if out.status.success() {
-                Ok(())
+    if let Some(package) = id.strip_prefix("unused:").filter(|_| action == "toggle") {
+        let mut state = STORAGE.lock().unwrap();
+        if state
+            .unused
+            .as_ref()
+            .is_some_and(|list| list.iter().any(|name| name == package))
+        {
+            if let Some(index) = state.selected.iter().position(|name| name == package) {
+                state.selected.remove(index);
             } else {
-                Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+                state.selected.push(package.to_string());
             }
+            state.revision += 1;
         }
-        "app-cache" => Command::new("xdg-open")
-            .arg(home_dir().join(".cache"))
-            .spawn()
-            .map(|_| ())
-            .map_err(|error| error.to_string()),
-        "trash" => {
-            let base = home_dir().join(".local/share/Trash");
-            for folder in ["files", "info"] {
-                let dir = base.join(folder);
-                if let Ok(entries) = std::fs::read_dir(&dir) {
-                    for entry in entries.flatten() {
-                        let path = entry.path();
-                        if path.is_dir() {
-                            let _ = std::fs::remove_dir_all(&path);
-                        } else {
-                            let _ = std::fs::remove_file(&path);
-                        }
-                    }
-                }
-            }
-            Ok(())
-        }
-        "unused" => {
-            let out = Command::new("pacman")
-                .arg("-Qtdq")
-                .output()
-                .map_err(|error| error.to_string())?;
-            let packages: Vec<String> = String::from_utf8_lossy(&out.stdout)
-                .lines()
-                .map(str::trim)
-                .filter(|name| !name.is_empty())
-                .map(str::to_string)
-                .collect();
-            if packages.is_empty() {
-                return Err("there are no unused packages".into());
-            }
-            if packages
-                .iter()
-                .any(|name| !crate::util::valid_pkg_name(name))
-            {
-                return Err("pacman listed a package name this app will not remove".into());
-            }
-            return Command::new("kitty")
-                .args(["-e", "pkexec", "pacman", "-R", "--noconfirm", "--"])
-                .args(&packages)
-                .spawn()
-                .map(|_| ())
-                .map_err(|error| error.to_string());
-        }
-        _ => Ok(()),
+        return Ok(());
     }
+    if let Some(revision) = id
+        .strip_prefix("unused-remove:")
+        .filter(|_| action == "confirmed")
+    {
+        let selected = {
+            let state = STORAGE.lock().unwrap();
+            if revision.parse::<u64>().ok() != Some(state.revision) {
+                return Err("Selection changed. Review the packages again.".into());
+            }
+            state.selected.clone()
+        };
+        validate_unused(&selected, &unused_dependencies()?)?;
+        let mut args = vec!["pacman", "-R", "--noconfirm", "--"];
+        args.extend(selected.iter().map(String::as_str));
+        write("pkexec", &args)?;
+        *STORAGE_SIZES.lock().unwrap() = None;
+        let mut state = STORAGE.lock().unwrap();
+        state.selected.clear();
+        state.revision += 1;
+        state.unused = unused_dependencies().ok();
+        return Ok(());
+    }
+    match (id, action) {
+        ("unused", "action") => {
+            let packages = unused_dependencies();
+            let mut state = STORAGE.lock().unwrap();
+            state.selected.clear();
+            state.revision += 1;
+            state.unused = None;
+            state.unused = Some(packages?);
+        }
+        ("app-cache", "action") => STORAGE.lock().unwrap().caches = Some(cache_entries()?),
+        ("breakdown", "action") => {
+            let system = ["/usr", "/etc", "/var", "/opt", "/boot"]
+                .iter()
+                .map(|dir| dir_size(&PathBuf::from(dir)))
+                .sum();
+            let entries = [
+                ("System directories", system),
+                ("Your files", dir_size(&home_dir())),
+                ("System snapshots", dir_size(&PathBuf::from("/.snapshots"))),
+            ];
+            STORAGE.lock().unwrap().breakdown = Some(entries);
+        }
+        ("storage-open" | "cache-open", "action") => {
+            Command::new("xdg-open")
+                .arg(if id == "storage-open" {
+                    home_dir()
+                } else {
+                    cache_home()
+                })
+                .spawn()
+                .map_err(|error| error.to_string())?;
+        }
+        ("storage-refresh", "action") => {
+            let mut state = STORAGE.lock().unwrap();
+            if state.caches.is_some() {
+                state.caches = Some(cache_entries()?);
+            }
+        }
+        ("package-cache", "confirmed") => write("pkexec", &["paccache", "-r", "-k", "3"])?,
+        ("trash", "confirmed") => write("gio", &["trash", "--empty"])?,
+        (id, "confirmed") if id.starts_with("cache:") => {
+            let name = &id["cache:".len()..];
+            if !valid_cache_name(name) {
+                return Err("That cache name is not usable".into());
+            }
+            let path = cache_home().join(name);
+            if !std::fs::symlink_metadata(&path)
+                .map_err(|error| error.to_string())?
+                .is_dir()
+            {
+                return Err("That cache is no longer a directory".into());
+            }
+            std::fs::remove_dir_all(path).map_err(|error| error.to_string())?;
+            STORAGE.lock().unwrap().caches = Some(cache_entries()?);
+        }
+        _ => {}
+    }
+    if action == "confirmed" || id == "storage-refresh" {
+        *STORAGE_SIZES.lock().unwrap() = None;
+    }
+    Ok(())
 }
 
-fn disk_usage(path: &str) -> (u64, u64) {
-    let out = Command::new("df")
-        .args(["-B1", "--output=size,used", path])
-        .output();
-    if let Ok(o) = out {
-        let text = String::from_utf8_lossy(&o.stdout);
-        let fields: Vec<u64> = text
-            .lines()
-            .nth(1)
-            .unwrap_or("")
-            .split_whitespace()
-            .filter_map(|v| v.parse().ok())
-            .collect();
-        if fields.len() >= 2 {
-            return (fields[0], fields[1]);
-        }
-    }
-    (0, 0)
+fn disk_usage(path: &std::path::Path) -> Option<(String, u64, u64, u64)> {
+    let output = run(
+        "df",
+        &[
+            "-B1",
+            "--output=source,size,used,avail",
+            "--",
+            path.to_str()?,
+        ],
+    )?;
+    let mut columns = output.lines().nth(1)?.split_whitespace();
+    Some((
+        columns.next()?.into(),
+        columns.next()?.parse().ok()?,
+        columns.next()?.parse().ok()?,
+        columns.next()?.parse().ok()?,
+    ))
 }
 
 pub(crate) fn dir_size(path: &PathBuf) -> Option<u64> {
@@ -2036,7 +2375,8 @@ fn sound() -> Page {
             block.rows.push(Row {
                 kind: "volume".into(),
                 id: format!("vol:{kind}"),
-                icon: crate::icons::commands(if kind == "sources" { "mic" } else { "volume" }).into(),
+                icon: crate::icons::commands(if kind == "sources" { "mic" } else { "volume" })
+                    .into(),
                 value: if current.mute {
                     "Muted".into()
                 } else {
@@ -2065,15 +2405,11 @@ fn sound() -> Page {
             label: stream.app.clone(),
             hint: stream.title.clone(),
             icon: crate::icons::commands("volume").into(),
-            value: if stream.mute {
-                "Muted".into()
-            } else {
-                format!("{}%", stream.percent)
-            },
+            value: format!("{}%", stream.percent),
             amount: stream.percent as f32,
             min: 0.0,
             max: 150.0,
-            action: if stream.mute { "Unmute" } else { "Mute" }.into(),
+            action: if stream.mute { "Muted" } else { "Mute" }.into(),
             ..Row::default()
         });
     }
@@ -2235,11 +2571,20 @@ fn power() -> Page {
     h.arc = ring_arc(info.percent.unwrap_or(0.0));
     p = p.push(h);
     let mut performance = group("Performance");
+    let automatic = crate::power_settings::automatic_enabled();
+    let profiles = power_profiles();
     performance.rows = vec![
         Row {
             kind: "seg".into(),
             id: "power-mode".into(),
             label: "Power mode".into(),
+            hint: if automatic {
+                "Chosen automatically right now."
+            } else {
+                ""
+            }
+            .into(),
+            enabled: !automatic,
             options: vec![
                 "Battery saver".into(),
                 "Balanced".into(),
@@ -2248,12 +2593,14 @@ fn power() -> Page {
             selected: power_mode_index(),
             ..Row::default()
         },
-        toggle(
-            "auto-power-mode",
-            "Switch automatically",
-            "Performance when plugged in. Balanced on battery, Battery saver below 20%.",
-            crate::power_settings::automatic_enabled(),
-        ),
+        Row {
+            hint: "Performance when plugged in, Balanced on battery, Battery saver below 20%."
+                .into(),
+            enabled: ["power-saver", "balanced", "performance"]
+                .iter()
+                .all(|profile| profiles.iter().any(|listed| listed == profile)),
+            ..toggle("auto-power-mode", "Switch automatically", "", automatic)
+        },
     ];
     // Same branch as the shipping page: with no profile service there is
     // nothing to pick, so the group holds one setup row instead of a
@@ -2274,103 +2621,99 @@ fn power() -> Page {
         performance.rows = vec![Row {
             kind: "hint".into(),
             id: "power-modes-missing".into(),
-            label: "Power modes need a power profile service, and none is installed."
-                .into(),
+            label: "Power modes need a power profile service, and none is installed.".into(),
             ..Row::default()
         }];
     }
     p = p.push(performance);
-    p = p.rows(
-        "Screen",
-        vec![Row {
-            kind: "slider".into(),
-            id: "brightness".into(),
-            label: "Brightness".into(),
-            value: format!("{}%", brightness_percent()),
-            amount: brightness_percent() as f32,
-            min: 0.0,
-            max: 100.0,
-            ..Row::default()
-        }],
-    );
-    let mut battery = vec![toggle(
-        "battery-protect",
-        "Protect battery",
-        if crate::power_settings::protection_info().is_some() {
-            "Stops charging at about 80% so the battery lasts longer. Needs your password."
-        } else {
-            "This battery has no protection mode to switch."
-        },
-        crate::power_settings::protection_info().is_some_and(|info| info.enabled),
-    )];
-    if let Some((start, end)) = crate::power_settings::charge_thresholds() {
-        battery.push(Row {
-            kind: "slider".into(),
-            id: "charge-start".into(),
-            label: "Start charging below".into(),
-            value: format!("{start}%"),
-            amount: start as f32,
-            min: 0.0,
-            max: 100.0,
-            ..Row::default()
-        });
-        battery.push(Row {
-            kind: "slider".into(),
-            id: "charge-end".into(),
-            label: "Stop charging at".into(),
-            value: format!("{end}%"),
-            amount: end as f32,
-            min: 0.0,
-            max: 100.0,
-            ..Row::default()
-        });
+    if command_exists("brightnessctl") {
+        p = p.rows(
+            "Screen",
+            vec![Row {
+                kind: "slider".into(),
+                id: "brightness".into(),
+                label: "Brightness".into(),
+                value: format!("{}%", brightness_percent()),
+                amount: brightness_percent() as f32,
+                min: 1.0,
+                max: 100.0,
+                ..Row::default()
+            }],
+        );
     }
-    p = p.rows("Battery", battery);
+    let protection = crate::power_settings::protection_info();
+    let thresholds = crate::power_settings::charge_thresholds();
+    if protection.is_some() || thresholds.is_some() {
+        let mut battery = Vec::new();
+        if let Some(protection) = &protection {
+            battery.push(toggle(
+                "battery-protect",
+                "Protect battery",
+                if protection.kind == "thresholds" {
+                    "Stops charging at the configured limit and starts again below it, so the battery lasts longer. Needs your password."
+                } else {
+                    "Stops charging at about 80% so the battery lasts longer. Needs your password."
+                },
+                protection.enabled,
+            ));
+        }
+        if let Some((start, end)) = thresholds {
+            battery.push(disclosure_row("charge-limits", "Exact charge limits"));
+            if disclosure_open("charge-limits", false) {
+                battery.push(Row {
+                    kind: "slider".into(),
+                    id: "charge-start".into(),
+                    label: "Start charging below".into(),
+                    value: format!("{start}%"),
+                    amount: start as f32,
+                    min: 0.0,
+                    max: 100.0,
+                    ..Row::default()
+                });
+                battery.push(Row {
+                    kind: "slider".into(),
+                    id: "charge-end".into(),
+                    label: "Stop charging at".into(),
+                    value: format!("{end}%"),
+                    amount: end as f32,
+                    min: 1.0,
+                    max: 100.0,
+                    ..Row::default()
+                });
+            }
+        }
+        p = p.rows("Battery", battery);
+    }
     let mut away = group("When you step away");
-    away.rows = vec![
+    away.rows = [
+        ("dim", "Dim the screen after", idle.dim),
+        ("screen-off", "Turn off the screen after", idle.screen_off),
+        ("lock-after", "Lock after", idle.lock),
+        ("sleep-after", "Sleep after", idle.sleep),
+    ]
+    .into_iter()
+    .map(|(id, label, seconds)| {
+        let options = timeout_options(seconds);
         Row {
-            kind: "select".into(),
-            id: "dim".into(),
-            label: "Dim the screen after".into(),
-            value: timeout_label(idle.dim),
-            options: timeout_options(),
-            selected: timeout_index(idle.dim),
+            kind: "choice".into(),
+            id: id.into(),
+            label: label.into(),
+            value: timeout_label(seconds),
+            selected: options
+                .iter()
+                .position(|option| *option == timeout_label(seconds))
+                .unwrap_or_default() as i32,
+            options,
             ..Row::default()
-        },
-        Row {
-            kind: "select".into(),
-            id: "screen-off".into(),
-            label: "Turn off the screen after".into(),
-            value: timeout_label(idle.screen_off),
-            options: timeout_options(),
-            selected: timeout_index(idle.screen_off),
-            ..Row::default()
-        },
-        Row {
-            kind: "select".into(),
-            id: "lock-after".into(),
-            label: "Lock after".into(),
-            value: timeout_label(idle.lock),
-            options: timeout_options(),
-            selected: timeout_index(idle.lock),
-            ..Row::default()
-        },
-        Row {
-            kind: "select".into(),
-            id: "sleep-after".into(),
-            label: "Sleep after".into(),
-            value: timeout_label(idle.sleep),
-            options: timeout_options(),
-            selected: timeout_index(idle.sleep),
-            ..Row::default()
-        },
-        toggle(
-            "sleep-on-battery",
-            "Sleep only on battery",
-            "Stay awake while plugged in.",
-            idle.sleep_on_battery,
-        ),
-    ];
+        }
+    })
+    .collect();
+    away.rows.push(toggle(
+        "sleep-on-battery",
+        "Sleep only on battery",
+        "Stay awake while plugged in.",
+        idle.sleep_on_battery,
+    ));
     p = p.push(away);
     let mut buttons = group("Buttons and lid");
     buttons.hint = "These two take effect after you restart the computer.".into();
@@ -2410,26 +2753,29 @@ fn power() -> Page {
     p
 }
 
-fn timeout_options() -> Vec<String> {
-    vec![
-        "Never".into(),
-        "1 minute".into(),
-        "5 minutes".into(),
-        "10 minutes".into(),
-        "20 minutes".into(),
-        "30 minutes".into(),
-        "1 hour".into(),
+fn timeout_options(current: u32) -> Vec<String> {
+    let mut options = vec![
+        "Never",
+        "1 minute",
+        "5 minutes",
+        "10 minutes",
+        "20 minutes",
+        "30 minutes",
+        "1 hour",
     ]
+    .into_iter()
+    .map(String::from)
+    .collect::<Vec<_>>();
+    // The value already in hypridle.conf stays selectable even when it is not
+    // one of the presets, so the dropdown never disagrees with the file.
+    let label = timeout_label(current);
+    if !options.contains(&label) {
+        options.push(label);
+    }
+    options
 }
 
 const TIMEOUTS: [u32; 7] = [0, 60, 300, 600, 1200, 1800, 3600];
-
-fn timeout_index(seconds: u32) -> i32 {
-    TIMEOUTS
-        .iter()
-        .position(|value| *value == seconds)
-        .unwrap_or(0) as i32
-}
 
 fn timeout_label(seconds: u32) -> String {
     match seconds {
@@ -2444,22 +2790,29 @@ fn timeout_label(seconds: u32) -> String {
     }
 }
 
+fn power_profiles() -> Vec<String> {
+    ["powerprofilesctl", "tlpctl"]
+        .iter()
+        .find_map(|backend| {
+            let out = Command::new(backend).arg("list").output().ok()?;
+            if !out.status.success() {
+                return None;
+            }
+            let listed = String::from_utf8_lossy(&out.stdout);
+            let profiles: Vec<String> = ["power-saver", "balanced", "performance"]
+                .into_iter()
+                .filter(|profile| listed.contains(profile))
+                .map(String::from)
+                .collect();
+            (!profiles.is_empty()).then_some(profiles)
+        })
+        .unwrap_or_default()
+}
+
 /// True when a profile backend lists at least one profile, the same check
 /// the shipping page's `get_power_modes` makes.
 fn power_profiles_available() -> bool {
-    ["powerprofilesctl", "tlpctl"].iter().any(|backend| {
-        Command::new(backend)
-            .arg("list")
-            .output()
-            .map(|out| {
-                let listed = String::from_utf8_lossy(&out.stdout);
-                out.status.success()
-                    && ["power-saver", "balanced", "performance"]
-                        .iter()
-                        .any(|profile| listed.contains(profile))
-            })
-            .unwrap_or(false)
-    })
+    !power_profiles().is_empty()
 }
 
 fn power_action(id: &str, action: &str) -> Result<(), String> {
@@ -2520,25 +2873,33 @@ fn power_action(id: &str, action: &str) -> Result<(), String> {
                 idle.power_button = ["menu", "suspend", "poweroff", "ignore"][index.min(3)].into();
                 return crate::power_settings::save(&idle);
             }
+            "dim" | "screen-off" | "lock-after" | "sleep-after" => {
+                let current = match id {
+                    "dim" => idle.dim,
+                    "screen-off" => idle.screen_off,
+                    "lock-after" => idle.lock,
+                    _ => idle.sleep,
+                };
+                let label = timeout_options(current)
+                    .get(index)
+                    .cloned()
+                    .ok_or("Unknown timeout")?;
+                let seconds = TIMEOUTS
+                    .iter()
+                    .copied()
+                    .find(|value| timeout_label(*value) == label)
+                    .or_else(|| label.strip_suffix(" seconds")?.parse().ok())
+                    .ok_or("Unknown timeout")?;
+                match id {
+                    "dim" => idle.dim = seconds,
+                    "screen-off" => idle.screen_off = seconds,
+                    "lock-after" => idle.lock = seconds,
+                    _ => idle.sleep = seconds,
+                }
+                return crate::power_settings::save(&idle);
+            }
             _ => return Ok(()),
         }
-    }
-    if action == "select" {
-        let (field, current) = match id {
-            "dim" => (0, idle.dim),
-            "screen-off" => (1, idle.screen_off),
-            "lock-after" => (2, idle.lock),
-            "sleep-after" => (3, idle.sleep),
-            _ => return Ok(()),
-        };
-        let next = TIMEOUTS[(timeout_index(current) as usize + 1) % TIMEOUTS.len()];
-        match field {
-            0 => idle.dim = next,
-            1 => idle.screen_off = next,
-            2 => idle.lock = next,
-            _ => idle.sleep = next,
-        }
-        return crate::power_settings::save(&idle);
     }
     Ok(())
 }
@@ -3161,33 +3522,19 @@ fn monitor_count() -> usize {
 
 // ------------------------------------------------------------------- bluetooth
 
-fn sharing_action(id: &str, action: &str, checked: bool) -> Result<(), String> {
-    if id == "ssh" && action == "toggle" {
-        let verb = if checked { "disable" } else { "enable" };
-        let out = Command::new("systemctl")
-            .args([verb, "--now", "sshd.service"])
-            .output()
-            .map_err(|error| error.to_string())?;
-        return if out.status.success() {
-            Ok(())
-        } else {
-            Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
-        };
+fn sharing_action(id: &str, action: &str, _checked: bool) -> Result<(), String> {
+    match (id, action) {
+        ("ssh-enable", "confirmed") => {
+            return write("pkexec", &["systemctl", "enable", "--now", "sshd.service"])
+        }
+        ("ssh-disable", "action") => {
+            return write("pkexec", &["systemctl", "disable", "--now", "sshd.service"])
+        }
+        _ => {}
     }
     if id == "hostname" && action.starts_with("input:") {
         let name = action.trim_start_matches("input:").trim();
-        if name.is_empty() || name.contains(char::is_whitespace) {
-            return Err("enter a single name".into());
-        }
-        let out = Command::new("hostnamectl")
-            .args(["set-hostname", name])
-            .output()
-            .map_err(|error| error.to_string())?;
-        return if out.status.success() {
-            Ok(())
-        } else {
-            Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
-        };
+        return crate::data::set_hostname(name);
     }
     if id == "receive-files" && action == "action" {
         let flatpak = run("flatpak", &["info", "org.localsend.localsend_app"]).is_some();
@@ -3208,7 +3555,7 @@ fn sharing_action(id: &str, action: &str, checked: bool) -> Result<(), String> {
     }
     if id == "phone-link" && action == "action" {
         if !which("kdeconnect-settings") {
-            return Err("install KDE Connect first".into());
+            return crate::updates::pacman_install(&["kdeconnect".into()]);
         }
         return Command::new("kdeconnect-settings")
             .spawn()
@@ -3273,7 +3620,7 @@ fn bluetooth() -> Page {
                         id: "bt-start".into(),
                         label: "Start Bluetooth".into(),
                         hint: "Starts the background service now.".into(),
-                        action: "Start".into(),
+                        action: "Start Bluetooth".into(),
                         primary: true,
                         ..Row::default()
                     },
@@ -3281,7 +3628,7 @@ fn bluetooth() -> Page {
                         kind: "line".into(),
                         id: "bt-check".into(),
                         label: "Check again".into(),
-                        action: "Check".into(),
+                        action: "Check again".into(),
                         ..Row::default()
                     },
                 ],
@@ -3307,15 +3654,43 @@ fn bluetooth() -> Page {
                 ..Row::default()
             });
         }
-        for device in found.iter().filter(|device| device.paired == false) {
-            block.rows.push(Row {
-                kind: "line".into(),
-                id: format!("pair:{}", device.address),
-                label: device.name.clone(),
-                hint: device.address.clone(),
-                action: "Pair".into(),
-                ..Row::default()
-            });
+        let unnamed = |device: &crate::bluetooth::Device| {
+            device.name.is_empty()
+                || device
+                    .name
+                    .replace('-', ":")
+                    .eq_ignore_ascii_case(&device.address)
+        };
+        let pair_row = |device: &crate::bluetooth::Device| Row {
+            kind: "line".into(),
+            id: format!("pair:{}", device.address),
+            label: if unnamed(device) {
+                "Unnamed device".into()
+            } else {
+                device.name.clone()
+            },
+            hint: device.address.clone(),
+            action: "Pair".into(),
+            ..Row::default()
+        };
+        block.rows.extend(
+            found
+                .iter()
+                .filter(|device| !device.paired && !unnamed(device))
+                .map(pair_row),
+        );
+        if found.iter().any(|device| !device.paired && unnamed(device)) {
+            block
+                .rows
+                .push(disclosure_row("bt-unnamed", "Unnamed devices"));
+            if disclosure_open("bt-unnamed", false) {
+                block.rows.extend(
+                    found
+                        .iter()
+                        .filter(|device| !device.paired && unnamed(device))
+                        .map(pair_row),
+                );
+            }
         }
         block.rows.push(Row {
             kind: "line".into(),
@@ -3334,6 +3709,15 @@ fn bluetooth() -> Page {
         p = p.push(block);
     }
 
+    if devices.is_empty() {
+        return p.rows(
+            "Devices",
+            vec![row(
+                "hint",
+                "No devices yet. Choose Add device to pair one.",
+            )],
+        );
+    }
     let mut block = Block {
         kind: "devgrid".into(),
         ..Block::default()
@@ -3403,6 +3787,11 @@ fn bluetooth_found() -> Vec<crate::bluetooth::Device> {
 }
 
 fn bluetooth_action(id: &str, action: &str, checked: bool) -> Result<(), String> {
+    if id == "bt-unnamed" && action == "action" {
+        let open = disclosure_open(id, false);
+        disclosure_state().lock().unwrap().insert(id.into(), !open);
+        return Ok(());
+    }
     if id == "bt-start" && action == "action" {
         crate::bluetooth::start_service()?;
         return Ok(());
@@ -3605,13 +3994,19 @@ fn network() -> Page {
             ));
         }
     }
-    places_block.rows.push(Row {
-        kind: "leftbutton".into(),
-        id: "add-place".into(),
-        action: "Add a place".into(),
-        icon: crate::icons::commands("plus").into(),
-        ..Row::default()
-    });
+    let leftovers =
+        crate::network::leftover_places(&places, current_place.as_deref(), &default_profile);
+    if !leftovers.is_empty() {
+        places_block.rows.push(Row {
+            kind: "line".into(),
+            tag: "confirm-explicit".into(),
+            detail: format!(
+                "Remove these unused legacy places: {}?",
+                leftovers.join(", ")
+            ),
+            ..button("places-tidy", "Empty legacy places", "Tidy up")
+        });
+    }
     p = p.push(places_block);
 
     let mut nearby = group("Nearby networks");
@@ -3652,6 +4047,8 @@ fn network() -> Page {
                 net.signal
             ),
             action: "Connect".into(),
+            tag: "signal".into(),
+            amount: net.signal as f32,
             ..Row::default()
         });
     }
@@ -3664,11 +4061,8 @@ fn network() -> Page {
         enabled: info.radio,
         ..Row::default()
     });
-    p = p.push(nearby);
-
     let saved_open = disclosure_open("saved-networks", false);
-    let mut saved_block = group("");
-    saved_block.rows.push(Row {
+    nearby.rows.push(Row {
         kind: "disclosure".into(),
         id: "saved-networks".into(),
         label: format!("Saved networks ({})", saved.len()),
@@ -3676,7 +4070,7 @@ fn network() -> Page {
         ..Row::default()
     });
     if saved_open && saved.is_empty() {
-        saved_block.rows.push(Row {
+        nearby.rows.push(Row {
             kind: "hint".into(),
             id: "no-saved".into(),
             label: "No saved networks.".into(),
@@ -3684,8 +4078,18 @@ fn network() -> Page {
         });
     }
     if saved_open {
-        for network in &saved {
-            saved_block.rows.push(Row {
+        let query = SAVED_QUERY.lock().unwrap().clone();
+        if saved.len() > 6 {
+            nearby.rows.push(Row {
+                kind: "input".into(),
+                value: query.clone(),
+                ..button("saved-query", "Search saved networks", "Search")
+            });
+        }
+        for network in saved.iter().filter(|network| {
+            saved.len() <= 6 || network.ssid.to_lowercase().contains(&query.to_lowercase())
+        }) {
+            nearby.rows.push(Row {
                 kind: "line".into(),
                 id: format!("saved:{}", network.ssid),
                 label: network.ssid.clone(),
@@ -3703,56 +4107,65 @@ fn network() -> Page {
                     }
                 ),
                 action: "Edit".into(),
+                value: "Forget".into(),
                 ..Row::default()
             });
         }
         if let Some(editing) = network_saved_edit() {
-            let current = saved.iter().find(|network| network.ssid == editing);
-            saved_block.rows.push(Row {
-                kind: "input".into(),
-                id: "sn-ssid".into(),
-                label: "Network name".into(),
-                value: current
-                    .map(|network| network.ssid.clone())
-                    .unwrap_or_default(),
-                action: "Save".into(),
-                ..Row::default()
-            });
-            saved_block.rows.push(Row {
-                kind: "input".into(),
-                id: "sn-password".into(),
-                label: "Password".into(),
-                hint: "Leave empty to keep the current one.".into(),
-                action: "Save".into(),
-                ..Row::default()
-            });
-            saved_block.rows.push(Row {
-                kind: "line".into(),
-                id: "sn-hidden".into(),
-                label: "Hidden network".into(),
-                hint: "It doesn't announce its name.".into(),
-                tag: "toggle".into(),
-                checked: current.map(|network| network.hidden).unwrap_or(false),
-                ..Row::default()
-            });
-            if current.is_some() {
-                saved_block.rows.push(Row {
-                    kind: "line".into(),
-                    id: "sn-remove".into(),
-                    label: "Forget this network".into(),
-                    action: "Remove".into(),
-                    ..Row::default()
+            if editing.is_empty() {
+                nearby.rows.push(Row {
+                    kind: "wifi-add".into(),
+                    ..button("sn-add", "Add a network", "Add")
                 });
+            } else {
+                let current = saved.iter().find(|network| network.ssid == editing);
+                if current.is_none() {
+                    nearby
+                        .rows
+                        .push(row("hint", "That network is no longer saved."));
+                } else {
+                    nearby.rows.push(Row {
+                        kind: "input".into(),
+                        value: editing,
+                        ..button("sn-ssid", "Network name", "Save")
+                    });
+                    nearby.rows.push(Row {
+                        kind: "input".into(),
+                        id: "sn-password".into(),
+                        label: "Password".into(),
+                        hint: "Leave empty to keep the current one.".into(),
+                        action: "Save".into(),
+                        ..Row::default()
+                    });
+                    nearby.rows.push(Row {
+                        kind: "line".into(),
+                        id: "sn-hidden".into(),
+                        label: "Hidden network".into(),
+                        hint: "It doesn't announce its name.".into(),
+                        tag: "toggle".into(),
+                        checked: current.map(|network| network.hidden).unwrap_or(false),
+                        ..Row::default()
+                    });
+                    if current.is_some() {
+                        nearby.rows.push(Row {
+                            kind: "line".into(),
+                            id: "sn-remove".into(),
+                            label: "Forget this network".into(),
+                            action: "Remove".into(),
+                            ..Row::default()
+                        });
+                    }
+                    nearby.rows.push(Row {
+                        kind: "leftbutton".into(),
+                        id: "sn-done".into(),
+                        action: "Done".into(),
+                        primary: true,
+                        ..Row::default()
+                    });
+                }
             }
-            saved_block.rows.push(Row {
-                kind: "leftbutton".into(),
-                id: "sn-done".into(),
-                action: "Done".into(),
-                primary: true,
-                ..Row::default()
-            });
         }
-        saved_block.rows.push(Row {
+        nearby.rows.push(Row {
             kind: "leftbutton".into(),
             id: "add-network".into(),
             action: "Add a network".into(),
@@ -3760,11 +4173,15 @@ fn network() -> Page {
             ..Row::default()
         });
     }
-    p = p.push(saved_block);
+    p = p.push(nearby);
 
     let mut vpn = group("VPN");
-    let vpns = crate::network::vpns();
-    if vpns.is_empty() {
+    let vpn_result = crate::network::vpns();
+    let vpns = vpn_result.as_deref().unwrap_or_default();
+    if let Err(error) = &vpn_result {
+        vpn.rows
+            .push(row("hint", &format!("Couldn't read VPNs: {error}")));
+    } else if vpns.is_empty() {
         vpn.rows.push(Row {
             kind: "hint".into(),
             id: "no-vpn".into(),
@@ -3776,7 +4193,7 @@ fn network() -> Page {
         vpn.rows.push(Row {
             kind: "line".into(),
             id: format!("vpn:{}", connection.name),
-            label: connection.name,
+            label: connection.name.clone(),
             hint: format!(
                 "{}{}",
                 match connection.kind.as_str() {
@@ -3806,97 +4223,131 @@ fn network() -> Page {
 
     let advanced = crate::network::advanced();
     let service = crate::network::breadcrumbs_service();
-    p = p.rows(
-        "Advanced network settings",
-        vec![
-            Row {
-                kind: "input".into(),
-                id: "adv-dns".into(),
-                label: "DNS servers".into(),
-                hint: "Separate several with commas. Empty leaves each network's own DNS alone."
-                    .into(),
-                value: advanced.dns,
-                action: "Save".into(),
-                ..Row::default()
-            },
-            Row {
-                kind: "input".into(),
-                id: "adv-exit-node".into(),
-                label: "Tailscale exit node".into(),
-                hint: "Used by places that send traffic through Tailscale.".into(),
-                value: advanced.exit_node,
-                action: "Save".into(),
-                ..Row::default()
-            },
-            Row {
-                kind: "input".into(),
-                id: "adv-connectivity".into(),
-                label: "Sign-in page check".into(),
-                hint: "An address that answers when the internet works.".into(),
-                value: advanced.connectivity_url,
-                action: "Save".into(),
-                ..Row::default()
-            },
-            Row {
-                kind: "input".into(),
-                id: "adv-ping".into(),
-                label: "Reachability check".into(),
-                hint: "An address BOS pings to confirm the connection is alive.".into(),
-                value: advanced.ping_host,
-                action: "Save".into(),
-                ..Row::default()
-            },
-            Row {
-                kind: "input".into(),
-                id: "adv-wait".into(),
-                label: "Give up joining after (seconds)".into(),
-                value: advanced.connect_wait.to_string(),
-                action: "Save".into(),
-                ..Row::default()
-            },
-            Row {
-                kind: "input".into(),
-                id: "adv-watch".into(),
-                label: "Check the connection every (seconds)".into(),
-                value: advanced.watch_interval.to_string(),
-                action: "Save".into(),
-                ..Row::default()
-            },
-            Row {
-                kind: "line".into(),
-                id: "svc-toggle".into(),
-                label: "Automatic network switching".into(),
-                hint: format!(
-                    "{} · {}",
-                    if service.active { "Running" } else { "Stopped" },
-                    if service.enabled {
-                        "starts at login"
-                    } else {
-                        "doesn't start at login"
-                    }
-                ),
-                action: if service.active { "Stop" } else { "Start" }.into(),
-                ..Row::default()
-            },
-            Row {
-                kind: "line".into(),
-                id: "svc-restart".into(),
-                label: "Restart automatic network switching".into(),
-                action: "Restart".into(),
-                enabled: service.active,
-                ..Row::default()
-            },
-            Row {
-                kind: "line".into(),
-                id: "advanced-editor".into(),
-                label: "More connection settings".into(),
-                hint: "IP addresses, proxies, wired and mobile connections.".into(),
-                action: "Open".into(),
-                ..Row::default()
-            },
-        ],
-    );
-    p
+    let mut advanced_rows = vec![disclosure_row(
+        "network-advanced",
+        "DNS, Tailscale and connection checks",
+    )];
+    if !disclosure_open("network-advanced", false) {
+        return p.rows("Advanced network settings", advanced_rows);
+    }
+    let custom = disclosure_open("dns-custom", false);
+    let dns_index = DNS_PRESETS
+        .iter()
+        .position(|(value, _)| *value == advanced.dns);
+    advanced_rows.push(Row {
+        kind: "choice".into(),
+        selected: if custom {
+            4
+        } else {
+            dns_index.unwrap_or(4) as i32
+        },
+        options: DNS_PRESETS
+            .iter()
+            .map(|(_, label)| (*label).into())
+            .chain(std::iter::once("Custom".into()))
+            .collect(),
+        ..button("dns-preset", "DNS", "")
+    });
+    if custom || dns_index.is_none() {
+        advanced_rows.push(Row {
+            kind: "input".into(),
+            value: advanced.dns.clone(),
+            hint: "Separate several with commas.".into(),
+            ..button("adv-dns", "DNS servers", "Save")
+        });
+    }
+    advanced_rows.extend([
+        time_preset(
+            "wait-preset",
+            "Give up joining a network after",
+            WAIT_PRESETS,
+            advanced.connect_wait,
+        ),
+        time_preset(
+            "watch-preset",
+            "Check the connection every",
+            WATCH_PRESETS,
+            advanced.watch_interval,
+        ),
+    ]);
+    advanced_rows.extend(vec![
+        Row {
+            kind: "input".into(),
+            id: "adv-exit-node".into(),
+            label: "Tailscale exit node".into(),
+            hint: "Used by places that send traffic through Tailscale.".into(),
+            value: advanced.exit_node,
+            action: "Save".into(),
+            ..Row::default()
+        },
+        Row {
+            kind: "input".into(),
+            id: "adv-connectivity".into(),
+            label: "Sign-in page check".into(),
+            hint: "An address that answers when the internet works.".into(),
+            value: advanced.connectivity_url,
+            action: "Save".into(),
+            ..Row::default()
+        },
+        Row {
+            kind: "input".into(),
+            id: "adv-ping".into(),
+            label: "Reachability check".into(),
+            hint: "An address BOS pings to confirm the connection is alive.".into(),
+            value: advanced.ping_host,
+            action: "Save".into(),
+            ..Row::default()
+        },
+        Row {
+            kind: "input".into(),
+            id: "adv-wait".into(),
+            label: "Give up joining after (seconds)".into(),
+            value: advanced.connect_wait.to_string(),
+            action: "Save".into(),
+            ..Row::default()
+        },
+        Row {
+            kind: "input".into(),
+            id: "adv-watch".into(),
+            label: "Check the connection every (seconds)".into(),
+            value: advanced.watch_interval.to_string(),
+            action: "Save".into(),
+            ..Row::default()
+        },
+        Row {
+            kind: "line".into(),
+            id: "svc-toggle".into(),
+            label: "Automatic network switching".into(),
+            hint: format!(
+                "{} · {}",
+                if service.active { "Running" } else { "Stopped" },
+                if service.enabled {
+                    "starts at login"
+                } else {
+                    "doesn't start at login"
+                }
+            ),
+            action: if service.active { "Stop" } else { "Start" }.into(),
+            ..Row::default()
+        },
+        Row {
+            kind: "line".into(),
+            id: "svc-restart".into(),
+            label: "Restart automatic network switching".into(),
+            action: "Restart".into(),
+            enabled: service.active,
+            ..Row::default()
+        },
+        Row {
+            kind: "line".into(),
+            id: "advanced-editor".into(),
+            label: "More connection settings".into(),
+            hint: "IP addresses, proxies, wired and mobile connections.".into(),
+            action: "Open".into(),
+            ..Row::default()
+        },
+    ]);
+    p.rows("Advanced network settings", advanced_rows)
 }
 
 fn place_editor_rows(
@@ -4052,7 +4503,90 @@ fn network_pending() -> Option<String> {
         .clone()
 }
 
+static SAVED_QUERY: Mutex<String> = Mutex::new(String::new());
+const DNS_PRESETS: [(&str, &str); 4] = [
+    ("", "Automatic"),
+    ("1.1.1.1", "Cloudflare"),
+    ("9.9.9.9", "Quad9"),
+    ("8.8.8.8", "Google"),
+];
+const WAIT_PRESETS: [i64; 6] = [5, 8, 10, 15, 20, 30];
+const WATCH_PRESETS: [i64; 6] = [5, 10, 12, 15, 30, 60];
+
+fn time_choices(presets: [i64; 6], current: i64) -> Vec<i64> {
+    let mut choices = presets.to_vec();
+    choices.push(current);
+    choices.sort_unstable();
+    choices.dedup();
+    choices
+}
+
+fn time_preset(id: &str, label: &str, presets: [i64; 6], current: i64) -> Row {
+    let choices = time_choices(presets, current);
+    Row {
+        kind: "choice".into(),
+        selected: choices
+            .iter()
+            .position(|time| *time == current)
+            .unwrap_or_default() as i32,
+        options: choices
+            .iter()
+            .map(|time| format!("{time} seconds"))
+            .collect(),
+        ..button(id, label, "")
+    }
+}
+
 fn network_action(id: &str, action: &str, checked: bool) -> Result<(), String> {
+    if matches!(id, "network-advanced" | "saved-networks") && action == "action" {
+        let open = disclosure_open(id, false);
+        disclosure_state().lock().unwrap().insert(id.into(), !open);
+        return Ok(());
+    }
+    if id == "places-tidy" && action == "confirmed" {
+        return crate::network::tidy_places();
+    }
+    if let Some(query) = action
+        .strip_prefix("input:")
+        .filter(|_| id == "saved-query")
+    {
+        *SAVED_QUERY.lock().unwrap() = query.trim().into();
+        return Ok(());
+    }
+    if let Some(index) = action
+        .strip_prefix("seg:")
+        .and_then(|index| index.parse::<usize>().ok())
+    {
+        match id {
+            "dns-preset" => {
+                if let Some((value, _)) = DNS_PRESETS.get(index) {
+                    crate::network::save_setting("dns", value)?;
+                }
+                disclosure_state()
+                    .lock()
+                    .unwrap()
+                    .insert("dns-custom".into(), index == DNS_PRESETS.len());
+                return Ok(());
+            }
+            "wait-preset" | "watch-preset" => {
+                let advanced = crate::network::advanced();
+                let (key, choices) = if id == "wait-preset" {
+                    (
+                        "connect_wait",
+                        time_choices(WAIT_PRESETS, advanced.connect_wait),
+                    )
+                } else {
+                    (
+                        "watch_interval",
+                        time_choices(WATCH_PRESETS, advanced.watch_interval),
+                    )
+                };
+                let seconds = choices.get(index).ok_or("Unknown timeout option")?;
+                return crate::network::save_setting(key, &seconds.to_string());
+            }
+            _ => {}
+        }
+    }
     if id == "wifi-radio" && action == "toggle" {
         return crate::network::set_radio(!checked);
     }
@@ -4080,6 +4614,12 @@ fn network_action(id: &str, action: &str, checked: bool) -> Result<(), String> {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner()) = Some(ssid.to_string());
         }
+        if action == "action2" {
+            crate::network::forget_network(ssid)?;
+            if network_saved_edit().as_deref() == Some(ssid) {
+                *network_saved_edit_cell().lock().unwrap() = None;
+            }
+        }
         return Ok(());
     }
     if id == "add-network" && action == "action" {
@@ -4094,12 +4634,38 @@ fn network_action(id: &str, action: &str, checked: bool) -> Result<(), String> {
             .unwrap_or_else(|e| e.into_inner()) = None;
         return Ok(());
     }
+    if id == "sn-add" {
+        if let Some(values) = action.strip_prefix("join:") {
+            let mut values = values.splitn(3, '\n');
+            let hidden = values.next() == Some("true");
+            let name = values.next().ok_or("Enter a network name")?;
+            let password = values.next().unwrap_or_default();
+            if crate::network::breadcrumbs_networks()
+                .iter()
+                .any(|network| network.ssid == name.trim())
+            {
+                return Err("This network is already saved. Use Edit to change it.".into());
+            }
+            crate::network::save_network(name, Some(password), hidden, None)?;
+            *network_saved_edit_cell().lock().unwrap() = None;
+        } else if action == "cancel" {
+            *network_saved_edit_cell().lock().unwrap() = None;
+        }
+        return Ok(());
+    }
     if id.starts_with("sn-") {
         let editing = network_saved_edit().unwrap_or_default();
         let current = crate::network::breadcrumbs_networks()
             .into_iter()
             .find(|network| network.ssid == editing);
         match id {
+            "sn-ssid" => {
+                if let Some(name) = action.strip_prefix("input:") {
+                    crate::network::rename_network(&editing, name)?;
+                    *network_saved_edit_cell().lock().unwrap() = Some(name.trim().into());
+                }
+                return Ok(());
+            }
             "sn-remove" if action == "action" => {
                 crate::network::forget_network(&editing)?;
                 *network_saved_edit_cell()
@@ -4111,22 +4677,11 @@ fn network_action(id: &str, action: &str, checked: bool) -> Result<(), String> {
                 let hidden = current.as_ref().is_some_and(|network| network.hidden);
                 return crate::network::save_network(&editing, None, !hidden, Some(&editing));
             }
-            "sn-ssid" => {
-                if let Some(text) = action.strip_prefix("input:") {
-                    crate::network::save_network(
-                        text,
-                        None,
-                        current.as_ref().is_some_and(|network| network.hidden),
-                        Some(&editing),
-                    )?;
-                    *network_saved_edit_cell()
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner()) = Some(text.trim().to_string());
-                }
-                return Ok(());
-            }
             "sn-password" => {
                 if let Some(text) = action.strip_prefix("input:") {
+                    if text.trim().is_empty() {
+                        return Ok(());
+                    }
                     return crate::network::save_network(
                         &editing,
                         Some(text),
@@ -4141,12 +4696,10 @@ fn network_action(id: &str, action: &str, checked: bool) -> Result<(), String> {
     }
     if id == "password" && action.starts_with("input:") {
         let password = action.trim_start_matches("input:");
-        let ssid = network_pending_cell()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take()
-            .ok_or("no network is waiting for a password")?;
-        return crate::network::connect(&ssid, Some(password));
+        let ssid = network_pending().ok_or("no network is waiting for a password")?;
+        crate::network::connect(&ssid, Some(password))?;
+        *network_pending_cell().lock().unwrap() = None;
+        return Ok(());
     }
     if let Some(name) = id.strip_prefix("vpn:") {
         if action == "toggle" {
@@ -4287,6 +4840,50 @@ fn network_action(id: &str, action: &str, checked: bool) -> Result<(), String> {
 
 // ----------------------------------------------------------------------- mouse
 
+const FOLLOW_MOUSE_MODES: [(&str, &str); 4] = [
+    ("0", "Click to focus"),
+    ("1", "Follow mouse"),
+    ("2", "Follow, keep focus on click"),
+    ("3", "Mouse and keys independent"),
+];
+
+/// A setting in hypr/settings.json that this app edits alongside its own
+/// managed files. Unknown keys and comments-free JSON siblings are kept.
+fn save_hypr_setting(key: &str, value: serde_json::Value) -> Result<(), String> {
+    let path = config_dir().join("hypr/settings.json");
+    let mut stored = match std::fs::read_to_string(&path) {
+        Ok(text) => {
+            serde_json::from_str::<serde_json::Value>(&text).map_err(|error| error.to_string())?
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => serde_json::json!({}),
+        Err(error) => return Err(error.to_string()),
+    };
+    stored
+        .as_object_mut()
+        .ok_or("appearance settings must be a JSON object")?
+        .insert(key.into(), value);
+    crate::config::atomic_write(
+        &path,
+        &serde_json::to_string_pretty(&stored).map_err(|error| error.to_string())?,
+    )
+    .map_err(|error| error.to_string())?;
+    crate::util::hypr_reload();
+    Ok(())
+}
+
+fn follow_mouse() -> i64 {
+    std::fs::read_to_string(config_dir().join("hypr/settings.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .and_then(|config| {
+            config
+                .get("follow_mouse")?
+                .as_i64()
+                .or_else(|| config.get("follow_mouse")?.as_str()?.parse().ok())
+        })
+        .unwrap_or(1)
+}
+
 fn mouse() -> Page {
     let mut p = page(
         "mouse",
@@ -4301,10 +4898,14 @@ fn mouse() -> Page {
             kind: "slider".into(),
             id: "speed".into(),
             label: "Speed".into(),
-            value: if prefs.pointer_speed.abs() < 0.01 {
+            value: if prefs.pointer_speed.abs() < 0.001 {
                 "Normal".into()
             } else {
-                format!("{:+.2}", prefs.pointer_speed)
+                format!(
+                    "{}{:.0}%",
+                    if prefs.pointer_speed > 0.0 { "+" } else { "" },
+                    prefs.pointer_speed * 100.0
+                )
             },
             amount: prefs.pointer_speed as f32,
             min: -1.0,
@@ -4324,7 +4925,7 @@ fn mouse() -> Page {
                 prefs.disable_while_typing,
             ),
             Row {
-                kind: "select".into(),
+                kind: "choice".into(),
                 id: "click-method".into(),
                 label: "Click method".into(),
                 value: if prefs.click_method == "buttonareas" {
@@ -4352,6 +4953,25 @@ fn mouse() -> Page {
             },
         ],
     );
+    let focus = follow_mouse();
+    p = p.rows(
+        "Windows",
+        vec![Row {
+            kind: "choice".into(),
+            id: "follow-mouse".into(),
+            label: "Focus".into(),
+            hint: "Which window gets your typing.".into(),
+            options: FOLLOW_MOUSE_MODES
+                .iter()
+                .map(|(_, label)| (*label).into())
+                .collect(),
+            selected: FOLLOW_MOUSE_MODES
+                .iter()
+                .position(|(value, _)| *value == focus.to_string())
+                .unwrap_or(1) as i32,
+            ..Row::default()
+        }],
+    );
     p
 }
 
@@ -4378,11 +4998,18 @@ fn lock() -> Page {
             kind: "input".into(),
             id: "background-path".into(),
             label: "Picture file".into(),
-            hint: "A PNG on this computer.".into(),
+            hint: cfg
+                .background_path
+                .rsplit('/')
+                .next()
+                .filter(|name| !name.is_empty())
+                .unwrap_or("None chosen")
+                .into(),
             value: cfg.background_path.clone(),
             action: "Set".into(),
             ..Row::default()
         });
+        rows.push(button("lock-browse", "Choose a picture", "Choose…"));
         rows.push(toggle(
             "background-blur",
             "Blur the picture",
@@ -4408,38 +5035,56 @@ fn lock() -> Page {
         "",
         cfg.clock_format.contains("%S"),
     ));
+    let mut fonts: Vec<String> = LOCK_FONTS.iter().map(|font| font.to_string()).collect();
+    if !fonts.contains(&cfg.font_family) {
+        fonts.push(cfg.font_family.clone());
+    }
     rows.push(Row {
-        kind: "select".into(),
+        kind: "choice".into(),
         id: "font".into(),
         label: "Font".into(),
-        value: cfg.font_family.clone(),
-        options: LOCK_FONTS.iter().map(|font| font.to_string()).collect(),
+        options: fonts.clone(),
+        selected: fonts
+            .iter()
+            .position(|font| *font == cfg.font_family)
+            .unwrap_or(0) as i32,
         ..Row::default()
     });
-    let waits = ["Don't wait", "1 second", "2 seconds"];
+    let waits = wait_values(cfg.fail_timeout_ms);
     rows.push(Row {
-        kind: "seg".into(),
+        kind: "choice".into(),
         id: "fail-timeout".into(),
         label: "After a wrong password, wait".into(),
-        options: waits.iter().map(|wait| wait.to_string()).collect(),
-        selected: match cfg.fail_timeout_ms {
-            0 => 0,
-            2000 => 2,
-            _ => 1,
-        },
+        options: waits.iter().map(|ms| wait_label(*ms)).collect(),
+        selected: waits
+            .iter()
+            .position(|ms| *ms == cfg.fail_timeout_ms)
+            .unwrap_or(0) as i32,
         ..Row::default()
     });
     p = p.rows("Look", rows);
     p = p.rows(
-        "Advanced",
-        vec![
+        "",
+        vec![Row {
+            kind: "leftbutton".into(),
+            id: "lock-now".into(),
+            action: "Lock now to preview".into(),
+            ..Row::default()
+        }],
+    );
+    let mut advanced = vec![disclosure_row("lock-advanced", "Advanced")];
+    if disclosure_open("lock-advanced", false) {
+        advanced.extend([
             Row {
-                kind: "line".into(),
-                id: "lock-now".into(),
-                label: "Lock now to preview".into(),
-                action: "Lock".into(),
+                kind: "input".into(),
+                id: "clock-custom".into(),
+                label: "Clock format".into(),
+                hint: "Write your own, like %A %H:%M for the weekday too.".into(),
+                value: cfg.clock_format.clone(),
+                action: "Save".into(),
                 ..Row::default()
             },
+            button("clock-reset", "Reset the clock format", "Reset"),
             Row {
                 kind: "line".into(),
                 id: "open-lock-config".into(),
@@ -4448,17 +5093,45 @@ fn lock() -> Page {
                 action: "Open".into(),
                 ..Row::default()
             },
-            Row {
+        ]);
+        if example_path().is_some() {
+            advanced.push(Row {
                 kind: "line".into(),
                 id: "open-lock-example".into(),
                 label: "Example settings file".into(),
                 hint: "The full set of options.".into(),
                 action: "Open".into(),
                 ..Row::default()
-            },
-        ],
-    );
-    p
+            });
+        }
+    }
+    p.rows("Advanced", advanced)
+}
+
+fn wait_values(current: i64) -> Vec<i64> {
+    let mut values = vec![0, 500, 1000, 2000, current];
+    values.sort_unstable();
+    values.dedup();
+    values
+}
+
+fn wait_label(ms: i64) -> String {
+    match ms {
+        0 => "Don't wait".into(),
+        500 => "Half a second".into(),
+        1000 => "1 second".into(),
+        _ => format!("{:.0} seconds", ms as f64 / 1000.0),
+    }
+}
+
+fn example_path() -> Option<&'static str> {
+    [
+        "/usr/share/doc/breadlock/breadlock.example.toml",
+        "/usr/share/breadlock/breadlock.example.toml",
+        "/usr/share/doc/breadlock/examples/breadlock.example.toml",
+    ]
+    .into_iter()
+    .find(|path| std::path::Path::new(path).is_file())
 }
 
 type LockConf = crate::lock::Config;
@@ -4494,7 +5167,7 @@ fn privacy_firewall(mut p: Page) -> Page {
         active == Some(true),
     )];
     match crate::firewall::status() {
-        Ok(status) => {
+        Some(status) => {
             let allowed_specs: Vec<String> = status
                 .rules
                 .iter()
@@ -4535,39 +5208,45 @@ fn privacy_firewall(mut p: Page) -> Page {
                         .all(|spec| allowed_specs.iter().any(|rule| rule == spec)),
                 ));
             }
-            if status.rules.is_empty() {
+            firewall.rows.push(disclosure_row(
+                "firewall-advanced",
+                "Advanced firewall rules",
+            ));
+            if disclosure_open("firewall-advanced", false) {
+                if status.rules.is_empty() {
+                    firewall.rows.push(Row {
+                        kind: "hint".into(),
+                        id: "firewall-rules".into(),
+                        label: if status.active {
+                            "No extra rules. Only the defaults apply.".into()
+                        } else {
+                            "No rules while the firewall is off.".into()
+                        },
+                        ..Row::default()
+                    });
+                }
+                for (number, text) in status.rules {
+                    firewall.rows.push(Row {
+                        kind: "line".into(),
+                        id: format!("firewall-rule-{number}"),
+                        label: text,
+                        hint: format!("Rule {number}"),
+                        action: "Remove".into(),
+                        ..Row::default()
+                    });
+                }
                 firewall.rows.push(Row {
-                    kind: "hint".into(),
-                    id: "firewall-rules".into(),
-                    label: if status.active {
-                        "No extra rules. Only the defaults apply.".into()
-                    } else {
-                        "No rules while the firewall is off.".into()
-                    },
+                    kind: "input".into(),
+                    id: "firewall-add".into(),
+                    label: "Allow a port".into(),
+                    hint: "Like 22 or 8080/tcp. Ranges need a protocol.".into(),
+                    value: String::new(),
+                    action: "Add".into(),
                     ..Row::default()
                 });
             }
-            for (number, text) in status.rules {
-                firewall.rows.push(Row {
-                    kind: "line".into(),
-                    id: format!("firewall-rule-{number}"),
-                    label: text,
-                    hint: format!("Rule {number}"),
-                    action: "Remove".into(),
-                    ..Row::default()
-                });
-            }
-            firewall.rows.push(Row {
-                kind: "input".into(),
-                id: "firewall-add".into(),
-                label: "Allow a port".into(),
-                hint: "Like 22 or 8080/tcp. Ranges need a protocol.".into(),
-                value: String::new(),
-                action: "Add".into(),
-                ..Row::default()
-            });
         }
-        Err(_) => {
+        None => {
             // Same unchecked state as the shipping page: one row with a
             // Check firewall button instead of a switch, because nothing
             // privileged has been read yet.
@@ -4786,9 +5465,13 @@ fn privacy_bugs(mut p: Page) -> Page {
 }
 
 fn firewall_action(id: &str, action: &str) -> Result<(), String> {
-    if id == "firewall-check" && action == "action" {
-        crate::firewall::status()?;
+    if id == "firewall-advanced" && action == "action" {
+        let open = disclosure_open(id, false);
+        disclosure_state().lock().unwrap().insert(id.into(), !open);
         return Ok(());
+    }
+    if id == "firewall-check" && action == "action" {
+        return crate::firewall::refresh();
     }
     if let Some(index) = id.strip_prefix("firewall-app-") {
         if action == "toggle" {
@@ -4801,7 +5484,7 @@ fn firewall_action(id: &str, action: &str) -> Result<(), String> {
             let specs = apps
                 .get(index.parse::<usize>().unwrap_or(99))
                 .ok_or("unknown firewall app")?;
-            let status = crate::firewall::status()?;
+            let status = crate::firewall::status().ok_or("Check the firewall first")?;
             let allowed: Vec<String> = status
                 .rules
                 .iter()
@@ -4818,25 +5501,29 @@ fn firewall_action(id: &str, action: &str) -> Result<(), String> {
                     crate::firewall::add_rule(spec)?;
                 }
             }
+            crate::firewall::refresh()?;
         }
         return Ok(());
     }
     if let Some(number) = id.strip_prefix("firewall-rule-") {
         if action == "action" {
-            return crate::firewall::remove_rule(number);
+            crate::firewall::remove_rule(number)?;
+            return crate::firewall::refresh();
         }
     }
     if id == "firewall-add" && action.starts_with("input:") {
-        return crate::firewall::add_rule(action.trim_start_matches("input:"));
+        crate::firewall::add_rule(action.trim_start_matches("input:"))?;
+        return crate::firewall::refresh();
     }
     if id == "firewall-on" && action == "toggle" {
-        let active = crate::firewall::service_active().unwrap_or(false);
-        return crate::firewall::set_enabled(!active);
+        let active = crate::firewall::status()
+            .ok_or("Check the firewall first")?
+            .active;
+        crate::firewall::set_enabled(!active)?;
+        return crate::firewall::refresh();
     }
     if id == "firewall-state" && action == "action" {
-        let status = crate::firewall::status()?;
-        let _ = status;
-        return Ok(());
+        return crate::firewall::refresh();
     }
     Ok(())
 }
@@ -4855,7 +5542,8 @@ fn updates() -> Page {
     );
     let pacman = crate::updates::pacman_updates();
     let bakery = crate::updates::bakery_updates();
-    let firmware = crate::updates::firmware();
+    let firmware_result = crate::updates::firmware();
+    let firmware = firmware_result.as_deref().unwrap_or_default();
     let (pacman, pacman_error) = match pacman {
         Ok(list) => (list, None),
         Err(error) => (Vec::new(), Some(error)),
@@ -4868,7 +5556,21 @@ fn updates() -> Page {
     let kernel = pacman
         .iter()
         .any(|update| update.name == "linux" || update.name.starts_with("linux-"));
-    let mut h = if total == 0 {
+    let failed = pacman_error.is_some() || bakery_error.is_some();
+    let mut h = if total == 0 && failed {
+        hero(
+            "Couldn't check for updates",
+            "Check your connection and try again. Details are below.",
+        )
+    } else if total == 0 && !firmware.is_empty() {
+        hero(
+            "No package updates",
+            &format!(
+                "{} firmware devices can be checked on the Firmware page.",
+                firmware.len()
+            ),
+        )
+    } else if total == 0 {
         hero("You're up to date", "System and bread apps are current.")
     } else {
         hero(
@@ -4909,10 +5611,15 @@ fn updates() -> Page {
             ),
         )
     };
-    h.icon = crate::icons::commands(if total == 0 { "check" } else { "download" }).into();
-    if total > 0 {
+    h.icon = crate::icons::commands(if total == 0 && !failed {
+        "check"
+    } else {
+        "download"
+    })
+    .into();
+    h.value = "Check again".into();
+    if total > 0 || !firmware.is_empty() {
         h.action = "Update everything".into();
-        h.value = "Check again".into();
         h.primary = true;
     }
     p = p.push(h);
@@ -4932,7 +5639,7 @@ fn updates() -> Page {
     }
 
     let mut what = group("What will update");
-    if total == 0 && pacman_error.is_none() && bakery_error.is_none() {
+    if total == 0 && !failed && firmware.is_empty() && firmware_result.is_ok() {
         what.rows.push(Row {
             kind: "hint".into(),
             id: "up-to-date".into(),
@@ -4956,6 +5663,12 @@ fn updates() -> Page {
             ..Row::default()
         });
     }
+    if let Err(error) = &firmware_result {
+        what.rows.push(row(
+            "hint",
+            &format!("Couldn't check firmware devices: {error}"),
+        ));
+    }
     let disclosure = |id: &str, label: String, open: bool| Row {
         kind: "disclosure".into(),
         id: id.into(),
@@ -4965,7 +5678,11 @@ fn updates() -> Page {
     };
     if !bakery.is_empty() {
         let open = disclosure_open("upd-bakery", bakery.len() <= 6);
-        what.rows.push(disclosure("upd-bakery", format!("Bread apps ({})", bakery.len()), open));
+        what.rows.push(disclosure(
+            "upd-bakery",
+            format!("Bread apps ({})", bakery.len()),
+            open,
+        ));
         if open {
             for update in &bakery {
                 what.rows.push(Row {
@@ -4986,7 +5703,11 @@ fn updates() -> Page {
             format!(
                 "System packages ({}){}",
                 pacman.len(),
-                if kernel { ", including a new kernel" } else { "" }
+                if kernel {
+                    ", including a new kernel"
+                } else {
+                    ""
+                }
             ),
             open,
         ));
@@ -4997,7 +5718,6 @@ fn updates() -> Page {
                     id: format!("upd:pacman:{}", update.name),
                     label: update.name.clone(),
                     hint: update.latest.clone(),
-                    action: "Update".into(),
                     ..Row::default()
                 });
             }
@@ -5005,27 +5725,40 @@ fn updates() -> Page {
     }
     if !firmware.is_empty() {
         let open = disclosure_open("upd-firmware", false);
-        what.rows.push(disclosure("upd-firmware", format!("Firmware devices ({})", firmware.len()), open));
+        what.rows.push(disclosure(
+            "upd-firmware",
+            format!("Firmware devices ({})", firmware.len()),
+            open,
+        ));
         if open {
-            for device in &firmware {
+            for device in firmware {
                 what.rows.push(Row {
                     kind: "line".into(),
-                    id: "upd:firmware:".to_string(),
+                    id: format!("firmware-device:{}", device.name),
                     label: device.name.clone(),
                     hint: format!("Firmware · version {}", device.version),
-                    action: "Update".into(),
                     ..Row::default()
                 });
             }
+            what.rows
+                .push(button("firmware-link", "Firmware", "open:firmware"));
         }
     }
     if total > 0 || !firmware.is_empty() {
         let open = disclosure_open("upd-one", false);
-        what.rows.push(disclosure("upd-one", "Update one part only".into(), open));
+        what.rows
+            .push(disclosure("upd-one", "Update one part only".into(), open));
         if open {
-            what.rows.push(button("upd-one-pacman", "System packages", "Update"));
-            what.rows.push(button("upd-one-bakery", "Bread apps", "Update"));
-            what.rows.push(button("upd-one-firmware", "Firmware", "open:updates"));
+            what.rows.push(Row {
+                enabled: !pacman.is_empty(),
+                ..button("upd-one-pacman", "System packages", "Update")
+            });
+            what.rows.push(Row {
+                enabled: !bakery.is_empty(),
+                ..button("upd-one-bakery", "Bread apps", "Update")
+            });
+            what.rows
+                .push(button("upd-one-firmware", "Firmware", "open:firmware"));
         }
     }
     p = p.push(what);
@@ -5036,10 +5769,21 @@ fn updates() -> Page {
             kind: "line".into(),
             id: "rollback".into(),
             label: "Go back to before the update".into(),
-            hint: "Every update takes a snapshot first. Restart and pick it from the boot menu, or choose it in Backup & restore.".into(),
-            action: "Open".into(),
+            hint: match crate::backup::snapshot_available() {
+                (_, true) => "Snapshots aren't available in a live session.",
+                (false, _) => "Snapshots aren't set up on this system yet.",
+                _ => "Pick a snapshot in Backup & restore, or restart and choose it from the boot menu.",
+            }.into(),
+            action: "open:restore".into(),
             ..Row::default()
         }],
+    );
+    p = p.rows(
+        "Update settings",
+        vec![
+            button("link-firmware", "Firmware", "open:firmware"),
+            button("link-channel", "Update channel", "open:channel"),
+        ],
     );
     // Automations lives here (the shipping app reaches it from its Desktop
     // hub), so the link that opens it must exist somewhere reachable.
@@ -5090,12 +5834,9 @@ fn updates_action(id: &str, action: &str) -> Result<(), String> {
     if id == "breadd-logs" && action == "action" {
         return crate::service::open_logs("breadd.service");
     }
-    if let Some(rest) = id.strip_prefix("upd:") {
+    if let Some(name) = id.strip_prefix("upd:bakery:") {
         if action == "action" {
-            let mut parts = rest.splitn(2, ':');
-            let kind = parts.next().unwrap_or("");
-            let name = parts.next().unwrap_or("");
-            return crate::updates::update(kind, name);
+            return crate::updates::update("bakery", name);
         }
         return Ok(());
     }
@@ -5737,459 +6478,438 @@ fn appshub() -> Page {
     )
 }
 
-fn snapshots() -> Page {
-    let mut p = page(
-        "snapshots",
-        "System",
-        "Snapshots",
-        "BOS saves the system before every update. If something breaks, go back to one of these.",
-    );
-    let (configured, live) = crate::backup::snapshot_available();
-    let mut block = group("System snapshots");
-    if live {
-        block.hint =
-            "Snapshots aren't available in a live session. They start after you install BOS."
-                .into();
-    } else if !configured {
-        block.hint =
-            "Snapshots aren't set up on this system yet. They start after you install BOS.".into();
-    }
-    match crate::backup::snapshots() {
-        Ok(rows) if !rows.is_empty() => {
-            let mut rows = rows;
-            rows.reverse();
-            for snapshot in rows.into_iter().take(5) {
-                block.rows.push(Row {
-                    kind: "line".into(),
-                    id: format!("snapshot-restore-{}", snapshot.number),
-                    label: if snapshot.description.is_empty() {
-                        format!("Snapshot {}", snapshot.number)
-                    } else {
-                        snapshot.description.clone()
-                    },
-                    hint: format!("{} · #{}", snapshot.date, snapshot.number),
-                    action: "Restore".into(),
-                    tag: "confirm".into(),
-                    ..Row::default()
-                });
-                block.rows.push(Row {
-                    kind: "line".into(),
-                    id: format!("snapshot-delete-{}", snapshot.number),
-                    label: format!("Delete snapshot {}", snapshot.number),
-                    hint: "This can't be undone.".into(),
-                    action: "Delete".into(),
-                    tag: "confirm".into(),
-                    ..Row::default()
-                });
-            }
-        }
-        Ok(_) => block.rows.push(Row {
-            kind: "hint".into(),
-            id: "snapshot-none".into(),
-            label: "No snapshots yet. One is taken before every update.".into(),
-            ..Row::default()
-        }),
-        Err(error) => block.rows.push(Row {
-            kind: "hint".into(),
-            id: "snapshot-error".into(),
-            label: format!("Couldn't read snapshots. {error}"),
-            ..Row::default()
-        }),
-    }
-    if configured && !live {
-        block.rows.push(Row {
-            kind: "line".into(),
-            id: "snapshot-create".into(),
-            label: "Take a snapshot now".into(),
-            hint: "Handy before you change something by hand.".into(),
-            action: "Take snapshot".into(),
-            ..Row::default()
-        });
-        block.rows.push(Row {
-            kind: "hint".into(),
-            id: "snapshot-kept".into(),
-            label: "Up to 20 automatic snapshots and 10 important ones are kept, fewer when the disk is getting full.".into(),
-            ..Row::default()
-        });
-    }
-    p.push(block)
-}
-
-fn backup() -> Page {
-    let mut p = page(
-        "backup",
-        "System",
-        "Backup",
-        "Snapshots protect the system, not your home folder. Backups keep copies of your files somewhere else.",
-    );
-    let cfg = crate::backup::load();
-    if !command_exists("restic") {
-        let mut block = group("Back up your files");
-        block.rows.push(Row {
-            kind: "line".into(),
-            id: "backup-install".into(),
-            label: "Set up file backups".into(),
-            hint: "Installs the backup tool (restic). Needs your password.".into(),
-            action: "Set up".into(),
-            primary: true,
-            ..Row::default()
-        });
-        return p.push(block);
-    }
-    let schedule = match crate::backup::schedule().as_str() {
-        "daily" => 1,
-        "weekly" => 2,
-        _ => 0,
-    };
-    let ssh = cfg.repo.starts_with("sftp:");
-    p = p.rows(
-        "Back up your files",
-        vec![
-            Row {
-                kind: "seg".into(),
-                id: "backup-kind".into(),
-                label: "Back up to".into(),
-                options: vec!["A folder or drive".into(), "Another computer".into()],
-                selected: if ssh { 1 } else { 0 },
-                ..Row::default()
-            },
-            Row {
-                kind: "input".into(),
-                id: "backup-repo".into(),
-                label: if ssh {
-                    "Computer and folder".into()
-                } else {
-                    "Folder".into()
-                },
-                hint: if ssh {
-                    "Over SSH, like you@server:/backups/laptop".into()
-                } else if cfg.repo.is_empty() {
-                    "Pick a folder, for example on a USB drive".into()
-                } else {
-                    cfg.repo.clone()
-                },
-                value: cfg.repo.trim_start_matches("sftp:").to_string(),
-                action: "Save".into(),
-                ..Row::default()
-            },
-            Row {
-                kind: "input".into(),
-                id: "backup-password".into(),
-                label: if cfg.has_password {
-                    "Backup password (saved)".into()
-                } else {
-                    "Backup password".into()
-                },
-                hint: "Backups are encrypted with this password. Keep it somewhere safe: without it they can't be read.".into(),
-                value: String::new(),
-                action: "Save".into(),
-                ..Row::default()
-            },
-            Row {
-                kind: "select".into(),
-                id: "backup-schedule".into(),
-                label: "How often".into(),
-                hint: "Missed backups run when you next log in.".into(),
-                value: ["Only when I ask", "Every day", "Every week"][schedule].into(),
-                options: vec!["Only when I ask".into(), "Every day".into(), "Every week".into()],
-                selected: schedule as i32,
-                ..Row::default()
-            },
-            Row {
-                kind: "line".into(),
-                id: "backup-now".into(),
-                label: "Back up now".into(),
-                hint: if cfg.repo.is_empty() {
-                    "Choose where backups go first.".into()
-                } else {
-                    "Only changes since the last backup.".into()
-                },
-                action: "Back up now".into(),
-                primary: true,
-                ..Row::default()
-            },
-        ],
-    );
-    match crate::backup::restic_snapshots() {
-        Ok(rows) if !rows.is_empty() => {
-            let mut block = group("Restore files");
-            block.hint = "Files are copied into bos-restore-<snapshot>, so nothing in your home folder is overwritten.".into();
-            for snapshot in rows {
-                block.rows.push(Row {
-                    kind: "line".into(),
-                    id: format!("restic-check:{}", snapshot.id),
-                    label: format!("Backup {}", snapshot.id),
-                    hint: snapshot.time.clone(),
-                    action: "Preview".into(),
-                    ..Row::default()
-                });
-                block.rows.push(Row {
-                    kind: "line".into(),
-                    id: format!("restic-restore:{}", snapshot.id),
-                    label: format!("Restore backup {}", snapshot.id),
-                    action: "Restore".into(),
-                    tag: "confirm".into(),
-                    ..Row::default()
-                });
-            }
-            p = p.push(block);
-        }
-        Ok(_) => {}
-        Err(error) => {
-            let mut block = group("Restore files");
-            block.rows.push(Row {
-                kind: "hint".into(),
-                id: "backup-error".into(),
-                label: format!("Couldn't read the backup: {error}"),
-                ..Row::default()
-            });
-            p = p.push(block);
-        }
-    }
-    p
-}
-
-fn restore() -> Page {
+fn restore_page() -> Page {
     let mut p = page(
         "restore",
         "System",
         "Backup & restore",
         "Go back to an earlier system, or bring back your files.",
     );
-    let (configured, live) = crate::backup::snapshot_available();
-    let mut snaps = group("System snapshots");
-    snaps.hint = if live {
-        "Snapshots aren't available in a live session. They start after you install BOS.".into()
-    } else if !configured {
-        "Snapshots aren't set up on this system yet, so an update can't be rolled back from one."
-            .into()
-    } else {
-        "Taken before every update and big change, so you can go back.".into()
-    };
-    match crate::backup::snapshots() {
-        Ok(rows) if !rows.is_empty() => {
-            for snapshot in rows {
-                snaps.rows.push(Row {
-                    kind: "line".into(),
-                    id: format!("snap-restore:{}", snapshot.number),
-                    label: snapshot.description,
-                    hint: snapshot.date.clone(),
-                    action: "Restore".into(),
-                    tag: "confirm".into(),
-                    ..Row::default()
-                });
-                snaps.rows.push(Row {
-                    kind: "line".into(),
-                    id: format!("snap:{}", snapshot.number),
-                    label: format!("Delete snapshot {}", snapshot.number),
-                    action: "Delete".into(),
-                    tag: "confirm".into(),
-                    ..Row::default()
-                });
-            }
-        }
-        Ok(_) => snaps.rows.push(Row {
-            kind: "hint".into(),
-            id: "snap-none".into(),
-            label: "No snapshots yet.".into(),
-            ..Row::default()
-        }),
-        Err(error) => snaps.rows.push(Row {
-            kind: "hint".into(),
-            id: "snap-error".into(),
-            label: error,
-            ..Row::default()
-        }),
-    }
-    snaps.rows.push(Row {
-        kind: "leftbutton".into(),
-        id: "snap-create".into(),
-        action: "Take a snapshot now".into(),
-        ..Row::default()
-    });
-    p = p.push(snaps);
+    p.blocks.extend(snapshot_page().blocks);
+    p.blocks.extend(file_backup_page().blocks);
+    p
+}
 
+fn snapshot_page() -> Page {
+    let p = page(
+        "snapshots",
+        "System",
+        "Snapshots",
+        "Go back to an earlier system.",
+    );
+    let mut timeline = group("System snapshots");
+    let (configured, live) = crate::backup::snapshot_available();
+    if live || !configured {
+        timeline.hint = if live {
+            "Snapshots aren't available in a live session. They start after you install BOS."
+        } else {
+            "Snapshots aren't set up on this system yet. They start after you install BOS."
+        }
+        .into();
+        return p.push(timeline);
+    }
+    let mut snapshots = match crate::backup::snapshots() {
+        Ok(snapshots) => snapshots,
+        Err(error) => {
+            timeline
+                .rows
+                .push(row("hint", &format!("Couldn't read snapshots: {error}")));
+            return p.push(timeline);
+        }
+    };
+    timeline.hint = "Taken before updates and big changes, so you can go back.".into();
+    timeline.rows.push(Row {
+        hint: "Current system".into(),
+        ..row("line", "Now")
+    });
+    if snapshots.is_empty() {
+        timeline.rows.push(row(
+            "hint",
+            "No snapshots yet. One is taken before every update.",
+        ));
+    }
+    snapshots.sort_by_key(|snap| std::cmp::Reverse(snap.number.parse::<u64>().unwrap_or_default()));
+    let older = snapshots.len().saturating_sub(5);
+    let show_older = disclosure_open("snap-older", false);
+    for snapshot in snapshots
+        .iter()
+        .take(if show_older { snapshots.len() } else { 5 })
+    {
+        let number = &snapshot.number;
+        timeline.rows.push(Row {
+            kind: "line".into(),
+            hint: format!("{} · #{number}", snapshot.date),
+            tag: "confirm-explicit".into(),
+            detail: format!("Restore snapshot #{number}? Your computer restarts into this system snapshot. Your home files stay unchanged."),
+            ..button(&format!("snap-restore:{number}"), if snapshot.description.is_empty() { "System snapshot" } else { &snapshot.description }, "Restore and restart")
+        });
+    }
+    if older > 0 {
+        timeline.rows.push(button(
+            "snap-older",
+            "Older snapshots",
+            &if show_older {
+                "Hide older".into()
+            } else {
+                format!("Show {older} older")
+            },
+        ));
+    }
+    let more = disclosure_open("snap-more", false);
+    timeline.rows.push(Row {
+        kind: "disclosure".into(),
+        ..button("snap-more", "More", if more { "Hide" } else { "Show" })
+    });
+    if more {
+        timeline.rows.push(Row {
+            hint: "Handy before you change something by hand.".into(),
+            ..button("snap-create", "Take a snapshot now", "Take snapshot")
+        });
+        timeline.rows.push(row("hint", "Up to 20 automatic snapshots and 10 important ones are kept, fewer when the disk is getting full."));
+        for snapshot in snapshots
+            .iter()
+            .take(if show_older { snapshots.len() } else { 5 })
+        {
+            timeline.rows.push(Row {
+                kind: "line".into(),
+                tag: "confirm-explicit".into(),
+                detail: format!(
+                    "Delete snapshot #{}? This can't be undone.",
+                    snapshot.number
+                ),
+                ..button(
+                    &format!("snap-delete:{}", snapshot.number),
+                    &format!("Snapshot #{}", snapshot.number),
+                    "Delete",
+                )
+            });
+        }
+    }
+    p.push(timeline)
+}
+
+#[derive(Clone, Default)]
+struct BackupPanel {
+    ssh: Option<bool>,
+    repo: Option<String>,
+    snapshots: Option<Result<Vec<crate::backup::ResticSnapshot>, String>>,
+    snapshot_repo: String,
+    snapshot: Option<String>,
+    target: Option<String>,
+    revision: u64,
+    output: String,
+}
+
+static BACKUP_PANEL: std::sync::LazyLock<Mutex<BackupPanel>> =
+    std::sync::LazyLock::new(|| Mutex::new(BackupPanel::default()));
+
+fn file_backup_page() -> Page {
+    let mut p = page("backup", "System", "Backup", "Snapshots protect the system, not your home folder. Backups keep copies of your files somewhere else.");
     let cfg = crate::backup::load();
-    let repo_set = !cfg.repo.is_empty();
+    if !command_exists("restic") {
+        return p.rows(
+            "Back up your files",
+            vec![Row {
+                hint: "Installs the backup tool (restic). Needs your password.".into(),
+                primary: true,
+                ..button("backup-install", "Set up file backups", "Set up")
+            }],
+        );
+    }
+    let state = BACKUP_PANEL.lock().unwrap().clone();
+    let ssh = state.ssh.unwrap_or_else(|| cfg.repo.starts_with("sftp:"));
+    let repo = state.repo.as_deref().unwrap_or(&cfg.repo);
     let schedule = match crate::backup::schedule().as_str() {
         "daily" => 1,
         "weekly" => 2,
         _ => 0,
     };
-    p = p.rows(
-        "Back up your files",
-        vec![
-            Row {
-                kind: "input".into(),
-                id: "backup-repo".into(),
-                label: "Where backups go".into(),
-                hint: if repo_set {
-                    "An external drive or network folder. Press Enter to change it."
+    let ready = cfg.has_password && crate::backup::valid_repo(repo) && repo == cfg.repo;
+    let mut setup = vec![
+        Row {
+            kind: "seg".into(),
+            options: vec!["A folder or drive".into(), "Another computer".into()],
+            selected: i32::from(ssh),
+            ..button("backup-kind", "Back up to", "")
+        },
+        Row {
+            kind: "input".into(),
+            hint: if ssh {
+                "Over SSH, like you@server:/backups/laptop"
+            } else {
+                "Choose a folder on a drive, or enter an absolute path."
+            }
+            .into(),
+            value: repo.trim_start_matches("sftp:").into(),
+            ..button(
+                "backup-repo",
+                if ssh { "Computer and folder" } else { "Folder" },
+                "Save",
+            )
+        },
+    ];
+    if !ssh {
+        setup.push(button("backup-browse", "Backup folder", "Browse"));
+    }
+    setup.extend([
+        Row {
+            kind: "input".into(),
+            hint: "Keep this encryption password somewhere safe.".into(),
+            ..button(
+                "backup-password",
+                if cfg.has_password {
+                    "Backup password (saved)"
                 } else {
-                    "An absolute path or sftp:user@host:path. Not set up yet."
-                }
-                .into(),
-                value: cfg.repo.clone(),
-                action: "Save".into(),
-                ..Row::default()
-            },
-            Row {
-                kind: "input".into(),
-                id: "backup-password".into(),
-                label: "Repository password".into(),
-                hint: if cfg.has_password {
-                    "A password is saved. Type a new one to replace it."
-                } else {
-                    "Needed to open the backup. Type one and press Enter."
-                }
-                .into(),
-                value: String::new(),
-                action: "Save".into(),
-                ..Row::default()
-            },
-            Row {
-                kind: "select".into(),
-                id: "backup-schedule".into(),
-                label: "Back up automatically".into(),
-                value: ["Off", "Every day", "Every week"][schedule].into(),
-                options: vec!["Off".into(), "Every day".into(), "Every week".into()],
-                ..Row::default()
-            },
-            Row {
-                kind: "line".into(),
-                id: "backup-now".into(),
-                label: "Back up now".into(),
-                hint: "Only changes since the last backup.".into(),
-                action: "Back up now".into(),
-                primary: true,
-                ..Row::default()
-            },
-            Row {
-                kind: "line".into(),
-                id: "backup-init".into(),
-                label: "Prepare a new backup folder".into(),
-                hint: "Run once before the first backup to a new place.".into(),
-                action: "Prepare".into(),
-                ..Row::default()
-            },
-        ],
-    );
-
-    match crate::backup::restic_snapshots() {
-        Ok(rows) if !rows.is_empty() => {
-            let mut block = group("Your files");
-            block.hint = "Backups already in the repository.".into();
-            for snapshot in rows {
-                block.rows.push(Row {
-                    kind: "line".into(),
-                    id: format!("restic:{}", snapshot.id),
-                    label: format!("Backup {}", snapshot.id),
-                    hint: snapshot.time,
-                    action: "Check".into(),
-                    ..Row::default()
+                    "Backup password"
+                },
+                "Save",
+            )
+        },
+        Row {
+            kind: "seg".into(),
+            selected: schedule,
+            options: vec![
+                "Only when I ask".into(),
+                "Every day".into(),
+                "Every week".into(),
+            ],
+            hint: "Missed backups run when you next log in.".into(),
+            ..button("backup-schedule", "How often", "")
+        },
+        Row {
+            enabled: ready,
+            primary: true,
+            hint: "Prepares a new repository on the first backup.".into(),
+            ..button("backup-now", "Back up now", "Back up now")
+        },
+        Row {
+            enabled: ready,
+            ..button("restic-list", "Restore files", "Find backups")
+        },
+    ]);
+    p = p.rows("Back up your files", setup);
+    match state.snapshots.filter(|_| state.snapshot_repo == cfg.repo) {
+        None => {}
+        Some(Err(error)) => p = p.rows("Restore files", vec![row("hint", &error)]),
+        Some(Ok(snapshots)) if snapshots.is_empty() => {
+            p = p.rows(
+                "Restore files",
+                vec![row("hint", "No backups in this repository yet.")],
+            )
+        }
+        Some(Ok(snapshots)) => {
+            let mut restore = Vec::new();
+            for snapshot in snapshots.iter().rev() {
+                let selected = state.snapshot.as_deref() == Some(snapshot.id.as_str());
+                restore.push(Row {
+                    hint: format!(
+                        "{} · {}",
+                        &snapshot.id[..snapshot.id.len().min(8)],
+                        snapshot.paths.join(", ")
+                    ),
+                    enabled: !selected,
+                    ..button(
+                        &format!("restic-pick:{}", snapshot.id),
+                        &snapshot.time,
+                        if selected { "Selected" } else { "Select" },
+                    )
                 });
             }
-            p = p.push(block);
+            if let (Some(snapshot), Some(target)) = (state.snapshot, state.target) {
+                restore.extend([
+                    Row { kind: "input".into(), value: target.clone(), hint: "Use a new or empty folder. Press Enter or Set destination to apply the path.".into(), ..button("restic-target", "Put them in", "Set destination") },
+                    button("restic-browse", "Restore destination", "Browse"),
+                    button("restic-preview", "Preview selected backup", "Preview"),
+                    Row {
+                        kind: "line".into(), primary: true, tag: "confirm-explicit".into(),
+                        detail: format!("Restore files from backup {snapshot} into {target}?"),
+                        ..button(&format!("restic-restore:{}", state.revision), "Restore selected backup", "Restore")
+                    },
+                ]);
+            }
+            p = p.rows("Restore files", restore);
         }
-        _ => {}
+    }
+    if !state.output.is_empty() {
+        p = p.rows("Details", vec![row("hint", &state.output)]);
     }
     p
 }
 
-fn backup_action(id: &str, action: &str) -> Result<(), String> {
-    if id == "backup-install" && action == "action" {
-        return crate::updates::pacman_install(&["restic".into()]);
-    }
-    if id == "backup-kind" && action.starts_with("seg:") {
-        let index = action
-            .trim_start_matches("seg:")
-            .parse::<usize>()
-            .unwrap_or(0);
-        let cfg = crate::backup::load();
-        let bare = cfg.repo.trim_start_matches("sftp:").to_string();
-        let repo = if index == 1 {
-            format!("sftp:{bare}")
-        } else {
-            bare
-        };
-        return crate::backup::save(&repo, None);
-    }
-    if id == "backup-repo" && action.starts_with("input:") {
-        let typed = action.trim_start_matches("input:").trim();
-        let cfg = crate::backup::load();
-        let repo = if cfg.repo.starts_with("sftp:") && !typed.starts_with("sftp:") {
-            format!("sftp:{typed}")
-        } else {
-            typed.to_string()
-        };
-        return crate::backup::save(&repo, None);
-    }
-    if id == "snapshot-create" && action == "action" {
-        crate::backup::create_manual_snapshot()?;
-        return Ok(());
-    }
-    if let Some(number) = id.strip_prefix("snapshot-restore-") {
-        if action == "action" {
-            return crate::backup::restore_snapshot(number);
-        }
-    }
-    if let Some(number) = id.strip_prefix("snapshot-delete-") {
-        if action == "action" {
-            return crate::backup::delete_snapshot(number);
-        }
-    }
-    if let Some(snapshot) = id.strip_prefix("restic-check:") {
-        if action == "action" {
-            let target = crate::backup::default_restore_dir(snapshot);
-            return crate::backup::restic_restore(snapshot, &target, true);
-        }
-    }
-    if let Some(snapshot) = id.strip_prefix("restic-restore:") {
-        if action == "action" {
-            let target = crate::backup::default_restore_dir(snapshot);
-            return crate::backup::restic_restore(snapshot, &target, false);
-        }
-    }
-    if id == "backup-password" && action.starts_with("input:") {
-        let password = action.trim_start_matches("input:");
-        let cfg = crate::backup::load();
-        return crate::backup::save(&cfg.repo, Some(password));
-    }
-    if id == "backup-schedule" && action == "select" {
-        let next = match crate::backup::schedule().as_str() {
-            "off" => "daily",
-            "daily" => "weekly",
-            _ => "off",
-        };
-        return crate::backup::set_schedule(next);
-    }
-    if id == "backup-now" && action == "action" {
-        return crate::backup::restic_backup();
-    }
-    if id == "backup-init" && action == "action" {
-        return crate::backup::restic_init();
-    }
-    if id == "snap-create" && action == "action" {
-        crate::backup::create_manual_snapshot()?;
-        return Ok(());
-    }
-    if let Some(number) = id.strip_prefix("snap-restore:") {
-        if action == "action" {
-            return crate::backup::restore_snapshot(number);
-        }
-    }
-    if let Some(number) = id.strip_prefix("snap:") {
-        if action == "action" {
-            return crate::backup::delete_snapshot(number);
-        }
-    }
-    if let Some(snapshot) = id.strip_prefix("restic:") {
-        if action == "action" {
-            let target = crate::backup::default_restore_dir(snapshot);
-            return crate::backup::restic_restore(snapshot, &target, true);
-        }
-    }
+fn save_backup_repo(repo: &str, password: Option<&str>) -> Result<(), String> {
+    crate::backup::save(repo, password)?;
+    let mut state = BACKUP_PANEL.lock().unwrap();
+    let revision = state.revision + 1;
+    *state = BackupPanel {
+        revision,
+        ..BackupPanel::default()
+    };
     Ok(())
+}
+
+fn backup_panel_action(id: &str, action: &str) -> Result<Option<String>, String> {
+    use crate::backup;
+    if matches!(id, "snap-more" | "snap-older") && action == "action" {
+        let open = disclosure_open(id, false);
+        disclosure_state().lock().unwrap().insert(id.into(), !open);
+    } else if id == "snap-create" && action == "action" {
+        backup::create_manual_snapshot()?;
+        return Ok(Some("Snapshot taken.".into()));
+    } else if let Some(number) = id
+        .strip_prefix("snap-restore:")
+        .filter(|_| action == "confirmed")
+    {
+        backup::restore_snapshot(number)?;
+    } else if let Some(number) = id
+        .strip_prefix("snap-delete:")
+        .filter(|_| action == "confirmed")
+    {
+        backup::delete_snapshot(number)?;
+        return Ok(Some("Snapshot deleted.".into()));
+    } else if id == "backup-kind" && matches!(action, "seg:0" | "seg:1") {
+        let ssh = action == "seg:1";
+        let configured = backup::load();
+        let mut state = BACKUP_PANEL.lock().unwrap();
+        if state
+            .ssh
+            .unwrap_or_else(|| configured.repo.starts_with("sftp:"))
+            != ssh
+        {
+            let revision = state.revision + 1;
+            *state = BackupPanel {
+                ssh: Some(ssh),
+                repo: Some(String::new()),
+                revision,
+                ..BackupPanel::default()
+            };
+        }
+    } else if id == "backup-install" && action == "action" {
+        crate::updates::pacman_install(&["restic".into()])?;
+    } else if let Some(path) = action
+        .strip_prefix("input:")
+        .filter(|_| id == "backup-repo")
+    {
+        let configured = backup::load();
+        let ssh = BACKUP_PANEL
+            .lock()
+            .unwrap()
+            .ssh
+            .unwrap_or_else(|| configured.repo.starts_with("sftp:"));
+        let repo = if ssh {
+            format!("sftp:{}", path.trim().trim_start_matches("sftp:"))
+        } else {
+            path.trim().into()
+        };
+        save_backup_repo(&repo, None)?;
+    } else if id == "backup-browse" && action == "action" {
+        if let Some(folder) = crate::util::choose_folder("Choose a backup folder")? {
+            save_backup_repo(&folder, None)?;
+        }
+    } else if let Some(password) = action
+        .strip_prefix("input:")
+        .filter(|_| id == "backup-password")
+    {
+        let cfg = backup::load();
+        let repo = BACKUP_PANEL
+            .lock()
+            .unwrap()
+            .repo
+            .clone()
+            .unwrap_or(cfg.repo);
+        save_backup_repo(&repo, Some(password))?;
+    } else if let Some(value) = action
+        .strip_prefix("seg:")
+        .filter(|_| id == "backup-schedule")
+    {
+        let schedule = match value {
+            "0" => "off",
+            "1" => "daily",
+            "2" => "weekly",
+            _ => return Err("Unknown backup schedule".into()),
+        };
+        backup::set_schedule(schedule)?;
+    } else if id == "backup-now" && action == "action" {
+        BACKUP_PANEL.lock().unwrap().output.clear();
+        let output = backup::restic_backup()?;
+        let mut state = BACKUP_PANEL.lock().unwrap();
+        state.output = output;
+        // A previously open restore list is refreshed to include this backup.
+        if state.snapshots.is_some() {
+            state.snapshots = Some(backup::restic_snapshots());
+        }
+        return Ok(Some("Backed up.".into()));
+    } else if id == "restic-list" && action == "action" {
+        let repo = backup::load().repo;
+        let snapshots = backup::restic_snapshots();
+        let mut state = BACKUP_PANEL.lock().unwrap();
+        state.snapshot = snapshots
+            .as_ref()
+            .ok()
+            .and_then(|snapshots| snapshots.last())
+            .map(|snapshot| snapshot.id.clone());
+        state.target = state.snapshot.as_deref().map(backup::default_restore_dir);
+        state.snapshots = Some(snapshots);
+        state.snapshot_repo = repo;
+        state.revision += 1;
+    } else if let Some(snapshot) = id
+        .strip_prefix("restic-pick:")
+        .filter(|_| action == "action")
+    {
+        let mut state = BACKUP_PANEL.lock().unwrap();
+        state.snapshot = Some(snapshot.into());
+        state.target = Some(backup::default_restore_dir(snapshot));
+        state.revision += 1;
+    } else if id == "restic-target" || id == "restic-browse" {
+        let target = if id == "restic-browse" && action == "action" {
+            crate::util::choose_folder("Choose a new or empty restore folder")?
+        } else {
+            action
+                .strip_prefix("input:")
+                .map(|path| path.trim().to_string())
+        };
+        if let Some(target) = target {
+            if !backup::valid_restore_target(&target) {
+                return Err(
+                    "Choose an absolute folder other than Home or the filesystem root.".into(),
+                );
+            }
+            let mut state = BACKUP_PANEL.lock().unwrap();
+            state.target = Some(target);
+            state.revision += 1;
+        }
+    } else if (id == "restic-preview" && action == "action")
+        || (id.starts_with("restic-restore:") && action == "confirmed")
+    {
+        let dry_run = id == "restic-preview";
+        let mut state = BACKUP_PANEL.lock().unwrap();
+        if !dry_run
+            && id
+                .strip_prefix("restic-restore:")
+                .and_then(|revision| revision.parse::<u64>().ok())
+                != Some(state.revision)
+        {
+            return Err("The backup selection or destination changed. Confirm again.".into());
+        }
+        let snapshot = state.snapshot.clone().ok_or("Select a backup first.")?;
+        let target = state
+            .target
+            .clone()
+            .ok_or("Choose where to restore your files first.")?;
+        state.output.clear();
+        drop(state);
+        let output = backup::restic_restore(&snapshot, &target, dry_run)?;
+        let mut state = BACKUP_PANEL.lock().unwrap();
+        state.output = output;
+        if !dry_run {
+            state.revision += 1;
+        }
+        return Ok(Some(if dry_run {
+            "Preview complete. See Details.".into()
+        } else {
+            format!("Restored into {target}.")
+        }));
+    }
+    Ok(None)
 }
 
 // ---------------------------------------------------------------------- memory
@@ -6671,159 +7391,94 @@ fn memory() -> Page {
     p.push(recent)
 }
 
-const KEYBOARD_LAYOUTS: [(&str, &str); 6] = [
+const KEYBOARD_LAYOUTS: [(&str, &str); 31] = [
     ("us", "English (US)"),
     ("gb", "English (UK)"),
     ("de", "German"),
     ("fr", "French"),
     ("es", "Spanish"),
+    ("it", "Italian"),
+    ("pt", "Portuguese"),
+    ("nl", "Dutch"),
+    ("se", "Swedish"),
+    ("no", "Norwegian"),
+    ("dk", "Danish"),
+    ("fi", "Finnish"),
+    ("pl", "Polish"),
+    ("cz", "Czech"),
+    ("sk", "Slovak"),
+    ("hu", "Hungarian"),
+    ("ro", "Romanian"),
+    ("gr", "Greek"),
+    ("tr", "Turkish"),
+    ("ru", "Russian"),
+    ("ua", "Ukrainian"),
+    ("jp", "Japanese"),
+    ("kr", "Korean"),
+    ("cn", "Chinese"),
+    ("br", "Portuguese (Brazil)"),
+    ("ca", "English (Canada)"),
+    ("ch", "German (Switzerland)"),
+    ("be", "Belgian"),
+    ("at", "German (Austria)"),
+    ("ie", "English (Ireland)"),
     ("dvorak", "Dvorak"),
 ];
 
-fn next_layout(current: &str) -> &'static str {
-    let current = current.split(',').next().unwrap_or(current);
-    let index = KEYBOARD_LAYOUTS
-        .iter()
-        .position(|(code, _)| *code == current)
-        .unwrap_or(0);
-    KEYBOARD_LAYOUTS[(index + 1) % KEYBOARD_LAYOUTS.len()].0
-}
-
-fn edit_binds(
-    mut change: impl FnMut(&mut serde_json::Value) -> Result<(), String>,
-) -> Result<(), String> {
-    let path = config_dir().join("hypr/binds.json");
-    let text = std::fs::read_to_string(&path).map_err(|error| error.to_string())?;
-    let mut root: serde_json::Value =
-        serde_json::from_str(&text).map_err(|error| error.to_string())?;
-    change(&mut root)?;
-    let body = serde_json::to_string_pretty(&root).map_err(|error| error.to_string())?;
-    crate::config::atomic_write(&path, &body).map_err(|error| error.to_string())?;
-    crate::util::hypr_reload();
-    Ok(())
-}
-
-fn keyboard_action(id: &str, action: &str, checked: bool) -> Result<(), String> {
-    if let Some(label) = id.strip_prefix("bind-mods:") {
-        if action.starts_with("input:") {
-            let mods: Vec<String> = action
-                .trim_start_matches("input:")
-                .split_whitespace()
-                .map(|modifier| modifier.to_uppercase())
-                .collect();
-            if mods
-                .iter()
-                .any(|modifier| !["SUPER", "SHIFT", "CTRL", "ALT"].contains(&modifier.as_str()))
-            {
-                return Err("Modifiers are SUPER, SHIFT, CTRL and ALT".into());
-            }
-            return edit_binds(|root| {
-                let binds = root
-                    .get_mut("bindings")
-                    .and_then(|value| value.as_array_mut())
-                    .ok_or("binds.json has no bindings list")?;
-                let bind = binds
-                    .iter_mut()
-                    .find(|bind| bind.get("label").and_then(|v| v.as_str()) == Some(label))
-                    .ok_or("that shortcut is no longer in the file")?;
-                bind["mods"] = serde_json::Value::Array(
-                    mods.iter()
-                        .map(|m| serde_json::Value::String(m.clone()))
-                        .collect(),
-                );
-                Ok(())
-            });
-        }
-    }
-    if let Some(label) = id.strip_prefix("bind-remove:") {
-        if action == "action" {
-            return edit_binds(|root| {
-                let binds = root
-                    .get_mut("bindings")
-                    .and_then(|value| value.as_array_mut())
-                    .ok_or("binds.json has no bindings list")?;
-                binds.retain(|bind| bind.get("label").and_then(|v| v.as_str()) != Some(label));
-                Ok(())
-            });
-        }
-    }
-    if id == "bind-add" && action.starts_with("input:") {
-        let text = action.trim_start_matches("input:");
-        let mut parts = text.split('|').map(str::trim);
-        let label = parts.next().unwrap_or("");
-        let key = parts.next().unwrap_or("");
-        let command = parts.next().unwrap_or("");
-        if label.is_empty() || key.is_empty() || command.is_empty() {
-            return Err("Use Label | KEY | command".into());
-        }
-        return edit_binds(|root| {
-            let binds = root
-                .get_mut("bindings")
-                .and_then(|value| value.as_array_mut())
-                .ok_or("binds.json has no bindings list")?;
-            binds.push(serde_json::json!({
-                "action": "exec",
-                "command": command,
-                "key": key,
-                "label": label,
-                "category": "apps",
-            }));
-            Ok(())
-        });
-    }
-    if let Some(label) = id.strip_prefix("bind-key:") {
-        if let Some(key) = action.strip_prefix("input:") {
-            let key = key.trim();
-            if key.is_empty() || key.chars().any(char::is_whitespace) {
-                return Err("type one key name, like RETURN or bracketright".into());
-            }
-            let path = config_dir().join("hypr/binds.json");
-            let text = std::fs::read_to_string(&path).map_err(|error| error.to_string())?;
-            let mut root: serde_json::Value =
-                serde_json::from_str(&text).map_err(|error| error.to_string())?;
-            let Some(bindings) = root.get_mut("bindings").and_then(|v| v.as_array_mut()) else {
-                return Err("binds.json has no bindings list".into());
-            };
-            let Some(bind) = bindings
-                .iter_mut()
-                .find(|bind| bind.get("label").and_then(|value| value.as_str()) == Some(label))
-            else {
-                return Err("that shortcut is no longer in the file".into());
-            };
-            bind["key"] = serde_json::Value::String(key.to_string());
-            let body = serde_json::to_string_pretty(&root).map_err(|error| error.to_string())?;
-            crate::config::atomic_write(&path, &body).map_err(|error| error.to_string())?;
-            crate::util::hypr_reload();
-            return Ok(());
-        }
-        return Ok(());
-    }
-    if id == "layout" && action == "select" {
-        let live = run("hyprctl", &["getoption", "input:kb_layout"])
-            .and_then(|text| {
+fn configured_keyboard_layout() -> String {
+    std::fs::read_to_string(config_dir().join("hypr/settings.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .and_then(|config| config.get("kb_layout")?.as_str().map(String::from))
+        .or_else(|| {
+            run("hyprctl", &["getoption", "input:kb_layout"]).and_then(|text| {
                 text.strip_prefix("str: ")
                     .map(|value| value.trim().to_string())
             })
-            .unwrap_or_else(|| "us".into());
-        let next = next_layout(&live);
+        })
+        .unwrap_or_else(|| "us".into())
+}
+
+fn keyboard_layout_choices(current: &str) -> Vec<(&str, &str)> {
+    let mut choices = KEYBOARD_LAYOUTS.to_vec();
+    if !choices.iter().any(|(key, _)| *key == current) {
+        choices.push((current, current));
+    }
+    choices
+}
+
+fn keyboard_action(id: &str, action: &str, checked: bool) -> Result<(), String> {
+    if id.starts_with("shortcut-") {
+        return crate::shortcuts::action(id, action);
+    }
+    if let Some(index) = action
+        .strip_prefix("seg:")
+        .filter(|_| id == "layout")
+        .and_then(|index| index.parse::<usize>().ok())
+    {
+        let current = configured_keyboard_layout();
+        let choices = keyboard_layout_choices(&current);
+        let (next, _) = choices.get(index).ok_or("Unknown keyboard layout")?;
         let path = config_dir().join("hypr/settings.json");
-        let mut stored = std::fs::read_to_string(&path)
-            .ok()
-            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
-            .unwrap_or_else(|| serde_json::json!({}));
+        let mut stored = match std::fs::read_to_string(&path) {
+            Ok(text) => serde_json::from_str::<serde_json::Value>(&text)
+                .map_err(|error| error.to_string())?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => serde_json::json!({}),
+            Err(error) => return Err(error.to_string()),
+        };
         let object = stored
             .as_object_mut()
             .ok_or("appearance settings must be a JSON object")?;
-        object.insert("kb_layout".into(), serde_json::Value::String(next.into()));
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-        }
-        std::fs::write(
+        object.insert(
+            "kb_layout".into(),
+            serde_json::Value::String((*next).into()),
+        );
+        crate::config::atomic_write(
             &path,
-            serde_json::to_string_pretty(&stored).map_err(|error| error.to_string())?,
+            &serde_json::to_string_pretty(&stored).map_err(|error| error.to_string())?,
         )
         .map_err(|error| error.to_string())?;
-        let _ = std::process::Command::new("hyprctl").arg("reload").status();
+        crate::util::hypr_reload();
         return Ok(());
     }
     if action == "action" && id == "ime-config" {
@@ -6880,18 +7535,88 @@ fn parse_i64(action: &str, min: i64, max: i64, unit: &str) -> Result<i64, String
 }
 
 fn desktop_action(id: &str, action: &str) -> Result<(), String> {
+    if action == "action"
+        && matches!(
+            id,
+            "bar-shape"
+                | "css"
+                | "shot-advanced"
+                | "notes-advanced"
+                | "search-more"
+                | "automation-advanced"
+        )
+    {
+        let open = disclosure_open(id, false);
+        disclosure_state().lock().unwrap().insert(id.into(), !open);
+        return Ok(());
+    }
+    for (prefix, unit) in [
+        ("box", "breadbox-sync.service"),
+        ("search", "breadmill.service"),
+    ] {
+        if action == "action" && id == format!("{prefix}-restart") {
+            return crate::service::action(unit, "restart");
+        }
+        if action == "action" && id == format!("{prefix}-logs") {
+            return crate::service::open_logs(unit);
+        }
+    }
+    if let Some(previous) = id.strip_prefix("box-name:") {
+        if let Some(name) = action.strip_prefix("input:") {
+            let name = name.trim();
+            let mut contexts = crate::breadbox::load();
+            if name.is_empty()
+                || name.contains(['\n', '\r'])
+                || contexts
+                    .iter()
+                    .any(|ctx| ctx.name == name && ctx.name != previous)
+            {
+                return Err("Choose a unique context name".into());
+            }
+            let context = contexts
+                .iter_mut()
+                .find(|ctx| ctx.name == previous)
+                .ok_or("This context has changed")?;
+            if context.name != "default" {
+                context.name = name.into();
+            }
+            return crate::breadbox::save(&contexts);
+        }
+    }
+    if action == "action"
+        && matches!(
+            id,
+            "shot-browse" | "search-roots-browse" | "search-excludes-browse"
+        )
+    {
+        let Some(path) = crate::util::choose_folder("Choose a folder")? else {
+            return Ok(());
+        };
+        if id == "shot-browse" {
+            let mut shot = crate::breadshot::load();
+            shot.save_dir = path;
+            return crate::breadshot::save(&shot);
+        }
+        let mut config = crate::breadsearch::load();
+        let folders = if id == "search-roots-browse" {
+            &mut config.index_roots
+        } else {
+            &mut config.index_excludes
+        };
+        if !folders.contains(&path) {
+            folders.push(path);
+        }
+        return crate::breadsearch::save(&config);
+    }
+    if let Some(css) = action.strip_prefix("input:").filter(|_| id == "css-all") {
+        return crate::breadbar::save_css(css).map(|_| ());
+    }
     if id == "font" {
         if let Some(index) = action
             .strip_prefix("seg:")
             .and_then(|v| v.parse::<usize>().ok())
         {
-            let fonts = [
-                "Varela Round",
-                "Outfit",
-                "Inter",
-                "Noto Sans",
-                "JetBrains Mono",
-            ];
+            let fonts = BAR_FONTS;
             let mut style = crate::breadbar::load();
             if let Some(font) = fonts.get(index) {
                 style.font_family = font.to_string();
@@ -6919,15 +7644,6 @@ fn desktop_action(id: &str, action: &str) -> Result<(), String> {
         crate::breadbar::save(&style)?;
         return Ok(());
     }
-    if id == "css" && action == "action" {
-        let editor = std::env::var("EDITOR").unwrap_or_else(|_| "nano".to_string());
-        return Command::new("kitty")
-            .args(["-e", &editor])
-            .arg(config_dir().join("breadbar/style.css"))
-            .spawn()
-            .map(|_| ())
-            .map_err(|error| error.to_string());
-    }
     if id == "shot-notify" && action == "toggle" {
         let mut shot = crate::breadshot::load();
         shot.silent = !shot.silent;
@@ -6945,7 +7661,7 @@ fn desktop_action(id: &str, action: &str) -> Result<(), String> {
             return crate::breadshot::save(&shot);
         }
     }
-    if action.starts_with("input:") {
+    if action.starts_with("input:") && matches!(id, "shot-timeout" | "shot-format") {
         let mut cfg = crate::breadshot::load();
         let text = action.trim_start_matches("input:").trim().to_string();
         match id {
@@ -6975,14 +7691,6 @@ fn desktop_action(id: &str, action: &str) -> Result<(), String> {
             .spawn()
             .map(|_| ())
             .map_err(|error| error.to_string());
-    }
-    if id == "css-all" && action.starts_with("input:") {
-        let css = action.trim_start_matches("input:");
-        if css.trim().is_empty() {
-            return Err("paste the style sheet first".into());
-        }
-        crate::breadbar::save_css(css)?;
-        return Ok(());
     }
     if id == "box-add" && action == "action" {
         let mut contexts = crate::breadbox::load();
@@ -7304,8 +8012,22 @@ fn notifications_action(id: &str, action: &str) -> Result<(), String> {
         };
         return crate::notifications::toggle(key);
     }
-    if action == "select" {
+    if action == "select" || action.starts_with("seg:") {
         if let Some(name) = id.strip_prefix("app:") {
+            // The dropdown lists every policy; the cycling writer is also
+            // kept for the older select control.
+            if let Some(index) = action
+                .strip_prefix("seg:")
+                .and_then(|index| index.parse::<usize>().ok())
+            {
+                return crate::notifications::set_app_policy(
+                    name,
+                    ["all", "banners", "history", "off"]
+                        .get(index)
+                        .copied()
+                        .ok_or("Unknown notification policy")?,
+                );
+            }
             return crate::notifications::cycle_app(name);
         }
     }
@@ -7323,7 +8045,52 @@ fn notifications_action(id: &str, action: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn startup_add_app(app: &str) -> Result<(), String> {
+    if !app.ends_with(".desktop")
+        || !app
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+    {
+        return Err("Enter an app id ending in .desktop".into());
+    }
+    let text = applications_dirs()
+        .iter()
+        .find_map(|dir| std::fs::read_to_string(dir.join(app)).ok())
+        .ok_or("No such app is installed")?;
+    let name = text
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("Name="))
+        .unwrap_or(app.trim_end_matches(".desktop"))
+        .to_string();
+    let mut rows = autostart_rows();
+    rows.push(AutostartRow {
+        command: format!("gtk-launch {app}"),
+        label: name,
+        enabled: true,
+    });
+    save_autostart_rows(&rows)?;
+    *startup_form()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner()) = None;
+    Ok(())
+}
+
 fn startup_action(id: &str, action: &str) -> Result<(), String> {
+    if id == "startup-unlock" && action == "confirmed" {
+        *startup_unlocked_cell().lock().unwrap() = true;
+        return Ok(());
+    }
+    if id == "startup-pick-app" {
+        if let Some(index) = action
+            .strip_prefix("seg:")
+            .and_then(|index| index.parse::<usize>().ok())
+        {
+            let apps = installed_apps();
+            let (desktop, _) = apps.get(index).ok_or("That app is no longer installed")?;
+            return startup_add_app(desktop);
+        }
+        return Ok(());
+    }
     if id == "startup-services" && action == "action" {
         let mut state = disclosure_state()
             .lock()
@@ -7335,8 +8102,11 @@ fn startup_action(id: &str, action: &str) -> Result<(), String> {
     if action == "action" && (id == "startup-add-app" || id == "startup-add-command") {
         *startup_form()
             .lock()
-            .unwrap_or_else(|error| error.into_inner()) =
-            Some(if id == "startup-add-app" { "app" } else { "command" });
+            .unwrap_or_else(|error| error.into_inner()) = Some(if id == "startup-add-app" {
+            "app"
+        } else {
+            "command"
+        });
         return Ok(());
     }
     if id == "startup-new-command" && action.starts_with("input:") {
@@ -7351,34 +8121,13 @@ fn startup_action(id: &str, action: &str) -> Result<(), String> {
             enabled: true,
         });
         save_autostart_rows(&rows)?;
-        *startup_form().lock().unwrap_or_else(|error| error.into_inner()) = None;
+        *startup_form()
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = None;
         return Ok(());
     }
     if id == "startup-new-app" && action.starts_with("input:") {
-        let app = action.trim_start_matches("input:").trim();
-        if !app.ends_with(".desktop")
-            || !app
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
-        {
-            return Err("Enter an app id ending in .desktop".into());
-        }
-        let text = std::fs::read_to_string(PathBuf::from("/usr/share/applications").join(app))
-            .map_err(|_| "No such app is installed".to_string())?;
-        let name = text
-            .lines()
-            .find_map(|line| line.trim().strip_prefix("Name="))
-            .unwrap_or(app.trim_end_matches(".desktop"))
-            .to_string();
-        let mut rows = autostart_rows();
-        rows.push(AutostartRow {
-            command: format!("gtk-launch {app}"),
-            label: name,
-            enabled: true,
-        });
-        save_autostart_rows(&rows)?;
-        *startup_form().lock().unwrap_or_else(|error| error.into_inner()) = None;
-        return Ok(());
+        return startup_add_app(action.trim_start_matches("input:").trim());
     }
     let Some(index) = id.strip_prefix("startup-json:") else {
         return Ok(());
@@ -7387,6 +8136,9 @@ fn startup_action(id: &str, action: &str) -> Result<(), String> {
     let mut rows = autostart_rows();
     let entry = rows.get_mut(index).ok_or("that startup entry is gone")?;
     if action == "toggle" {
+        if is_system_startup(&entry.command) && !startup_unlocked() {
+            return Err("Confirm changing desktop services first".into());
+        }
         entry.enabled = !entry.enabled;
         return save_autostart_rows(&rows);
     }
@@ -7426,7 +8178,28 @@ fn lock_action(id: &str, action: &str) -> Result<(), String> {
                 cfg.clock_format = crate::lock::clock_format(index == 1, seconds).into();
                 return crate::lock::save(&cfg);
             }
-            _ => return Ok(()),
+            "font" => {
+                let fonts = {
+                    let mut fonts: Vec<String> =
+                        LOCK_FONTS.iter().map(|font| font.to_string()).collect();
+                    if !fonts.contains(&cfg.font_family) {
+                        fonts.push(cfg.font_family.clone());
+                    }
+                    fonts
+                };
+                if let Some(font) = fonts.get(index) {
+                    cfg.font_family = font.clone();
+                    return crate::lock::save(&cfg);
+                }
+                return Ok(());
+            }
+            "fail-timeout" => {
+                cfg.fail_timeout_ms = *wait_values(cfg.fail_timeout_ms)
+                    .get(index)
+                    .ok_or("Unknown wait time")?;
+                return crate::lock::save(&cfg);
+            }
+            _ => {}
         }
     }
     if action == "toggle" && id == "seconds" {
@@ -7435,21 +8208,27 @@ fn lock_action(id: &str, action: &str) -> Result<(), String> {
         cfg.clock_format = crate::lock::clock_format(twelve, seconds).into();
         return crate::lock::save(&cfg);
     }
-    if action == "seg:" {
-        return Ok(());
-    }
-    if let Some(index) = action
-        .strip_prefix("seg:")
-        .and_then(|v| v.parse::<usize>().ok())
-    {
-        if id == "fail-timeout" {
-            cfg.fail_timeout_ms = match index {
-                0 => 0,
-                2 => 2000,
-                _ => 1000,
-            };
+    if action == "action" && id == "lock-browse" {
+        if let Some(path) = crate::util::choose_file("Choose a lock screen picture", "png")? {
+            cfg.background_path = path;
             return crate::lock::save(&cfg);
         }
+        return Ok(());
+    }
+    if action == "action" && id == "clock-reset" {
+        cfg.clock_format = "%H:%M".into();
+        return crate::lock::save(&cfg);
+    }
+    if let Some(format) = action
+        .strip_prefix("input:")
+        .filter(|_| id == "clock-custom")
+    {
+        let format = format.trim();
+        if format.is_empty() || format.contains(['\n', '\0']) {
+            return Err("Enter a clock format like %H:%M".into());
+        }
+        cfg.clock_format = format.into();
+        return crate::lock::save(&cfg);
     }
     if action == "toggle" && id == "background-blur" {
         cfg.background_blur = !cfg.background_blur;
@@ -7479,14 +8258,6 @@ fn lock_action(id: &str, action: &str) -> Result<(), String> {
             return spawn_editor(std::path::Path::new(path));
         }
         return Err("no example file is installed".into());
-    }
-    if action == "select" && id == "font" {
-        let current = LOCK_FONTS
-            .iter()
-            .position(|font| *font == cfg.font_family)
-            .unwrap_or(0);
-        cfg.font_family = LOCK_FONTS[(current + 1) % LOCK_FONTS.len()].into();
-        return crate::lock::save(&cfg);
     }
     Ok(())
 }
@@ -7521,6 +8292,29 @@ fn preferences_action(page: &str, id: &str, action: &str) -> Result<(), String> 
                 };
                 return crate::prefs::save(&prefs);
             }
+            if let Some(index) = action
+                .strip_prefix("seg:")
+                .and_then(|value| value.parse::<usize>().ok())
+            {
+                match id {
+                    "click-method" => {
+                        prefs.click_method = if index == 1 {
+                            "buttonareas"
+                        } else {
+                            "clickfinger"
+                        }
+                        .into();
+                        return crate::prefs::save(&prefs);
+                    }
+                    "follow-mouse" => {
+                        let (value, _) =
+                            FOLLOW_MOUSE_MODES.get(index).ok_or("Unknown focus mode")?;
+                        let number: i64 = value.parse().map_err(|_| "Unknown focus mode")?;
+                        return save_hypr_setting("follow_mouse", serde_json::json!(number));
+                    }
+                    _ => {}
+                }
+            }
         }
         "a11y" => {
             if action == "toggle" {
@@ -7529,7 +8323,11 @@ fn preferences_action(page: &str, id: &str, action: &str) -> Result<(), String> 
                     "reduce-motion" => prefs.reduce_motion = !prefs.reduce_motion,
                     "zoom" => {
                         let zoom = hypr_option("cursor:zoom_factor").unwrap_or(1.0);
-                        return set_zoom(if zoom > 1.0 { 1.0 } else { 2.0 });
+                        if zoom > 1.0 {
+                            *last_zoom().lock().unwrap() = zoom as f64;
+                            return set_zoom(1.0);
+                        }
+                        return set_zoom(last_zoom().lock().unwrap().max(1.5));
                     }
                     "orca" => {
                         let running = Command::new("pgrep")
@@ -7537,6 +8335,9 @@ fn preferences_action(page: &str, id: &str, action: &str) -> Result<(), String> 
                             .output()
                             .map(|out| out.status.success())
                             .unwrap_or(false);
+                        if !running && !crate::util::command_exists("orca") {
+                            crate::updates::pacman_install(&["orca".into()])?;
+                        }
                         let mut command = Command::new("orca");
                         if running {
                             command.arg("--quit");
@@ -7556,9 +8357,13 @@ fn preferences_action(page: &str, id: &str, action: &str) -> Result<(), String> 
                     .map(|_| ())
                     .map_err(|error| error.to_string());
             }
+            if action == "action" && id == "kmag-install" {
+                return crate::updates::pacman_install(&["kmag".into()]);
+            }
             if id == "zoom-level" {
                 if let Some(value) = action.strip_prefix("slider:") {
                     let factor: f64 = value.parse().map_err(|_| "bad zoom".to_string())?;
+                    *last_zoom().lock().unwrap() = factor;
                     return set_zoom(factor);
                 }
             }
@@ -7888,7 +8693,8 @@ fn firmware() -> Page {
         "Firmware",
         "Updates for the computer itself: the BIOS, camera, dock and other parts that support it.",
     );
-    let devices = crate::updates::firmware();
+    let result = crate::updates::firmware();
+    let devices = result.as_deref().unwrap_or_default();
     let regular: Vec<&crate::updates::Firmware> = devices
         .iter()
         .filter(|device| !device.security_database)
@@ -7898,7 +8704,12 @@ fn firmware() -> Page {
         .filter(|device| device.security_database)
         .collect();
     let mut block = group("Device firmware");
-    if devices.is_empty() {
+    if let Err(error) = &result {
+        block.rows.push(row(
+            "hint",
+            &format!("Couldn't check firmware devices: {error}"),
+        ));
+    } else if regular.is_empty() {
         block.rows.push(Row {
             kind: "hint".into(),
             id: "firmware-none".into(),
@@ -7940,6 +8751,7 @@ fn firmware() -> Page {
         id: "firmware-check".into(),
         label: "Check for firmware updates".into(),
         action: "Check".into(),
+        enabled: command_exists("fwupdmgr"),
         ..Row::default()
     });
     if !devices.is_empty() {
@@ -7962,12 +8774,13 @@ fn channel() -> Page {
         "Update channel",
         "How new the bread apps you get are. Nothing changes until you update.",
     );
-    let current = crate::updates::track().unwrap_or_else(|_| "stable".into());
+    let current = crate::updates::track();
     let options = vec!["Stable".into(), "Beta".into(), "Development".into()];
-    let selected = match current.as_str() {
-        "beta" => 1,
-        "dev" => 2,
-        _ => 0,
+    let selected = match current.as_deref() {
+        Ok("stable") => 0,
+        Ok("beta") => 1,
+        Ok("dev") => 2,
+        _ => -1,
     };
     let blurb = match selected {
         1 => "Releases being tested before they become stable.",
@@ -7975,7 +8788,10 @@ fn channel() -> Page {
         _ => "Finished releases. The safest choice.",
     };
     let mut block = group("Bread apps channel");
-    block.hint = blurb.into();
+    block.hint = current
+        .as_ref()
+        .map(|_| blurb.into())
+        .unwrap_or_else(|error| format!("Couldn't read the update channel: {error}"));
     block.rows = vec![
         Row {
             kind: "seg".into(),
@@ -7990,6 +8806,7 @@ fn channel() -> Page {
             id: "channel-update".into(),
             label: "Update bread apps now".into(),
             action: "Update".into(),
+            enabled: command_exists("bakery"),
             ..Row::default()
         },
     ];
@@ -8137,7 +8954,8 @@ fn getapps() -> Page {
 
 fn getapps_action(id: &str, action: &str) -> Result<(), String> {
     if id == "app-category" {
-        if let Some((query, _)) = action.strip_prefix("chip:")
+        if let Some((query, _)) = action
+            .strip_prefix("chip:")
             .and_then(|value| value.parse::<usize>().ok())
             .and_then(|index| APP_CATEGORIES.get(index))
         {
@@ -8196,6 +9014,36 @@ fn search_apps(query: &str) {
 
 // --------------------------------------------------------------------- desktop
 
+const BAR_FONTS: [&str; 5] = [
+    "Varela Round",
+    "Outfit",
+    "Inter",
+    "Noto Sans",
+    "JetBrains Mono",
+];
+
+fn disclosure_row(id: &str, label: &str) -> Row {
+    Row {
+        kind: "disclosure".into(),
+        ..button(
+            id,
+            label,
+            if disclosure_open(id, false) {
+                "Hide"
+            } else {
+                "Show"
+            },
+        )
+    }
+}
+
+fn desktop_disclosure(rows: &mut Vec<Row>, after: usize, id: &str, label: &str) {
+    if !disclosure_open(id, false) {
+        rows.truncate(after);
+    }
+    rows.insert(after, disclosure_row(id, label));
+}
+
 fn desktop() -> Page {
     let mut p = page(
         "desktop",
@@ -8205,21 +9053,18 @@ fn desktop() -> Page {
     );
 
     let bar_style = crate::breadbar::load();
-    let fonts = [
-        "Varela Round",
-        "Outfit",
-        "Inter",
-        "Noto Sans",
-        "JetBrains Mono",
-    ];
+    let mut fonts: Vec<String> = BAR_FONTS.iter().map(|font| font.to_string()).collect();
+    if !fonts.contains(&bar_style.font_family) {
+        fonts.push(bar_style.font_family.clone());
+    }
     let mut bar = group("Bar");
     bar.rows = vec![
         Row {
-            kind: "select".into(),
+            kind: "choice".into(),
             id: "font".into(),
             label: "Font".into(),
             value: bar_style.font_family.clone(),
-            options: fonts.iter().map(|f| f.to_string()).collect(),
+            options: fonts.clone(),
             selected: fonts
                 .iter()
                 .position(|f| *f == bar_style.font_family)
@@ -8308,29 +9153,22 @@ fn desktop() -> Page {
             ..Row::default()
         },
     ];
+    desktop_disclosure(&mut bar.rows, 4, "bar-shape", "Shape and spacing");
     p = p.push(bar);
 
     let mut style = group("Bar style sheet");
     style.hint = "The CSS file behind the settings above, for changes they don't cover.".into();
-    style.rows = vec![
-        Row {
-            kind: "line".into(),
-            id: "css".into(),
-            label: "Edit the CSS".into(),
-            hint: "~/.config/breadbar/style.css".into(),
-            action: "Edit".into(),
-            ..Row::default()
-        },
-        Row {
-            kind: "input".into(),
+    style.rows = vec![disclosure_row("css", "Edit the CSS")];
+    if disclosure_open("css", false) {
+        style.rows.push(Row {
+            kind: "multiline".into(),
             id: "css-all".into(),
             label: "Replace the whole style sheet".into(),
-            hint: "Paste CSS and press Save. Comments and rules outside the settings above are kept when they are left out.".into(),
-            value: String::new(),
-            action: "Save".into(),
+            value: crate::breadbar::get_css(),
+            action: "Save CSS".into(),
             ..Row::default()
-        },
-    ];
+        });
+    }
     p = p.push(style);
 
     let contexts = crate::breadbox::load();
@@ -8363,6 +9201,14 @@ fn desktop() -> Page {
         });
         if ctx.name != "default" {
             launcher.rows.push(Row {
+                kind: "input".into(),
+                id: format!("box-name:{}", ctx.name),
+                label: "Context name".into(),
+                value: ctx.name.clone(),
+                action: "Save".into(),
+                ..Row::default()
+            });
+            launcher.rows.push(Row {
                 kind: "line".into(),
                 id: format!("box-remove:{}", ctx.name),
                 label: format!("Remove the {} list", ctx.name),
@@ -8393,6 +9239,10 @@ fn desktop() -> Page {
         },
         ..Row::default()
     });
+    launcher.rows.extend([
+        button("box-restart", "Launcher app list sync", "Restart"),
+        button("box-logs", "Launcher app list sync", "Logs"),
+    ]);
     p = p.push(launcher);
 
     let mut shots = group("Screenshots");
@@ -8406,6 +9256,7 @@ fn desktop() -> Page {
             action: "Save".into(),
             ..Row::default()
         },
+        button("shot-browse", "Screenshot folder", "Browse"),
         toggle(
             "shot-notify",
             "Show a notification",
@@ -8430,7 +9281,9 @@ fn desktop() -> Page {
             kind: "input".into(),
             id: "shot-format".into(),
             label: "File name".into(),
-            hint: "Looks like 2026-11-17-143000_breadshot.png".into(),
+            hint: run("date", &[&format!("+{}_breadshot.png", shot.date_format)])
+                .map(|value| format!("Looks like {}", value.trim()))
+                .unwrap_or_default(),
             value: shot.date_format.clone(),
             action: "Save".into(),
             ..Row::default()
@@ -8443,13 +9296,19 @@ fn desktop() -> Page {
             action: "Take one".into(),
             ..Row::default()
         },
-        Row {
-            kind: "disclosure".into(),
-            id: "shot-advanced".into(),
-            label: "Advanced".into(),
-            ..Row::default()
-        },
     ];
+    // Keep the screenshot and Keyboard entry points visible above Advanced.
+    let take = shots.rows.pop().unwrap();
+    shots.rows.insert(4, take);
+    shots.rows.insert(
+        5,
+        button(
+            "shot-keyboard",
+            "Edit screenshot shortcuts in Keyboard",
+            "open:keyboard",
+        ),
+    );
+    desktop_disclosure(&mut shots.rows, 6, "shot-advanced", "Advanced");
     for (shortcut, command) in crate::breadshot::binds() {
         shots.rows.push(Row {
             kind: "value".into(),
@@ -8505,7 +9364,7 @@ fn desktop() -> Page {
             ..Row::default()
         },
         Row {
-            kind: "select".into(),
+            kind: "choice".into(),
             id: "notes-type".into(),
             label: "New notes start as".into(),
             value: capitalise(&pad.default_type),
@@ -8540,113 +9399,119 @@ fn desktop() -> Page {
             ..Row::default()
         },
     ];
+    notes.rows.push(disclosure_row("notes-advanced", "More"));
     p = p.push(notes);
 
-    let mut model = group("Notes model");
-    model.hint = "Local model that sorts notes into a type.".into();
-    model.rows = vec![
-        toggle("notes-ollama", "Use Ollama", "", pad.ollama_enabled),
-        Row {
-            kind: "input".into(),
-            id: "notes-endpoint".into(),
-            label: "Ollama address".into(),
-            value: pad.ollama_endpoint.clone(),
-            action: "Save".into(),
-            ..Row::default()
-        },
-        Row {
-            kind: "input".into(),
-            id: "notes-model".into(),
-            label: "Ollama model".into(),
-            value: pad.ollama_model.clone(),
-            action: "Save".into(),
-            ..Row::default()
-        },
-        Row {
-            kind: "input".into(),
-            id: "notes-confidence".into(),
-            label: "Minimum confidence".into(),
-            value: format!("{:.2}", pad.ollama_confidence_threshold),
-            action: "Save".into(),
-            ..Row::default()
-        },
-        Row {
-            kind: "input".into(),
-            id: "notes-model-path".into(),
-            label: "Model file".into(),
-            value: pad.model_path.clone(),
-            action: "Save".into(),
-            ..Row::default()
-        },
-        Row {
-            kind: "input".into(),
-            id: "notes-tokenizer".into(),
-            label: "Tokenizer file".into(),
-            value: pad.tokenizer_path.clone(),
-            action: "Save".into(),
-            ..Row::default()
-        },
-    ];
-    p = p.push(model);
+    if disclosure_open("notes-advanced", false) {
+        let mut model = group("Notes model");
+        model.hint = "Local model that sorts notes into a type.".into();
+        model.rows = vec![
+            toggle("notes-ollama", "Use Ollama", "", pad.ollama_enabled),
+            Row {
+                kind: "input".into(),
+                id: "notes-endpoint".into(),
+                label: "Ollama address".into(),
+                value: pad.ollama_endpoint.clone(),
+                action: "Save".into(),
+                ..Row::default()
+            },
+            Row {
+                kind: "input".into(),
+                id: "notes-model".into(),
+                label: "Ollama model".into(),
+                value: pad.ollama_model.clone(),
+                action: "Save".into(),
+                ..Row::default()
+            },
+            Row {
+                kind: "input".into(),
+                id: "notes-confidence".into(),
+                label: "Minimum confidence".into(),
+                value: format!("{:.2}", pad.ollama_confidence_threshold),
+                action: "Save".into(),
+                ..Row::default()
+            },
+            Row {
+                kind: "input".into(),
+                id: "notes-model-path".into(),
+                label: "Model file".into(),
+                value: pad.model_path.clone(),
+                action: "Save".into(),
+                ..Row::default()
+            },
+            Row {
+                kind: "input".into(),
+                id: "notes-tokenizer".into(),
+                label: "Tokenizer file".into(),
+                value: pad.tokenizer_path.clone(),
+                action: "Save".into(),
+                ..Row::default()
+            },
+        ];
+        p = p.push(model);
 
-    let mut reminders = group("Reminders");
-    reminders.rows = vec![
-        Row {
-            kind: "input".into(),
-            id: "notes-morning".into(),
-            label: "Tomorrow morning means".into(),
-            hint: "24-hour time, like 08:00.".into(),
-            value: pad.reminders_default_morning.clone(),
-            action: "Save".into(),
-            ..Row::default()
-        },
-        Row {
-            kind: "input".into(),
-            id: "notes-grace".into(),
-            label: "Count as missed after (minutes)".into(),
-            value: pad.reminders_missed_grace_minutes.to_string(),
-            action: "Save".into(),
-            ..Row::default()
-        },
-    ];
-    p = p.push(reminders);
+        let mut reminders = group("Reminders");
+        reminders.rows = vec![
+            Row {
+                kind: "input".into(),
+                id: "notes-morning".into(),
+                label: "Tomorrow morning means".into(),
+                hint: "24-hour time, like 08:00.".into(),
+                value: pad.reminders_default_morning.clone(),
+                action: "Save".into(),
+                ..Row::default()
+            },
+            Row {
+                kind: "input".into(),
+                id: "notes-grace".into(),
+                label: "Count as missed after (minutes)".into(),
+                value: pad.reminders_missed_grace_minutes.to_string(),
+                action: "Save".into(),
+                ..Row::default()
+            },
+        ];
+        p = p.push(reminders);
 
-    let mut calendar = group("Calendar");
-    calendar.hint = "Notes with a date show up here, and on the bar.".into();
-    calendar.rows = vec![
-        toggle(
-            "notes-calendar",
-            "Connect a calendar",
-            "",
-            pad.calendar_enabled,
-        ),
-        Row {
-            kind: "input".into(),
-            id: "notes-cal-url".into(),
-            label: "Calendar address".into(),
-            value: pad.calendar_url.clone(),
-            action: "Save".into(),
-            ..Row::default()
-        },
-        Row {
-            kind: "input".into(),
-            id: "notes-cal-user".into(),
-            label: "Username".into(),
-            value: pad.calendar_username.clone(),
-            action: "Save".into(),
-            ..Row::default()
-        },
-        Row {
-            kind: "input".into(),
-            id: "notes-cal-password".into(),
-            label: "Password".into(),
-            hint: "Leave empty to keep the saved one.".into(),
-            value: String::new(),
-            action: "Save".into(),
-            ..Row::default()
-        },
-    ];
-    p = p.push(calendar);
+        let mut calendar = group("Calendar");
+        calendar.hint = "Notes with a date show up here, and on the bar.".into();
+        calendar.rows = vec![
+            toggle(
+                "notes-calendar",
+                "Connect a calendar",
+                "",
+                pad.calendar_enabled,
+            ),
+            Row {
+                kind: "input".into(),
+                id: "notes-cal-url".into(),
+                label: "Calendar address".into(),
+                value: pad.calendar_url.clone(),
+                action: "Save".into(),
+                ..Row::default()
+            },
+            Row {
+                kind: "input".into(),
+                id: "notes-cal-user".into(),
+                label: "Username".into(),
+                value: pad.calendar_username.clone(),
+                action: "Save".into(),
+                ..Row::default()
+            },
+            Row {
+                kind: "input".into(),
+                id: "notes-cal-password".into(),
+                label: "Password".into(),
+                hint: "Leave empty to keep the saved one.".into(),
+                value: String::new(),
+                action: "Save".into(),
+                ..Row::default()
+            },
+        ];
+        if !pad.calendar_enabled {
+            calendar.rows.truncate(1);
+        }
+        p = p.push(calendar);
+    }
 
     let search_cfg = crate::breadsearch::load();
     let mut search = group("File search");
@@ -8678,6 +9543,12 @@ fn desktop() -> Page {
         action: "Save".into(),
         ..Row::default()
     });
+    search.rows.push(button(
+        "search-roots-browse",
+        "Add a folder to search",
+        "Browse",
+    ));
+    let search_basic = search.rows.len();
     search.rows.push(Row {
         kind: "input".into(),
         id: "search-excludes".into(),
@@ -8687,6 +9558,11 @@ fn desktop() -> Page {
         action: "Save".into(),
         ..Row::default()
     });
+    search.rows.push(button(
+        "search-excludes-browse",
+        "Add a folder to skip",
+        "Browse",
+    ));
     search.rows.push(Row {
         kind: "input".into(),
         id: "search-extensions".into(),
@@ -8697,7 +9573,7 @@ fn desktop() -> Page {
         ..Row::default()
     });
     search.rows.push(Row {
-        kind: "select".into(),
+        kind: "choice".into(),
         id: "search-backend".into(),
         label: "Speed up with".into(),
         hint: "Which chip does the indexing work.".into(),
@@ -8756,6 +9632,11 @@ fn desktop() -> Page {
         },
         ..Row::default()
     });
+    search.rows.extend([
+        button("search-restart", "Search indexer", "Restart"),
+        button("search-logs", "Search indexer", "Logs"),
+    ]);
+    desktop_disclosure(&mut search.rows, search_basic, "search-more", "More");
     p = p.push(search);
 
     let mut auto = group("Automations");
@@ -8774,78 +9655,87 @@ fn desktop() -> Page {
             ..Row::default()
         },
     ];
+    auto.rows
+        .push(disclosure_row("automation-advanced", "Advanced"));
+    auto.rows.push(button(
+        "automation-settings",
+        "All automation settings",
+        "open:bread",
+    ));
     p = p.push(auto);
 
-    let mut daemon = group("Daemon");
-    daemon.rows = vec![
-        toggle("breadd", "Run in the background", "", true),
-        Row {
+    if disclosure_open("automation-advanced", false) {
+        let mut daemon = group("Daemon");
+        daemon.rows = vec![
+            toggle("breadd", "Run in the background", "", true),
+            Row {
+                kind: "line".into(),
+                id: "breadd-restart".into(),
+                label: "Restart the daemon".into(),
+                hint: "Reloads every module and rule.".into(),
+                action: "Restart".into(),
+                ..Row::default()
+            },
+        ];
+        p = p.push(daemon);
+
+        let mut lua = group("Lua");
+        lua.rows = vec![Row {
             kind: "line".into(),
-            id: "breadd-restart".into(),
-            label: "Restart the daemon".into(),
-            hint: "Reloads every module and rule.".into(),
-            action: "Restart".into(),
+            id: "lua-entry".into(),
+            label: "Entry point".into(),
+            hint: "~/.config/bread/init.lua".into(),
+            action: "Edit".into(),
             ..Row::default()
-        },
-    ];
-    p = p.push(daemon);
+        }];
+        p = p.push(lua);
 
-    let mut lua = group("Lua");
-    lua.rows = vec![Row {
-        kind: "line".into(),
-        id: "lua-entry".into(),
-        label: "Entry point".into(),
-        hint: "~/.config/bread/init.lua".into(),
-        action: "Edit".into(),
-        ..Row::default()
-    }];
-    p = p.push(lua);
+        let mut modules = group("Modules");
+        modules.rows = vec![Row {
+            kind: "line".into(),
+            id: "modules".into(),
+            label: "Loaded modules".into(),
+            hint: "From ~/.config/bread/modules".into(),
+            action: "Open".into(),
+            ..Row::default()
+        }];
+        p = p.push(modules);
 
-    let mut modules = group("Modules");
-    modules.rows = vec![Row {
-        kind: "line".into(),
-        id: "modules".into(),
-        label: "Loaded modules".into(),
-        hint: "From ~/.config/bread/modules".into(),
-        action: "Open".into(),
-        ..Row::default()
-    }];
-    p = p.push(modules);
+        let mut adapters = group("Adapters");
+        adapters.rows = vec![
+            toggle("adapter-hyprland", "Hyprland", "", true),
+            toggle("adapter-udev", "Devices", "", true),
+            toggle("adapter-power", "Power", "", true),
+            toggle("adapter-network", "Network", "", true),
+            toggle("adapter-bluetooth", "Bluetooth", "", true),
+        ];
+        p = p.push(adapters);
 
-    let mut adapters = group("Adapters");
-    adapters.rows = vec![
-        toggle("adapter-hyprland", "Hyprland", "", true),
-        toggle("adapter-udev", "Devices", "", true),
-        toggle("adapter-power", "Power", "", true),
-        toggle("adapter-network", "Network", "", true),
-        toggle("adapter-bluetooth", "Bluetooth", "", true),
-    ];
-    p = p.push(adapters);
+        let mut events = group("Events");
+        events.rows = vec![Row {
+            kind: "select".into(),
+            id: "dedup".into(),
+            label: "Ignore repeats within".into(),
+            value: "250 ms".into(),
+            options: vec![
+                "100 ms".into(),
+                "250 ms".into(),
+                "500 ms".into(),
+                "1 s".into(),
+            ],
+            ..Row::default()
+        }];
+        p = p.push(events);
 
-    let mut events = group("Events");
-    events.rows = vec![Row {
-        kind: "select".into(),
-        id: "dedup".into(),
-        label: "Ignore repeats within".into(),
-        value: "250 ms".into(),
-        options: vec![
-            "100 ms".into(),
-            "250 ms".into(),
-            "500 ms".into(),
-            "1 s".into(),
-        ],
-        ..Row::default()
-    }];
-    p = p.push(events);
-
-    let mut notifications = group("Notifications");
-    notifications.rows = vec![toggle(
-        "breadd-notify",
-        "Show a desktop notification",
-        "When an automation runs.",
-        false,
-    )];
-    p = p.push(notifications);
+        let mut notifications = group("Notifications");
+        notifications.rows = vec![toggle(
+            "breadd-notify",
+            "Show a desktop notification",
+            "When an automation runs.",
+            false,
+        )];
+        p = p.push(notifications);
+    }
 
     let mut help = group("Help");
     help.hint = "How the desktop fits together, and where to ask.".into();
@@ -8892,62 +9782,36 @@ fn keyboard() -> Page {
         "Keyboard",
         "Layouts, shortcuts and input methods.",
     );
-    let layout = run("hyprctl", &["getoption", "input:kb_layout"])
-        .and_then(|s| s.strip_prefix("str: ").map(|v| v.trim().to_string()))
-        .unwrap_or_else(|| "us".into());
-    p = p.rows(
-        "Input method",
-        vec![Row {
-            kind: "line".into(),
-            id: "link-ime".into(),
-            label: "Type in Japanese, Korean or Chinese".into(),
-            hint: "Installs and switches input methods.".into(),
-            action: "open:ime".into(),
-            ..Row::default()
-        }],
-    );
+    let layout = configured_keyboard_layout();
+    let choices = keyboard_layout_choices(&layout);
     p = p.rows(
         "Keyboard layout",
         vec![Row {
-            kind: "select".into(),
+            kind: "choice".into(),
             id: "layout".into(),
             label: "Keyboard layout".into(),
-            value: layout_label(&layout),
-            options: vec![
-                "English (US)".into(),
-                "English (UK)".into(),
-                "German".into(),
-                "French".into(),
-                "Spanish".into(),
-                "Dvorak".into(),
-            ],
+            options: choices.iter().map(|(_, label)| (*label).into()).collect(),
+            selected: choices
+                .iter()
+                .position(|(code, _)| *code == layout)
+                .unwrap_or_default() as i32,
             ..Row::default()
         }],
     );
 
-    let mut keys = group("Shortcuts");
-    keys.hint = "Every shortcut on this computer, grouped by what it does.".into();
-    // The shipping page filters this table by category. Here the shortcuts are
-    // one list, so there is no filter control: an inert chip row (there used to
-    // be two, drawn twice and wired to nothing) is worse than none.
-    keys.rows = keybind_rows()
-        .into_iter()
-        .chain(std::iter::once(Row {
-            kind: "input".into(),
-            id: "bind-add".into(),
-            label: "Add a shortcut".into(),
-            hint: "Label | KEY | command, like Files | SUPER E | breadbox".into(),
-            value: String::new(),
-            action: "Add".into(),
-            ..Row::default()
-        }))
-        .collect();
-    p = p.push(keys);
+    p.blocks.extend(crate::shortcuts::blocks());
 
     let ime_status = crate::ime::status();
     let mut ime = group("Input method");
     ime.hint = "Type Japanese, Chinese or Korean with an input method.".into();
     ime.rows = vec![
+        Row {
+            kind: "line".into(),
+            id: "link-ime".into(),
+            label: "Input method settings".into(),
+            action: "open:ime".into(),
+            ..Row::default()
+        },
         toggle(
             "ime-enabled",
             "Use an input method",
@@ -8998,88 +9862,6 @@ fn keyboard() -> Page {
         });
     }
     p.rows("Packages", package_rows)
-}
-
-fn layout_label(code: &str) -> String {
-    match code.split(',').next().unwrap_or(code) {
-        "us" => "English (US)",
-        "gb" => "English (UK)",
-        "de" => "German",
-        "fr" => "French",
-        "es" => "Spanish",
-        "dvorak" => "Dvorak",
-        _ => code,
-    }
-    .into()
-}
-
-fn keybind_rows() -> Vec<Row> {
-    let path = config_dir().join("hypr/binds.json");
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return vec![Row {
-            kind: "hint".into(),
-            id: "no-binds".into(),
-            label: "No shortcuts set up.".into(),
-            ..Row::default()
-        }];
-    };
-    let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) else {
-        return Vec::new();
-    };
-    let Some(items) = json.get("bindings").and_then(|b| b.as_array()) else {
-        return Vec::new();
-    };
-    items
-        .iter()
-        .filter_map(|b| {
-            let label = b.get("label").and_then(|v| v.as_str())?;
-            let key = b.get("key").and_then(|v| v.as_str()).unwrap_or("");
-            let mods = b
-                .get("mods")
-                .and_then(|v| v.as_array())
-                .map(|m| {
-                    m.iter()
-                        .filter_map(|v| v.as_str())
-                        .collect::<Vec<_>>()
-                        .join(" ")
-                })
-                .unwrap_or_default();
-            let keys = format!("{mods} {key}").trim().to_uppercase();
-            Some((
-                label.to_string(),
-                Row {
-                    kind: "input".into(),
-                    id: format!("bind-key:{label}"),
-                    label: label.into(),
-                    hint: format!("{keys} · type a new key and press Enter"),
-                    value: key.to_string(),
-                    action: "Set".into(),
-                    ..Row::default()
-                },
-                Row {
-                    kind: "input".into(),
-                    id: format!("bind-mods:{label}"),
-                    label: "Modifiers".into(),
-                    hint: "SUPER, SUPER SHIFT, or empty for none.".into(),
-                    value: mods.to_uppercase(),
-                    action: "Save".into(),
-                    ..Row::default()
-                },
-                Row {
-                    kind: "line".into(),
-                    id: format!("bind-remove:{label}"),
-                    label: "Remove shortcut".into(),
-                    action: "Remove".into(),
-                    ..Row::default()
-                },
-            ))
-        })
-        .flat_map(|(_, key, mods, remove)| [key, mods, remove])
-        .collect()
-}
-
-pub fn to_blocks(page: Page) -> Vec<crate::SpecBlock> {
-    spec_blocks(page.blocks)
 }
 
 /// Turns page data into Slint models, moving strings and vectors instead of
@@ -9376,12 +10158,20 @@ fn dispatch_action(page: &str, block: usize, row: usize, action: &str, current: 
         let error = (|| -> Result<(), String> {
             if let Some(name) = id.strip_prefix("printer:") {
                 if action_name == "action" {
-                    let out = Command::new("lpoptions")
+                    // System default, not this user's lpoptions override;
+                    // lpadmin needs privilege, so fall back to pkexec.
+                    let out = Command::new("lpadmin")
                         .args(["-d", name])
                         .output()
                         .map_err(|error| error.to_string())?;
                     if !out.status.success() {
-                        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+                        let out = Command::new("pkexec")
+                            .args(["lpadmin", "-d", name])
+                            .output()
+                            .map_err(|error| error.to_string())?;
+                        if !out.status.success() {
+                            return Err(crate::util::fail_output(&out, "lpadmin"));
+                        }
                     }
                 }
                 return Ok(());
@@ -9428,7 +10218,12 @@ fn dispatch_action(page: &str, block: usize, row: usize, action: &str, current: 
                 }
                 return add_printer(&name, &uri);
             }
-            if (id == "find" || id == "printer-settings") && action_name == "action" {
+            if id == "printer-address" && action_name == "action" {
+                let open = disclosure_open(&id, false);
+                disclosure_state().lock().unwrap().insert(id.clone(), !open);
+                return Ok(());
+            }
+            if id == "find" && action_name == "action" {
                 Command::new("system-config-printer")
                     .spawn()
                     .map(|_| ())
@@ -9689,18 +10484,19 @@ fn dispatch_action(page: &str, block: usize, row: usize, action: &str, current: 
         }
         return reloaded;
     }
-    if matches!(page, "snapshots" | "backup") {
+    if matches!(page, "snapshots" | "backup" | "restore" | "restorehub") {
         let id = current
             .blocks
             .get(block)
             .and_then(|b| b.rows.get(row))
             .map(|r| r.id.clone())
             .unwrap_or_default();
-        let error = backup_action(&id, action).err();
+        let status = backup_panel_action(&id, action);
         let mut reloaded = load(page);
-        if let Some(message) = error {
-            reloaded.status = message;
-        }
+        reloaded.status = match status {
+            Ok(message) => message.unwrap_or_default(),
+            Err(message) => message,
+        };
         return reloaded;
     }
     if page == "power" {
@@ -9770,20 +10566,6 @@ fn dispatch_action(page: &str, block: usize, row: usize, action: &str, current: 
         let mut reloaded = load(page);
         if let Some(message) = error {
             reloaded.status = format!("Could not apply that setting: {message}");
-        }
-        return reloaded;
-    }
-    if page == "restore" {
-        let id = current
-            .blocks
-            .get(block)
-            .and_then(|b| b.rows.get(row))
-            .map(|r| r.id.clone())
-            .unwrap_or_default();
-        let error = backup_action(&id, action).err();
-        let mut reloaded = load(page);
-        if let Some(message) = error {
-            reloaded.status = format!("Could not change the backup: {message}");
         }
         return reloaded;
     }
@@ -9923,6 +10705,23 @@ fn dispatch_action(page: &str, block: usize, row: usize, action: &str, current: 
 /// block's current value to decide which way to switch.
 pub fn apply_block_action(page: &str, block: usize, action: &str) -> Page {
     let current = load(page);
+    if page == "updates" && action == "again" {
+        return current;
+    }
+    if page == "bluetooth"
+        && action == "action"
+        && current
+            .blocks
+            .get(block)
+            .is_some_and(|hero| hero.kind == "hero" && hero.on)
+    {
+        let status = bluetooth_action("add-device", action, false);
+        let mut reloaded = load(page);
+        if let Err(error) = status {
+            reloaded.status = error;
+        }
+        return reloaded;
+    }
     if page == "updates" && action == "action" {
         return dispatch_action(page, block, usize::MAX, action, current);
     }
@@ -10087,11 +10886,40 @@ mod action_tests {
     }
 
     #[test]
-    fn keyboard_layouts_cycle_through_the_list() {
-        assert_eq!(super::next_layout("us"), "gb");
-        assert_eq!(super::next_layout("gb,us"), "de");
-        assert_eq!(super::next_layout("dvorak"), "us");
-        assert_eq!(super::next_layout("unknown"), "gb");
+    fn keyboard_layout_choices_keep_the_configured_custom_value() {
+        let options = super::keyboard_layout_choices("gb,us");
+        assert!(options.contains(&("gb", "English (UK)")));
+        assert_eq!(options.last(), Some(&("gb,us", "gb,us")));
+        assert_eq!(
+            super::keyboard_layout_choices("us").len(),
+            super::KEYBOARD_LAYOUTS.len()
+        );
+    }
+
+    #[test]
+    fn timeout_choices_keep_the_configured_custom_value() {
+        assert_eq!(super::timeout_options(300).len(), 7);
+        assert_eq!(
+            super::timeout_options(470).last().map(String::as_str),
+            Some("470 seconds")
+        );
+    }
+
+    #[test]
+    fn locale_choice_moves_every_regional_key_together() {
+        let args = super::locale_args("en_GB.UTF-8", "en_AU.UTF-8");
+        assert_eq!(args[0], "LANG=en_GB.UTF-8");
+        for key in ["LC_TIME", "LC_NUMERIC", "LC_MONETARY", "LC_MEASUREMENT"] {
+            assert_eq!(
+                args.iter()
+                    .filter(|arg| arg.starts_with(&format!("{key}=")))
+                    .count(),
+                1
+            );
+            assert!(args
+                .iter()
+                .all(|arg| !arg.starts_with(&format!("{key}=")) || arg.ends_with("en_AU.UTF-8")));
+        }
     }
 
     #[test]
@@ -10243,9 +11071,9 @@ mod link_tests {
             linked.push(&part[..end]);
         }
         for target in &linked {
-            // Home and About are built in main.rs.
+            // Home, Appearance and About are custom pages built in main.rs.
             assert!(
-                ids.contains(*target) || matches!(*target, "home" | "about"),
+                ids.contains(*target) || matches!(*target, "home" | "appearance" | "about"),
                 "open:{target} has no page"
             );
         }

@@ -59,6 +59,19 @@ pub fn toggle(key: &str) -> Result<(), String> {
     save(&preferences)
 }
 
+pub fn set_app_policy(name: &str, policy: &str) -> Result<(), String> {
+    if !["all", "banners", "history", "off"].contains(&policy) {
+        return Err("unknown notification policy".into());
+    }
+    let mut preferences = load()?;
+    let apps = preferences
+        .get_mut("apps")
+        .and_then(Value::as_object_mut)
+        .ok_or("notification settings have no apps map")?;
+    apps.insert(name.to_string(), Value::String(policy.into()));
+    save(&preferences)
+}
+
 pub fn cycle_app(name: &str) -> Result<(), String> {
     let mut preferences = load()?;
     let apps = preferences

@@ -44,6 +44,37 @@ pub fn command_exists(name: &str) -> bool {
     })
 }
 
+pub fn choose_folder(title: &str) -> Result<Option<String>, String> {
+    choose("--directory", title, None)
+}
+
+pub fn choose_file(title: &str, extension: &str) -> Result<Option<String>, String> {
+    choose(
+        "--file-selection",
+        title,
+        Some(&format!("--file-filter=Supported files | *.{extension}")),
+    )
+}
+
+fn choose(mode: &str, title: &str, filter: Option<&str>) -> Result<Option<String>, String> {
+    let mut command = Command::new("zenity");
+    command.args([mode, "--title", title]);
+    if let Some(filter) = filter {
+        command.arg(filter);
+    }
+    let output = command.output().map_err(|error| {
+        format!("Could not open the file picker ({error}). Enter the path instead.")
+    })?;
+    if output.status.code() == Some(1) && output.stderr.is_empty() {
+        return Ok(None);
+    }
+    if !output.status.success() {
+        return Err(fail_output(&output, "Choosing a file"));
+    }
+    let path = String::from_utf8(output.stdout).map_err(|_| "The chosen path is not UTF-8")?;
+    Ok(Some(path.trim_end_matches('\n').into()))
+}
+
 pub fn pacman_installed(pkg: &str) -> bool {
     Command::new("pacman")
         .args(["-Q", pkg])
@@ -147,8 +178,10 @@ pub fn write_secure(path: &Path, contents: &str) -> Result<(), String> {
 }
 
 pub fn strip_ansi(s: &str) -> String {
-    let re = regex::Regex::new(r"\x1b\[[0-9;]*[A-Za-z]").expect("ansi regex");
-    re.replace_all(s, "").into_owned()
+    static RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"\x1b\[[0-9;]*[A-Za-z]").expect("ansi regex")
+    });
+    RE.replace_all(s, "").into_owned()
 }
 
 pub fn fail_output(output: &Output, what: &str) -> String {

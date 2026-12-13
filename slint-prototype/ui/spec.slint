@@ -3,6 +3,7 @@
 // dev-card, hero-card and chips. The page data comes from src/pagedata.rs.
 
 import { Theme, PageTitle, Lede, GroupBox, SettingRow, PillButton, Toggle, AccentSlider, VectorIcon } from "theme.slint";
+import { ComboBox, TextEdit } from "std-widgets.slint";
 
 export struct SpecRow {
     kind: string,
@@ -451,6 +452,7 @@ component SpecRowView inherits VerticalLayout {
     property <bool> editing-account: false;
     property <bool> confirming-removal: false;
     property <bool> confirming-action: false;
+    property <string> confirmation-id;
     width: 100%;
     spacing: 0px;
     alignment: start;
@@ -511,7 +513,7 @@ component SpecRowView inherits VerticalLayout {
                     primary: data.primary;
                     small: true;
                     ghost: !data.primary;
-                    clicked => { root.act("action"); }
+                    clicked => { root.act(data.tag.starts-with("open:") ? data.tag : "action"); }
                 }
                 if data.kind == "check": CheckBox {
                     checked: data.checked;
@@ -519,6 +521,7 @@ component SpecRowView inherits VerticalLayout {
                 }
                 if data.tag == "toggle": Toggle {
                     checked: data.checked;
+                    enabled: data.enabled;
                     toggled(v) => { root.act("toggle"); }
                 }
             }
@@ -652,6 +655,22 @@ component SpecRowView inherits VerticalLayout {
         padding-left: 2px;
         padding-right: 2px;
         spacing: 10px;
+        if data.tag == "signal": HorizontalLayout {
+            spacing: 2px;
+            alignment: start;
+            horizontal-stretch: 0;
+            for bar[index] in 4: Rectangle {
+                width: 3px;
+                height: 15px;
+                Rectangle {
+                    width: 3px;
+                    height: (4 + index * 3) * 1px;
+                    y: parent.height - self.height;
+                    border-radius: 1px;
+                    background: data.amount >= index * 25 ? Theme.accent : Theme.line;
+                }
+            }
+        }
         VerticalLayout {
             horizontal-stretch: 1;
             alignment: center;
@@ -686,7 +705,10 @@ component SpecRowView inherits VerticalLayout {
                     primary: data.primary;
                     enabled: data.enabled;
                     clicked => {
-                        if data.tag == "confirm" || data.tag == "confirm-aur" { root.confirming-action = true; }
+                        if data.tag == "confirm" || data.tag == "confirm-aur" || data.tag == "confirm-explicit" {
+                            root.confirmation-id = data.id;
+                            root.confirming-action = true;
+                        }
                         else { root.act("action"); }
                     }
                 }
@@ -699,19 +721,20 @@ component SpecRowView inherits VerticalLayout {
                 }
                 if data.tag == "toggle": Toggle {
                     checked: data.checked;
+                    enabled: data.enabled;
                     toggled(v) => { root.act("toggle"); }
                 }
             }
         }
     }
 
-    if root.confirming-action: VerticalLayout {
+    if root.confirming-action && data.id == root.confirmation-id && data.enabled: VerticalLayout {
         padding: 12px;
         spacing: 6px;
         Text {
             text: data.tag == "confirm-aur"
                 ? "AUR packages contain community build scripts. Continue to interactive PKGBUILD review?"
-                : "Continue with this action? It cannot be undone here.";
+                : data.detail != "" ? data.detail : "Continue with this action? It cannot be undone here.";
             color: Theme.fg;
             wrap: word-wrap;
         }
@@ -719,7 +742,13 @@ component SpecRowView inherits VerticalLayout {
             alignment: start;
             spacing: 8px;
             PillButton { text: "Cancel"; clicked => { root.confirming-action = false; } }
-            PillButton { text: "Continue"; clicked => { root.confirming-action = false; root.act("action"); } }
+            PillButton {
+                text: data.tag == "confirm-explicit" ? data.action : "Continue";
+                clicked => {
+                    root.confirming-action = false;
+                    root.act(data.tag == "confirm-explicit" ? "confirmed" : "action");
+                }
+            }
         }
     }
 
@@ -1045,7 +1074,7 @@ component SpecRowView inherits VerticalLayout {
         }
     }
 
-    if data.kind != "item" && data.kind != "bar" && data.kind != "line" && data.kind != "detail" && data.kind != "hint" && data.kind != "disclosure" && data.kind != "leftbutton" && data.kind != "chips" && data.kind != "tags" && data.kind != "provider" && data.kind != "place" && data.kind != "tagbutton" && data.kind != "user" && data.kind != "user-add" && data.kind != "hint" && data.kind != "empty" && data.kind != "volume": HorizontalLayout {
+    if data.kind != "item" && data.kind != "bar" && data.kind != "line" && data.kind != "detail" && data.kind != "hint" && data.kind != "disclosure" && data.kind != "leftbutton" && data.kind != "chips" && data.kind != "tags" && data.kind != "provider" && data.kind != "place" && data.kind != "tagbutton" && data.kind != "user" && data.kind != "user-add" && data.kind != "hint" && data.kind != "empty" && data.kind != "volume" && data.kind != "multiline" && data.kind != "wifi-add": HorizontalLayout {
         width: 100%;
         padding-top: 11px;
         padding-bottom: 11px;
@@ -1102,6 +1131,13 @@ component SpecRowView inherits VerticalLayout {
                     text: data.value;
                     enabled: data.enabled;
                     clicked => { root.act("select"); }
+                }
+                if data.kind == "choice": ComboBox {
+                    width: 200px;
+                    model: data.options;
+                    current-index: Math.max(data.selected, 0);
+                    enabled: data.enabled;
+                    selected => { root.act("seg:" + self.current-index); }
                 }
                 if data.kind == "seg": SegControl {
                     options: data.options;
@@ -1162,11 +1198,86 @@ component SpecRowView inherits VerticalLayout {
                         }
                     }
                 }
-                if data.kind == "input": InputBox {
-                    text: data.value;
-                    secret: data.id == "password" || data.id.ends-with("-password");
-                    box-width: 200px;
-                    accepted(text) => { root.act("input:" + text); }
+                if data.kind == "input" || data.kind == "shortcut-key": HorizontalLayout {
+                    spacing: 6px;
+                    field := InputBox {
+                        text: data.value;
+                        secret: data.id == "password" || data.id.ends-with("-password");
+                        box-width: 200px;
+                        accepted(text) => { root.act("input:" + text); }
+                    }
+                    if data.action != "": PillButton {
+                        text: data.action;
+                        small: true;
+                        clicked => { root.act("input:" + field.text); }
+                    }
+                    if data.kind == "shortcut-key": HorizontalLayout {
+                        capture := FocusScope {
+                            width: 0px;
+                            height: 0px;
+                            key-pressed(event) => {
+                                if event.text == Key.Escape {
+                                    self.clear-focus();
+                                    return accept;
+                                }
+                                if event.text == Key.Shift || event.text == Key.Control || event.text == Key.Alt || event.text == Key.Meta || event.text == Key.ShiftR || event.text == Key.ControlR || event.text == Key.MetaR {
+                                    return accept;
+                                }
+                                let name = event.text == Key.Return ? "Return" : event.text == Key.Tab ? "Tab" : event.text == Key.Space ? "Space" : event.text == Key.Backspace ? "BackSpace" : event.text == Key.Delete ? "Delete" : event.text;
+                                self.clear-focus();
+                                root.act("capture:" + (event.modifiers.meta ? "SUPER " : "") + (event.modifiers.control ? "CTRL " : "") + (event.modifiers.alt ? "ALT " : "") + (event.modifiers.shift ? "SHIFT " : "") + name);
+                                return accept;
+                            }
+                        }
+                        PillButton {
+                            text: capture.has-focus ? "Press keys…" : "Capture";
+                            small: true;
+                            clicked => { capture.focus(); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if data.kind == "wifi-add": VerticalLayout {
+        spacing: 8px;
+        padding: 8px;
+        ssid := InputBox { placeholder: "Network name"; box-width: 240px; }
+        pass := InputBox { placeholder: "Password (optional)"; secret: true; box-width: 240px; }
+        HorizontalLayout {
+            alignment: start;
+            spacing: 8px;
+            Text { text: "Hidden network"; color: Theme.fg; vertical-alignment: center; }
+            hidden := Toggle { toggled(value) => { self.checked = value; } }
+        }
+        HorizontalLayout {
+            alignment: start;
+            spacing: 8px;
+            PillButton { text: "Cancel"; small: true; clicked => { root.act("cancel"); } }
+            PillButton {
+                text: "Add";
+                small: true;
+                primary: true;
+                enabled: ssid.text != "";
+                clicked => { root.act("join:" + (hidden.checked ? "true" : "false") + "\n" + ssid.text + "\n" + pass.text); }
+            }
+        }
+    }
+
+    if data.kind == "multiline": VerticalLayout {
+        spacing: 8px;
+        padding: 4px;
+        private property <bool> editing-options: data.tag != "shortcut";
+        editor := TextEdit { text: data.value; height: editing-options ? 200px : 0px; visible: editing-options; }
+        HorizontalLayout {
+            alignment: start;
+            PillButton {
+                text: editing-options ? data.action : "Edit action and options";
+                small: true;
+                clicked => {
+                    if editing-options { root.act("input:" + editor.text); }
+                    else { editing-options = true; }
                 }
             }
         }
@@ -1185,23 +1296,6 @@ component SpecRowView inherits VerticalLayout {
             primary: data.primary;
             ghost: !data.primary;
             clicked => { root.act("action"); }
-        }
-    }
-
-    if data.kind == "hint": HorizontalLayout {
-        width: 100%;
-        padding-top: 4px;
-        padding-bottom: 10px;
-        padding-left: 2px;
-        alignment: start;
-        Text {
-            text: data.label;
-            font-family: Theme.body;
-            color: Theme.muted;
-            font-size: 12px;
-            wrap: word-wrap;
-            horizontal-alignment: left;
-            horizontal-stretch: 1;
         }
     }
 
@@ -1239,8 +1333,8 @@ component SpecRowView inherits VerticalLayout {
             spacing: 10px;
             alignment: center;
             PillButton {
-                icon: data.icon;
-                text: "";
+                icon: data.id.starts-with("stream:") ? "" : data.icon;
+                text: data.id.starts-with("stream:") ? data.action : "";
                 small: true;
                 ghost: true;
                 clicked => { root.act("action"); }
@@ -1419,6 +1513,10 @@ export component SpecPage inherits VerticalLayout {
     in property <string> title;
     in property <string> lede;
     in property <string> status;
+    in property <string> operation-stage;
+    in property <string> operation-log;
+    in property <bool> actions-locked;
+    private property <bool> log-open: true;
     in property <[SpecBlock]> blocks;
     in property <bool> header: true;
     callback act(int, int, string);
@@ -1457,6 +1555,24 @@ export component SpecPage inherits VerticalLayout {
     VerticalLayout {
         spacing: 14px;
         alignment: start;
+        if root.operation-stage != "" || root.operation-log != "": GroupBox {
+            title: "PROGRESS";
+            if root.operation-stage != "": Lede { text: root.operation-stage; }
+            if root.operation-log != "": HorizontalLayout {
+                alignment: start;
+                PillButton {
+                    text: root.log-open ? "Hide log" : "Show log";
+                    small: true;
+                    clicked => { root.log-open = !root.log-open; }
+                }
+            }
+            if root.log-open && root.operation-log != "": TextEdit {
+                read-only: true;
+                height: 170px;
+                text: root.operation-log;
+                wrap: word-wrap;
+            }
+        }
         for block[index] in root.blocks: VerticalLayout {
             spacing: 0px;
             alignment: start;
@@ -1468,7 +1584,7 @@ export component SpecPage inherits VerticalLayout {
                 for row[row-index] in block.rows: SpecRowView {
                     data: row;
                     first: row-index == 0;
-                    act(a) => { root.act(index, row-index, a); }
+                    act(a) => { if !root.actions-locked { root.act(index, row-index, a); } }
                 }
             }
 
@@ -1479,8 +1595,8 @@ export component SpecPage inherits VerticalLayout {
                 action: block.action;
                 action2: block.value;
                 action-primary: block.primary;
-                action-clicked => { root.block-act(index, "action"); }
-                action2-clicked => { root.block-act(index, "again"); }
+                action-clicked => { if !root.actions-locked { root.block-act(index, "action"); } }
+                action2-clicked => { if !root.actions-locked { root.block-act(index, "again"); } }
                 toggle-visible: block.tag == "toggle";
                 on: block.on;
                 ring: block.amount;

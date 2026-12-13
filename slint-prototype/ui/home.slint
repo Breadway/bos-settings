@@ -15,6 +15,7 @@ export struct AttentionRow {
     hint: string,
     action: string,
     primary: bool,
+    destination: string,
 }
 
 component Tile inherits Rectangle {
@@ -75,6 +76,7 @@ export component HomePage inherits VerticalLayout {
     in property <float> storage-used;
     in property <string> status;
     callback tile-clicked(string);
+    callback attention-clicked(string);
     // The shipping view is a CSS box model: 26px page padding, a 1.1 line
     // height on the title, a 6px gap before the lede and 18px before the
     // content. The app.slint column supplies the outer padding.
@@ -108,7 +110,7 @@ export component HomePage inherits VerticalLayout {
             label: row.label;
             hint: row.hint;
             first: index == 0;
-            PillButton { text: row.action; primary: row.primary; }
+            PillButton { text: row.action; primary: row.primary; clicked => { root.attention-clicked(row.destination); } }
         }
     }
 
