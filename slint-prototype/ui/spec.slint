@@ -521,6 +521,7 @@ component SpecRowView inherits VerticalLayout {
                 }
                 if data.tag == "toggle": Toggle {
                     checked: data.checked;
+                    enabled: data.enabled;
                     toggled(v) => { root.act("toggle"); }
                 }
             }
@@ -720,6 +721,7 @@ component SpecRowView inherits VerticalLayout {
                 }
                 if data.tag == "toggle": Toggle {
                     checked: data.checked;
+                    enabled: data.enabled;
                     toggled(v) => { root.act("toggle"); }
                 }
             }

@@ -673,13 +673,18 @@ fn default_mimes(id: &str) -> &'static [&'static str] {
     }
 }
 
-fn default_app_options(mimes: &[&str]) -> Vec<(String, String)> {
-    let mut options: Vec<(String, String)> = Vec::new();
-    for dir in [
+fn applications_dirs() -> [PathBuf; 3] {
+    [
         PathBuf::from("/usr/share/applications"),
         PathBuf::from("/usr/local/share/applications"),
         home_dir().join(".local/share/applications"),
-    ] {
+    ]
+}
+
+/// Every installed app's desktop id and display name, first directory wins.
+fn installed_apps() -> Vec<(String, String)> {
+    let mut options: Vec<(String, String)> = Vec::new();
+    for dir in applications_dirs() {
         let Ok(entries) = std::fs::read_dir(dir) else {
             continue;
         };
@@ -692,31 +697,53 @@ fn default_app_options(mimes: &[&str]) -> Vec<(String, String)> {
                 continue;
             };
             let mut name = String::new();
-            let mut handles = false;
             let mut in_entry = false;
             for line in text.lines().map(str::trim) {
                 if line.starts_with('[') {
                     in_entry = line.eq_ignore_ascii_case("[Desktop Entry]");
                 } else if in_entry {
-                    if let Some(value) = line.strip_prefix("Name=") {
-                        if name.is_empty() {
-                            name = value.to_string();
-                        }
-                    }
-                    if let Some(value) = line.strip_prefix("MimeType=") {
-                        handles = value
-                            .split(';')
-                            .any(|mime| mimes.iter().any(|wanted| wanted == &mime.trim()));
+                    if let Some(value) = line.strip_prefix("Name=").filter(|_| name.is_empty()) {
+                        name = value.to_string();
                     }
                 }
             }
-            if handles && !name.is_empty() {
+            if !name.is_empty() {
                 options.push((file, name));
             }
         }
     }
     options.sort_by(|a, b| a.1.cmp(&b.1));
     options
+}
+
+fn default_app_options(mimes: &[&str]) -> Vec<(String, String)> {
+    installed_apps()
+        .into_iter()
+        .filter(|(id, _)| {
+            for dir in applications_dirs() {
+                let Ok(text) = std::fs::read_to_string(dir.join(id)) else {
+                    continue;
+                };
+                let mut in_entry = false;
+                for line in text.lines().map(str::trim) {
+                    if line.starts_with('[') {
+                        in_entry = line.eq_ignore_ascii_case("[Desktop Entry]");
+                    } else if in_entry {
+                        if let Some(value) = line.strip_prefix("MimeType=") {
+                            if value
+                                .split(';')
+                                .any(|mime| mimes.iter().any(|wanted| wanted == &mime.trim()))
+                            {
+                                return true;
+                            }
+                        }
+                    }
+                }
+                break;
+            }
+            false
+        })
+        .collect()
 }
 
 fn defaults_action(id: &str, action: &str) -> Result<(), String> {
@@ -1562,6 +1589,16 @@ fn startup_form() -> &'static Mutex<Option<&'static str>> {
     FORM.get_or_init(|| Mutex::new(None))
 }
 
+/// Desktop services stay locked until the user confirms the risk once.
+fn startup_unlocked_cell() -> &'static Mutex<bool> {
+    static UNLOCKED: OnceLock<Mutex<bool>> = OnceLock::new();
+    UNLOCKED.get_or_init(|| Mutex::new(false))
+}
+
+fn startup_unlocked() -> bool {
+    *startup_unlocked_cell().lock().unwrap()
+}
+
 fn autostart_json_path() -> PathBuf {
     config_dir().join("hypr/autostart.json")
 }
@@ -1690,11 +1727,7 @@ fn startup() -> Page {
                 "Off".into()
             },
             action: "Edit".into(),
-            tag: if entry.enabled {
-                "toggle".into()
-            } else {
-                String::new()
-            },
+            tag: "toggle".into(),
             checked: entry.enabled,
             ..Row::default()
         });
@@ -1739,17 +1772,22 @@ fn startup() -> Page {
                     id: format!("startup-json:{index}"),
                     label: entry.label.clone(),
                     hint: if entry.enabled {
-                        "Opens at login".into()
+                        "Runs at login".into()
                     } else {
-                        "Off".into()
+                        "Turned off".into()
                     },
-                    tag: if entry.enabled {
-                        "toggle".into()
-                    } else {
-                        String::new()
-                    },
+                    tag: "toggle".into(),
                     checked: entry.enabled,
+                    enabled: startup_unlocked(),
                     ..Row::default()
+                });
+            }
+            if !startup_unlocked() {
+                services.rows.push(Row {
+                    kind: "line".into(),
+                    tag: "confirm-explicit".into(),
+                    detail: "Turning one off can stop locking, screenshots, the wallpaper or other parts of the desktop.".into(),
+                    ..button("startup-unlock", "Change these…", "Change them")
                 });
             }
         }
@@ -1761,16 +1799,27 @@ fn startup() -> Page {
         .unwrap_or_else(|error| error.into_inner());
     match form {
         Some("app") => {
+            let apps = installed_apps();
             p = p.rows(
                 "Add an app",
-                vec![Row {
-                    kind: "input".into(),
-                    id: "startup-new-app".into(),
-                    label: "App id".into(),
-                    hint: "Like org.gnome.Nautilus.desktop".into(),
-                    action: "Add".into(),
-                    ..Row::default()
-                }],
+                vec![
+                    Row {
+                        kind: "choice".into(),
+                        id: "startup-pick-app".into(),
+                        label: "Installed apps".into(),
+                        options: apps.iter().map(|(_, name)| name.clone()).collect(),
+                        selected: 0,
+                        ..Row::default()
+                    },
+                    Row {
+                        kind: "input".into(),
+                        id: "startup-new-app".into(),
+                        label: "App id".into(),
+                        hint: "Like org.gnome.Nautilus.desktop".into(),
+                        action: "Add".into(),
+                        ..Row::default()
+                    },
+                ],
             );
         }
         Some("command") => {
@@ -7996,7 +8045,52 @@ fn notifications_action(id: &str, action: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn startup_add_app(app: &str) -> Result<(), String> {
+    if !app.ends_with(".desktop")
+        || !app
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+    {
+        return Err("Enter an app id ending in .desktop".into());
+    }
+    let text = applications_dirs()
+        .iter()
+        .find_map(|dir| std::fs::read_to_string(dir.join(app)).ok())
+        .ok_or("No such app is installed")?;
+    let name = text
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("Name="))
+        .unwrap_or(app.trim_end_matches(".desktop"))
+        .to_string();
+    let mut rows = autostart_rows();
+    rows.push(AutostartRow {
+        command: format!("gtk-launch {app}"),
+        label: name,
+        enabled: true,
+    });
+    save_autostart_rows(&rows)?;
+    *startup_form()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner()) = None;
+    Ok(())
+}
+
 fn startup_action(id: &str, action: &str) -> Result<(), String> {
+    if id == "startup-unlock" && action == "confirmed" {
+        *startup_unlocked_cell().lock().unwrap() = true;
+        return Ok(());
+    }
+    if id == "startup-pick-app" {
+        if let Some(index) = action
+            .strip_prefix("seg:")
+            .and_then(|index| index.parse::<usize>().ok())
+        {
+            let apps = installed_apps();
+            let (desktop, _) = apps.get(index).ok_or("That app is no longer installed")?;
+            return startup_add_app(desktop);
+        }
+        return Ok(());
+    }
     if id == "startup-services" && action == "action" {
         let mut state = disclosure_state()
             .lock()
@@ -8033,32 +8127,7 @@ fn startup_action(id: &str, action: &str) -> Result<(), String> {
         return Ok(());
     }
     if id == "startup-new-app" && action.starts_with("input:") {
-        let app = action.trim_start_matches("input:").trim();
-        if !app.ends_with(".desktop")
-            || !app
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
-        {
-            return Err("Enter an app id ending in .desktop".into());
-        }
-        let text = std::fs::read_to_string(PathBuf::from("/usr/share/applications").join(app))
-            .map_err(|_| "No such app is installed".to_string())?;
-        let name = text
-            .lines()
-            .find_map(|line| line.trim().strip_prefix("Name="))
-            .unwrap_or(app.trim_end_matches(".desktop"))
-            .to_string();
-        let mut rows = autostart_rows();
-        rows.push(AutostartRow {
-            command: format!("gtk-launch {app}"),
-            label: name,
-            enabled: true,
-        });
-        save_autostart_rows(&rows)?;
-        *startup_form()
-            .lock()
-            .unwrap_or_else(|error| error.into_inner()) = None;
-        return Ok(());
+        return startup_add_app(action.trim_start_matches("input:").trim());
     }
     let Some(index) = id.strip_prefix("startup-json:") else {
         return Ok(());
@@ -8067,6 +8136,9 @@ fn startup_action(id: &str, action: &str) -> Result<(), String> {
     let mut rows = autostart_rows();
     let entry = rows.get_mut(index).ok_or("that startup entry is gone")?;
     if action == "toggle" {
+        if is_system_startup(&entry.command) && !startup_unlocked() {
+            return Err("Confirm changing desktop services first".into());
+        }
         entry.enabled = !entry.enabled;
         return save_autostart_rows(&rows);
     }
