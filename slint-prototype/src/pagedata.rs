@@ -2258,7 +2258,7 @@ fn power() -> Page {
     // Same branch as the shipping page: with no profile service there is
     // nothing to pick, so the group holds one setup row instead of a
     // segmented control that cannot do anything.
-    if !power_profiles_available() {
+    if !power_profiles_available() && command_exists("tlp") && !command_exists("tlpctl") {
         performance.rows = vec![Row {
             kind: "line".into(),
             id: "power-setup".into(),
@@ -2267,6 +2267,15 @@ fn power() -> Page {
                 .into(),
             action: "Set up power modes".into(),
             primary: true,
+            ..Row::default()
+        }];
+    }
+    if !power_profiles_available() && !(command_exists("tlp") && !command_exists("tlpctl")) {
+        performance.rows = vec![Row {
+            kind: "hint".into(),
+            id: "power-modes-missing".into(),
+            label: "Power modes need a power profile service, and none is installed."
+                .into(),
             ..Row::default()
         }];
     }
@@ -2398,18 +2407,6 @@ fn power() -> Page {
         },
     ];
     p = p.push(buttons);
-    // Not on the shipping page; kept last so it stays reachable without
-    // shifting every section above it.
-    p = p.rows(
-        "Power menu",
-        vec![Row {
-            kind: "line".into(),
-            id: "link-power-menu".into(),
-            label: "Sleep, restart or power off".into(),
-            action: "open:power-menu".into(),
-            ..Row::default()
-        }],
-    );
     p
 }
 
@@ -2657,7 +2654,9 @@ fn data_battery() -> BatteryInfo {
     if path.is_empty() {
         return BatteryInfo {
             headline: "Plugged in".into(),
-            detail: "No battery found.".into(),
+            // The shipping page shows its status line here, which reads
+            // "Unknown" when upower has no battery to describe.
+            detail: "Unknown".into(),
             percent: None,
         };
     }
@@ -10245,14 +10244,9 @@ mod link_tests {
                 "open:{target} has no page"
             );
         }
-        for id in [
-            "bread",
-            "nightlight",
-            "ime",
-            "packages",
-            "aur",
-            "power-menu",
-        ] {
+        // power-menu is a registry-only view in the shipping app, with no
+        // link to it from anywhere, so it is not required here either.
+        for id in ["bread", "nightlight", "ime", "packages", "aur"] {
             assert!(ids.contains(id), "{id} is not a page");
             assert!(linked.contains(&id), "no link reaches {id}");
         }
