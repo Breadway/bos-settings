@@ -893,12 +893,24 @@ fn printers() -> Page {
                     rows.push(row);
                 }
             }
+            // One printer has nothing to choose between, so the shipping page
+            // hides Make default there; clear the lone row's action.
+            if rows.len() == 1 {
+                rows[0].action.clear();
+            }
             if rows.is_empty() {
                 state_text = "No printers configured yet. Add one below.".into();
             }
         }
-        Ok(_) => state_text = "The printing service isn't answering.".into(),
-        Err(_) => state_text = "The printing service isn't answering.".into(),
+        Ok(o) => {
+            let detail = String::from_utf8_lossy(&o.stderr).trim().to_string();
+            state_text = if detail.is_empty() {
+                "The printing service isn't answering.".into()
+            } else {
+                format!("The printing service isn't answering. {detail}")
+            }
+        }
+        Err(error) => state_text = format!("The printing service isn't answering. {error}"),
     }
     let mut block = group("Your printers");
     block.rows = rows;
@@ -915,31 +927,23 @@ fn printers() -> Page {
         "find",
         "",
         "Find a printer",
-        "Looks on your network and USB, and installs drivers.",
+        "Looks on your network and USB, installs drivers, and opens the queue settings.",
     );
     add.action = "Open".into();
     add.primary = true;
     let mut add_block = group("Add a printer");
-    add_block.rows = vec![
-        add,
-        Row {
-            kind: "line".into(),
-            id: "printer-settings".into(),
-            label: "Printer settings".into(),
-            hint: "Queues, drivers and options.".into(),
-            action: "Open".into(),
-            ..Row::default()
-        },
-        Row {
+    add_block.rows = vec![add, disclosure_row("printer-address", "Add by address")];
+    if disclosure_open("printer-address", false) {
+        add_block.rows.push(Row {
             kind: "input".into(),
             id: "printer-add".into(),
-            label: "Add by address".into(),
-            hint: "192.168.1.20 or ipp://printer.local/ipp/print".into(),
+            label: "Printer address".into(),
+            hint: "192.168.1.20 or ipp://printer.local/ipp/print. Works with most printers made after 2015.".into(),
             value: String::new(),
             action: "Add".into(),
             ..Row::default()
-        },
-    ];
+        });
+    }
     p.push(add_block)
 }
 
@@ -10082,12 +10086,20 @@ fn dispatch_action(page: &str, block: usize, row: usize, action: &str, current: 
         let error = (|| -> Result<(), String> {
             if let Some(name) = id.strip_prefix("printer:") {
                 if action_name == "action" {
-                    let out = Command::new("lpoptions")
+                    // System default, not this user's lpoptions override;
+                    // lpadmin needs privilege, so fall back to pkexec.
+                    let out = Command::new("lpadmin")
                         .args(["-d", name])
                         .output()
                         .map_err(|error| error.to_string())?;
                     if !out.status.success() {
-                        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+                        let out = Command::new("pkexec")
+                            .args(["lpadmin", "-d", name])
+                            .output()
+                            .map_err(|error| error.to_string())?;
+                        if !out.status.success() {
+                            return Err(crate::util::fail_output(&out, "lpadmin"));
+                        }
                     }
                 }
                 return Ok(());
@@ -10134,7 +10146,12 @@ fn dispatch_action(page: &str, block: usize, row: usize, action: &str, current: 
                 }
                 return add_printer(&name, &uri);
             }
-            if (id == "find" || id == "printer-settings") && action_name == "action" {
+            if id == "printer-address" && action_name == "action" {
+                let open = disclosure_open(&id, false);
+                disclosure_state().lock().unwrap().insert(id.clone(), !open);
+                return Ok(());
+            }
+            if id == "find" && action_name == "action" {
                 Command::new("system-config-printer")
                     .spawn()
                     .map(|_| ())

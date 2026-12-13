@@ -1204,7 +1204,7 @@ component SpecRowView inherits VerticalLayout {
                         box-width: 200px;
                         accepted(text) => { root.act("input:" + text); }
                     }
-                    if data.id == "restic-target" || data.id.starts-with("backup-") || data.id.starts-with("box-name:") || data.id == "password" || data.id == "saved-query" || data.id.starts-with("sn-") || data.id.starts-with("shortcut-") || data.id == "hostname": PillButton {
+                    if data.action != "": PillButton {
                         text: data.action;
                         small: true;
                         clicked => { root.act("input:" + field.text); }
