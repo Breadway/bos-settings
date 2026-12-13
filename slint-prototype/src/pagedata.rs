@@ -3541,7 +3541,7 @@ fn network() -> Page {
     } else if info.radio {
         hero("Not connected", "Pick a network below.")
     } else {
-        hero("Wi-Fi is off", "Turn it on to see networks.")
+        hero("Not connected", "Wi-Fi is off.")
     };
     h.icon = crate::icons::commands(if info.ethernet.is_some() {
         "cable"
@@ -3667,8 +3667,16 @@ fn network() -> Page {
     });
     p = p.push(nearby);
 
-    let mut saved_block = group(&format!("Saved networks ({})", saved.len()));
-    if saved.is_empty() {
+    let saved_open = disclosure_open("saved-networks", false);
+    let mut saved_block = group("");
+    saved_block.rows.push(Row {
+        kind: "disclosure".into(),
+        id: "saved-networks".into(),
+        label: format!("Saved networks ({})", saved.len()),
+        action: if saved_open { "Hide" } else { "Show" }.into(),
+        ..Row::default()
+    });
+    if saved_open && saved.is_empty() {
         saved_block.rows.push(Row {
             kind: "hint".into(),
             id: "no-saved".into(),
@@ -3676,81 +3684,83 @@ fn network() -> Page {
             ..Row::default()
         });
     }
-    for network in &saved {
-        saved_block.rows.push(Row {
-            kind: "line".into(),
-            id: format!("saved:{}", network.ssid),
-            label: network.ssid.clone(),
-            hint: format!(
-                "{}{}",
-                if network.hidden {
-                    "Hidden network"
-                } else {
-                    "Saved"
-                },
-                if network.has_password {
-                    " · password saved"
-                } else {
-                    ""
-                }
-            ),
-            action: "Edit".into(),
-            ..Row::default()
-        });
-    }
-    if let Some(editing) = network_saved_edit() {
-        let current = saved.iter().find(|network| network.ssid == editing);
-        saved_block.rows.push(Row {
-            kind: "input".into(),
-            id: "sn-ssid".into(),
-            label: "Network name".into(),
-            value: current
-                .map(|network| network.ssid.clone())
-                .unwrap_or_default(),
-            action: "Save".into(),
-            ..Row::default()
-        });
-        saved_block.rows.push(Row {
-            kind: "input".into(),
-            id: "sn-password".into(),
-            label: "Password".into(),
-            hint: "Leave empty to keep the current one.".into(),
-            action: "Save".into(),
-            ..Row::default()
-        });
-        saved_block.rows.push(Row {
-            kind: "line".into(),
-            id: "sn-hidden".into(),
-            label: "Hidden network".into(),
-            hint: "It doesn't announce its name.".into(),
-            tag: "toggle".into(),
-            checked: current.map(|network| network.hidden).unwrap_or(false),
-            ..Row::default()
-        });
-        if current.is_some() {
+    if saved_open {
+        for network in &saved {
             saved_block.rows.push(Row {
                 kind: "line".into(),
-                id: "sn-remove".into(),
-                label: "Forget this network".into(),
-                action: "Remove".into(),
+                id: format!("saved:{}", network.ssid),
+                label: network.ssid.clone(),
+                hint: format!(
+                    "{}{}",
+                    if network.hidden {
+                        "Hidden network"
+                    } else {
+                        "Saved"
+                    },
+                    if network.has_password {
+                        " · password saved"
+                    } else {
+                        ""
+                    }
+                ),
+                action: "Edit".into(),
+                ..Row::default()
+            });
+        }
+        if let Some(editing) = network_saved_edit() {
+            let current = saved.iter().find(|network| network.ssid == editing);
+            saved_block.rows.push(Row {
+                kind: "input".into(),
+                id: "sn-ssid".into(),
+                label: "Network name".into(),
+                value: current
+                    .map(|network| network.ssid.clone())
+                    .unwrap_or_default(),
+                action: "Save".into(),
+                ..Row::default()
+            });
+            saved_block.rows.push(Row {
+                kind: "input".into(),
+                id: "sn-password".into(),
+                label: "Password".into(),
+                hint: "Leave empty to keep the current one.".into(),
+                action: "Save".into(),
+                ..Row::default()
+            });
+            saved_block.rows.push(Row {
+                kind: "line".into(),
+                id: "sn-hidden".into(),
+                label: "Hidden network".into(),
+                hint: "It doesn't announce its name.".into(),
+                tag: "toggle".into(),
+                checked: current.map(|network| network.hidden).unwrap_or(false),
+                ..Row::default()
+            });
+            if current.is_some() {
+                saved_block.rows.push(Row {
+                    kind: "line".into(),
+                    id: "sn-remove".into(),
+                    label: "Forget this network".into(),
+                    action: "Remove".into(),
+                    ..Row::default()
+                });
+            }
+            saved_block.rows.push(Row {
+                kind: "leftbutton".into(),
+                id: "sn-done".into(),
+                action: "Done".into(),
+                primary: true,
                 ..Row::default()
             });
         }
         saved_block.rows.push(Row {
             kind: "leftbutton".into(),
-            id: "sn-done".into(),
-            action: "Done".into(),
-            primary: true,
+            id: "add-network".into(),
+            action: "Add a network".into(),
+            icon: crate::icons::commands("plus").into(),
             ..Row::default()
         });
     }
-    saved_block.rows.push(Row {
-        kind: "leftbutton".into(),
-        id: "add-network".into(),
-        action: "Add a network".into(),
-        icon: crate::icons::commands("plus").into(),
-        ..Row::default()
-    });
     p = p.push(saved_block);
 
     let mut vpn = group("VPN");
