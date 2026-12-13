@@ -1958,45 +1958,49 @@ fn sound() -> Page {
             continue;
         }
         let mut block = group(title);
-        block.hint = "Pick where the sound goes.".into();
-        for device in &devices {
-            let selected = default.as_deref() == Some(device.name.as_str());
-            block.rows.push(Row {
+        let selected = devices
+            .iter()
+            .position(|device| default.as_deref() == Some(device.name.as_str()))
+            .unwrap_or(0);
+        let mut hidden = Vec::new();
+        for (index, device) in devices.iter().enumerate() {
+            let in_use = index == selected;
+            let (name, location) = sound_friendly(device, kind);
+            let row = Row {
                 kind: "line".into(),
                 id: format!("pick:{kind}:{}", device.name),
-                label: device.description.clone(),
-                hint: if selected {
-                    format!(
-                        "In use · {}{}",
-                        if device.mute {
-                            "muted".into()
-                        } else {
-                            format!("{}%", device.percent)
-                        },
-                        if device.virtual_device {
-                            " · virtual"
-                        } else {
-                            ""
-                        }
-                    )
-                } else {
-                    device.name.clone()
-                },
-                action: "Use".into(),
-                checked: selected,
-                primary: !selected,
+                label: name,
+                hint: format!("{location}{}", if in_use { " · in use" } else { "" }),
+                action: if in_use { String::new() } else { "Use".into() },
+                checked: in_use,
+                ..Row::default()
+            };
+            // Same rule as the shipping page: monitor and loopback devices
+            // stay behind a disclosure unless one of them is in use.
+            if device.virtual_device && !in_use {
+                hidden.push(row);
+            } else {
+                block.rows.push(row);
+            }
+        }
+        if !hidden.is_empty() {
+            let id = format!("hidden:{kind}");
+            let open = disclosure_open(&id, false);
+            block.rows.push(Row {
+                kind: "disclosure".into(),
+                id: id.clone(),
+                label: format!("Monitor and loopback devices ({})", hidden.len()),
+                action: if open { "Hide" } else { "Show" }.into(),
                 ..Row::default()
             });
+            if open {
+                block.rows.extend(hidden);
+            }
         }
-        if let Some(current) = devices
-            .iter()
-            .find(|device| default.as_deref() == Some(device.name.as_str()))
-            .or_else(|| devices.first())
-        {
+        if let Some(current) = devices.get(selected) {
             block.rows.push(Row {
                 kind: "slider".into(),
                 id: format!("vol:{kind}"),
-                label: format!("{} volume", title),
                 value: if current.mute {
                     "Muted".into()
                 } else {
@@ -2005,14 +2009,9 @@ fn sound() -> Page {
                 amount: current.percent as f32,
                 min: 0.0,
                 max: 150.0,
+                action: if current.mute { "Unmute" } else { "Mute" }.into(),
                 ..Row::default()
             });
-            block.rows.push(toggle(
-                &format!("mute:{kind}"),
-                &format!("Mute {title}"),
-                "",
-                current.mute,
-            ));
         }
         p = p.push(block);
     }
@@ -2037,14 +2036,9 @@ fn sound() -> Page {
             amount: stream.percent as f32,
             min: 0.0,
             max: 150.0,
+            action: if stream.mute { "Unmute" } else { "Mute" }.into(),
             ..Row::default()
         });
-        apps.rows.push(toggle(
-            &format!("stream-mute:{}", stream.index),
-            &format!("Mute {}", stream.app),
-            "",
-            stream.mute,
-        ));
     }
     apps.rows.push(Row {
         kind: "leftbutton".into(),
@@ -2055,9 +2049,70 @@ fn sound() -> Page {
     p.push(apps)
 }
 
+/// The shipping page's short device names: "Ryzen HD Audio Controller
+/// Speaker" becomes "Speakers · Built-in".
+fn sound_friendly(device: &crate::sound::Device, _kind: &str) -> (String, String) {
+    fn is(pattern: &str, text: &str) -> bool {
+        regex::Regex::new(pattern)
+            .map(|regex| regex.is_match(text))
+            .unwrap_or(false)
+    }
+    let desc = if device.description.is_empty() {
+        device.name.clone()
+    } else {
+        device.description.clone()
+    };
+    let bluetooth = device.name.starts_with("bluez");
+    let screen = is(r"(?i)hdmi|displayport", &desc);
+    let built_in = is(
+        r"(?i)HD Audio Controller|Built-in|Analog|Speaker|Digital Microphone|sof-|acp",
+        &desc,
+    ) && !bluetooth
+        && !screen;
+    let mut name = desc.clone();
+    if bluetooth || screen {
+        if screen {
+            name = regex::Regex::new(r"(?i)^.*?(HDMI|DisplayPort)")
+                .map(|regex| regex.replace(&desc, "$1").to_string())
+                .unwrap_or(desc.clone());
+        }
+    } else if is(r"(?i)headphone", &desc) {
+        name = "Headphones".into();
+    } else if is(r"(?i)speaker", &desc) {
+        name = "Speakers".into();
+    } else if is(r"(?i)digital microphone", &desc) {
+        name = "Microphone".into();
+    } else if is(r"(?i)stereo microphone|headset microphone|mic", &desc) && built_in {
+        name = "Headset jack microphone".into();
+    }
+    let location = if bluetooth {
+        "Bluetooth"
+    } else if screen {
+        "Screen"
+    } else if built_in {
+        "Built-in"
+    } else if device.virtual_device {
+        "Virtual"
+    } else {
+        "External"
+    };
+    (name, location.into())
+}
+
 fn sound_action(id: &str, action: &str, checked: bool) -> Result<(), String> {
     if id == "mixer" && action == "action" {
         return crate::sound::open_mixer();
+    }
+    if let Some(kind) = id.strip_prefix("hidden:") {
+        if action == "action" {
+            let mut state = disclosure_state()
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let open = !*state.get(id).unwrap_or(&false);
+            state.insert(id.to_string(), open);
+            let _ = kind;
+        }
+        return Ok(());
     }
     if let Some(rest) = id.strip_prefix("pick:") {
         if action == "action" {
@@ -2068,6 +2123,16 @@ fn sound_action(id: &str, action: &str, checked: bool) -> Result<(), String> {
         return Ok(());
     }
     if let Some(kind) = id.strip_prefix("vol:") {
+        if action == "action" {
+            let name = crate::sound::default_device(kind)
+                .ok_or_else(|| "no default device".to_string())?;
+            let muted = crate::sound::devices(kind)
+                .into_iter()
+                .find(|device| device.name == name)
+                .map(|device| device.mute)
+                .unwrap_or(false);
+            return crate::sound::set_mute(kind, &name, !muted);
+        }
         if let Some(percent) = action.strip_prefix("slider:") {
             let name = crate::sound::default_device(kind)
                 .ok_or_else(|| "no default device".to_string())?;
@@ -2087,6 +2152,15 @@ fn sound_action(id: &str, action: &str, checked: bool) -> Result<(), String> {
         return Ok(());
     }
     if let Some(index) = id.strip_prefix("stream:") {
+        if action == "action" {
+            let index: u32 = index.parse().map_err(|_| "bad stream".to_string())?;
+            let muted = crate::sound::streams()
+                .into_iter()
+                .find(|stream| stream.index == index)
+                .map(|stream| stream.mute)
+                .unwrap_or(false);
+            return crate::sound::set_stream_mute(index, !muted);
+        }
         if let Some(percent) = action.strip_prefix("slider:") {
             let index: u32 = index.parse().map_err(|_| "bad stream".to_string())?;
             let value: u32 = percent
