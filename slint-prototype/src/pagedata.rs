@@ -4827,6 +4827,19 @@ fn updates() -> Page {
             ..Row::default()
         }],
     );
+    // Automations lives here (the shipping app reaches it from its Desktop
+    // hub), so the link that opens it must exist somewhere reachable.
+    p = p.rows(
+        "More",
+        vec![Row {
+            kind: "line".into(),
+            id: "link-bread".into(),
+            label: "All automation settings".into(),
+            hint: "Adapters, modules and daemon control.".into(),
+            action: "open:bread".into(),
+            ..Row::default()
+        }],
+    );
     p
 }
 
