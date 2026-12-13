@@ -1001,7 +1001,7 @@ component SpecRowView inherits VerticalLayout {
         }
     }
 
-    if data.kind != "item" && data.kind != "bar" && data.kind != "line" && data.kind != "detail" && data.kind != "hint" && data.kind != "disclosure" && data.kind != "leftbutton" && data.kind != "chips" && data.kind != "tags" && data.kind != "provider" && data.kind != "place" && data.kind != "tagbutton" && data.kind != "user" && data.kind != "user-add": HorizontalLayout {
+    if data.kind != "item" && data.kind != "bar" && data.kind != "line" && data.kind != "detail" && data.kind != "hint" && data.kind != "disclosure" && data.kind != "leftbutton" && data.kind != "chips" && data.kind != "tags" && data.kind != "provider" && data.kind != "place" && data.kind != "tagbutton" && data.kind != "user" && data.kind != "user-add" && data.kind != "hint" && data.kind != "empty": HorizontalLayout {
         width: 100%;
         padding-top: 11px;
         padding-bottom: 11px;
@@ -1158,6 +1158,55 @@ component SpecRowView inherits VerticalLayout {
             wrap: word-wrap;
             horizontal-alignment: left;
             horizontal-stretch: 1;
+        }
+    }
+
+    // frontend/src/lib/components/EmptyState.svelte: a centred icon, a bold
+    // title and a wrapped hint, 28px of padding.
+    if data.kind == "empty": VerticalLayout {
+        padding-top: 28px;
+        padding-bottom: 28px;
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: 6px;
+        Text {
+            text: data.label;
+            font-family: Theme.body;
+            font-weight: 700;
+            color: Theme.muted;
+            font-size: 13.5px;
+            horizontal-alignment: center;
+        }
+        Text {
+            text: data.hint;
+            font-family: Theme.body;
+            color: Theme.muted;
+            font-size: 12px;
+            wrap: word-wrap;
+            horizontal-alignment: center;
+        }
+        if data.icon != "": HorizontalLayout {
+            alignment: center;
+            VectorIcon { icon-size: 40px; commands: data.icon; tint: Theme.muted; }
+        }
+    }
+
+    // A hint row is a paragraph, not a control: it wraps instead of being
+    // clipped to one line.
+    if data.kind == "hint": VerticalLayout {
+        width: 100%;
+        padding-top: 8px;
+        padding-bottom: 10px;
+        padding-left: 2px;
+        padding-right: 2px;
+        Text {
+            text: data.label;
+            width: 100%;
+            font-family: Theme.body;
+            color: Theme.muted;
+            font-size: 12.5px;
+            wrap: word-wrap;
+            horizontal-alignment: left;
         }
     }
 

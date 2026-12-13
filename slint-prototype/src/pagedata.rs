@@ -2144,22 +2144,22 @@ fn power() -> Page {
             crate::power_settings::automatic_enabled(),
         ),
     ];
-    p = p.push(performance);
-    if crate::data::load_home().power_mode.is_empty() && !command_exists("tlpctl") {
-        p = p.rows(
-            "Performance",
-            vec![Row {
-                kind: "line".into(),
-                id: "power-setup".into(),
-                label: "Set up power modes".into(),
-                hint: "Installs a small helper for TLP so you can pick Battery saver, Balanced or Performance."
-                    .into(),
-                action: "Set up".into(),
-                primary: true,
-                ..Row::default()
-            }],
-        );
+    // Same branch as the shipping page: with no profile service there is
+    // nothing to pick, so the group holds one setup row instead of a
+    // segmented control that cannot do anything.
+    if !power_profiles_available() {
+        performance.rows = vec![Row {
+            kind: "line".into(),
+            id: "power-setup".into(),
+            label: "Power mode".into(),
+            hint: "Lets you pick Battery saver, Balanced or Performance. Installs a small helper for TLP and needs your password."
+                .into(),
+            action: "Set up power modes".into(),
+            primary: true,
+            ..Row::default()
+        }];
     }
+    p = p.push(performance);
     p = p.rows(
         "Screen",
         vec![Row {
@@ -2334,6 +2334,24 @@ fn timeout_label(seconds: u32) -> String {
         3600 => "1 hour".into(),
         other => format!("{other} seconds"),
     }
+}
+
+/// True when a profile backend lists at least one profile, the same check
+/// the shipping page's `get_power_modes` makes.
+fn power_profiles_available() -> bool {
+    ["powerprofilesctl", "tlpctl"].iter().any(|backend| {
+        Command::new(backend)
+            .arg("list")
+            .output()
+            .map(|out| {
+                let listed = String::from_utf8_lossy(&out.stdout);
+                out.status.success()
+                    && ["power-saver", "balanced", "performance"]
+                        .iter()
+                        .any(|profile| listed.contains(profile))
+            })
+            .unwrap_or(false)
+    })
 }
 
 fn power_action(id: &str, action: &str) -> Result<(), String> {
@@ -4339,6 +4357,11 @@ fn privacy() -> Page {
         "Privacy & security",
         "Who can reach this computer, and what apps can do.",
     );
+    // The shipping hub stacks every tab's section; it draws no tab strip.
+    privacy_bugs(privacy_firewall(p))
+}
+
+fn privacy_firewall(mut p: Page) -> Page {
     let mut firewall = group("Firewall");
     let active = crate::firewall::service_active();
     firewall.rows = vec![toggle(
@@ -4425,32 +4448,52 @@ fn privacy() -> Page {
                 ..Row::default()
             });
         }
-        Err(_) => firewall.rows.push(Row {
-            kind: "value".into(),
-            id: "firewall-state".into(),
-            label: "Rules".into(),
-            hint: "Listing rules needs your password, so they load only when something changes."
-                .into(),
-            value: match active {
-                Some(true) => "On".into(),
-                Some(false) => "Off".into(),
-                None => "Unknown".into(),
-            },
-            ..Row::default()
-        }),
+        Err(_) => {
+            // Same unchecked state as the shipping page: one row with a
+            // Check firewall button instead of a switch, because nothing
+            // privileged has been read yet.
+            firewall.rows = vec![
+                Row {
+                    kind: "line".into(),
+                    id: "firewall-check".into(),
+                    label: "Firewall".into(),
+                    hint: match active {
+                        Some(true) => "The firewall is on. Rule details haven't been checked yet.",
+                        Some(false) => "The firewall is off. Rule details haven't been checked yet.",
+                        None => "Not checked yet.",
+                    }
+                    .into(),
+                    action: "Check firewall".into(),
+                    ..Row::default()
+                },
+                Row {
+                    kind: "hint".into(),
+                    id: "firewall-note".into(),
+                    label: "Reading the numbered rules asks for the admin password because ufw only reports them to root. Nothing is checked until you press the button.".into(),
+                    ..Row::default()
+                },
+            ];
+        }
     }
     p = p.push(firewall);
 
+    p
+}
+
+fn privacy_bugs(mut p: Page) -> Page {
     let bug = crate::breadbug::load();
     let mut reports = group("Bug reports");
     if !bug.installed {
-        reports.rows.push(Row {
-            kind: "hint".into(),
-            id: "bug-missing".into(),
-            label: "breadbug is not installed. Update bread from Updates to get the bug reporter."
-                .into(),
-            ..Row::default()
-        });
+        // The shipping page shows a centred empty state above the group.
+        let mut empty = Block {
+            kind: "empty".into(),
+            icon: crate::icons::commands("shield").into(),
+            title: "breadbug is not installed".into(),
+            hint: "Update bread from Updates to get the bug reporter.".into(),
+            ..Block::default()
+        };
+        empty.rows.clear();
+        p = p.push(empty);
     }
     reports.rows.extend([
         toggle(
@@ -4614,10 +4657,15 @@ fn privacy() -> Page {
             ..Row::default()
         },
     ];
-    p.push(local)
+    p = p.push(local);
+    p
 }
 
 fn firewall_action(id: &str, action: &str) -> Result<(), String> {
+    if id == "firewall-check" && action == "action" {
+        crate::firewall::status()?;
+        return Ok(());
+    }
     if let Some(index) = id.strip_prefix("firewall-app-") {
         if action == "toggle" {
             let apps: [&[&str]; 4] = [
@@ -4784,35 +4832,77 @@ fn updates() -> Page {
             ..Row::default()
         });
     }
-    for update in &pacman {
-        what.rows.push(Row {
-            kind: "line".into(),
-            id: format!("upd:pacman:{}", update.name),
-            label: update.name.clone(),
-            hint: format!("{} → {}", update.current, update.latest),
-            action: "Update".into(),
-            ..Row::default()
-        });
+    let disclosure = |id: &str, label: String, open: bool| Row {
+        kind: "disclosure".into(),
+        id: id.into(),
+        label,
+        action: if open { "Hide" } else { "Show" }.into(),
+        ..Row::default()
+    };
+    if !bakery.is_empty() {
+        let open = disclosure_open("upd-bakery", bakery.len() <= 6);
+        what.rows.push(disclosure("upd-bakery", format!("Bread apps ({})", bakery.len()), open));
+        if open {
+            for update in &bakery {
+                what.rows.push(Row {
+                    kind: "line".into(),
+                    id: format!("upd:bakery:{}", update.name),
+                    label: update.name.clone(),
+                    hint: update.latest.clone(),
+                    action: "Update".into(),
+                    ..Row::default()
+                });
+            }
+        }
     }
-    for update in &bakery {
-        what.rows.push(Row {
-            kind: "line".into(),
-            id: format!("upd:bakery:{}", update.name),
-            label: update.name.clone(),
-            hint: format!("Bread app · {}", update.latest),
-            action: "Update".into(),
-            ..Row::default()
-        });
+    if !pacman.is_empty() {
+        let open = disclosure_open("upd-pacman", false);
+        what.rows.push(disclosure(
+            "upd-pacman",
+            format!(
+                "System packages ({}){}",
+                pacman.len(),
+                if kernel { ", including a new kernel" } else { "" }
+            ),
+            open,
+        ));
+        if open {
+            for update in &pacman {
+                what.rows.push(Row {
+                    kind: "line".into(),
+                    id: format!("upd:pacman:{}", update.name),
+                    label: update.name.clone(),
+                    hint: update.latest.clone(),
+                    action: "Update".into(),
+                    ..Row::default()
+                });
+            }
+        }
     }
-    for device in &firmware {
-        what.rows.push(Row {
-            kind: "line".into(),
-            id: "upd:firmware:".to_string(),
-            label: device.name.clone(),
-            hint: format!("Firmware · version {}", device.version),
-            action: "Update".into(),
-            ..Row::default()
-        });
+    if !firmware.is_empty() {
+        let open = disclosure_open("upd-firmware", false);
+        what.rows.push(disclosure("upd-firmware", format!("Firmware devices ({})", firmware.len()), open));
+        if open {
+            for device in &firmware {
+                what.rows.push(Row {
+                    kind: "line".into(),
+                    id: "upd:firmware:".to_string(),
+                    label: device.name.clone(),
+                    hint: format!("Firmware · version {}", device.version),
+                    action: "Update".into(),
+                    ..Row::default()
+                });
+            }
+        }
+    }
+    if total > 0 || !firmware.is_empty() {
+        let open = disclosure_open("upd-one", false);
+        what.rows.push(disclosure("upd-one", "Update one part only".into(), open));
+        if open {
+            what.rows.push(button("upd-one-pacman", "System packages", "Update"));
+            what.rows.push(button("upd-one-bakery", "Bread apps", "Update"));
+            what.rows.push(button("upd-one-firmware", "Firmware", "open:updates"));
+        }
     }
     p = p.push(what);
 
@@ -4843,7 +4933,36 @@ fn updates() -> Page {
     p
 }
 
+fn disclosure_state() -> &'static Mutex<HashMap<String, bool>> {
+    static STATE: OnceLock<Mutex<HashMap<String, bool>>> = OnceLock::new();
+    STATE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// A disclosure's open state: the user's choice, else the page's default.
+fn disclosure_open(id: &str, default: bool) -> bool {
+    *disclosure_state()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .get(id)
+        .unwrap_or(&default)
+}
+
 fn updates_action(id: &str, action: &str) -> Result<(), String> {
+    if action == "action" && id.starts_with("upd-") && id != "upd-one-firmware" {
+        if id == "upd-one-pacman" {
+            return crate::updates::update("pacman", "");
+        }
+        if id == "upd-one-bakery" {
+            return crate::updates::update("bakery", "");
+        }
+        let default = id == "upd-bakery";
+        let mut state = disclosure_state()
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let open = !*state.get(id).unwrap_or(&default);
+        state.insert(id.to_string(), open);
+        return Ok(());
+    }
     if id == "breadd-logs" && action == "action" {
         return crate::service::open_logs("breadd.service");
     }
