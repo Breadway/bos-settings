@@ -357,6 +357,8 @@ component HeroCard inherits Rectangle {
                 VerticalLayout {
                     alignment: end;
                     spacing: 8px;
+                    // The shipping hero renders its two actions in one
+                    // order: the primary action, then the secondary.
                     if root.action != "": PillButton {
                         width: root.action2 != "" ? 130px : self.preferred-width;
                         multiline: root.action2 != "";
@@ -365,15 +367,15 @@ component HeroCard inherits Rectangle {
                         primary: root.action-primary;
                         clicked => { root.action-clicked(); }
                     }
+                    if root.toggle-visible: Toggle {
+                        checked: root.on;
+                        toggled(v) => { root.toggled(v); }
+                    }
                     if root.action2 != "": PillButton {
                         text: root.action2;
                         small: true;
                         clicked => { root.action2-clicked(); }
                     }
-                }
-                if root.toggle-visible: Toggle {
-                    checked: root.on;
-                    toggled(v) => { root.toggled(v); }
                 }
             }
         }
