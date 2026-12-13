@@ -265,6 +265,15 @@ pub fn scheduled_backup() -> Result<(), String> {
 }
 
 pub fn restic_restore(snapshot: &str, target: &str, dry_run: bool) -> Result<String, String> {
+    restore_files(snapshot, target, dry_run, &load())
+}
+
+fn restore_files(
+    snapshot: &str,
+    target: &str,
+    dry_run: bool,
+    config: &Config,
+) -> Result<String, String> {
     if snapshot != "latest"
         && (snapshot.is_empty()
             || snapshot.len() > 64
@@ -277,7 +286,6 @@ pub fn restic_restore(snapshot: &str, target: &str, dry_run: bool) -> Result<Str
             "Choose a new or empty absolute folder, excluding your home folder itself.".into(),
         );
     }
-    let config = load();
     if !valid_repo(&config.repo) || !config.has_password {
         return Err("set a repository and password first".into());
     }
@@ -300,6 +308,7 @@ pub fn restic_restore(snapshot: &str, target: &str, dry_run: bool) -> Result<Str
         Err(error) => return Err(error.to_string()),
     }
     let mut args = vec![
+        "--no-cache".to_string(),
         "restore".to_string(),
         snapshot.to_string(),
         "--target".into(),
@@ -308,7 +317,7 @@ pub fn restic_restore(snapshot: &str, target: &str, dry_run: bool) -> Result<Str
     if dry_run {
         args.push("--dry-run".into());
     }
-    run_restic("restic restore", &args, &config)
+    run_restic("restic restore", &args, config)
 }
 
 pub fn default_restore_dir(snapshot: &str) -> String {
@@ -536,5 +545,57 @@ mod tests {
     fn restore_targets_must_be_absolute() {
         assert!(valid_restore_target("/home/me/restored"));
         assert!(!valid_restore_target("restored"));
+        assert!(!valid_restore_target("/home/me/../../"));
+    }
+
+    #[test]
+    fn restic_preview_does_not_write_and_restore_copies_the_file() {
+        if !crate::util::command_exists("restic") {
+            eprintln!("Skipping restic integration test: restic is not installed");
+            return;
+        }
+        let fixture =
+            std::env::temp_dir().join(format!("bos-settings-restic-test-{}", std::process::id()));
+        std::fs::create_dir(&fixture).unwrap();
+        let _cleanup = Fixture(fixture.clone());
+        let input = fixture.join("input.txt");
+        std::fs::write(&input, "file restore test").unwrap();
+        let config = Config {
+            repo: fixture.join("repo").to_string_lossy().into_owned(),
+            has_password: true,
+            password: "test fixture only".into(),
+        };
+        run_restic("init", &["--no-cache".into(), "init".into()], &config).unwrap();
+        run_restic(
+            "backup",
+            &[
+                "--no-cache".into(),
+                "backup".into(),
+                input.to_string_lossy().into_owned(),
+            ],
+            &config,
+        )
+        .unwrap();
+        let target = fixture.join("restored");
+        let path = target.to_str().unwrap();
+        restore_files("latest", path, true, &config).unwrap();
+        assert!(!target.exists());
+        restore_files("latest", path, false, &config).unwrap();
+        let restored = target.join(input.strip_prefix("/").unwrap());
+        assert_eq!(
+            std::fs::read_to_string(restored).unwrap(),
+            "file restore test"
+        );
+        assert!(restore_files("latest", path, false, &config)
+            .unwrap_err()
+            .contains("isn't empty"));
+    }
+
+    struct Fixture(PathBuf);
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
     }
 }

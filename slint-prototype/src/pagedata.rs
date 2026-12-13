@@ -4814,7 +4814,7 @@ fn privacy_firewall(mut p: Page) -> Page {
         active == Some(true),
     )];
     match crate::firewall::status() {
-        Ok(status) => {
+        Some(status) => {
             let allowed_specs: Vec<String> = status
                 .rules
                 .iter()
@@ -4855,39 +4855,45 @@ fn privacy_firewall(mut p: Page) -> Page {
                         .all(|spec| allowed_specs.iter().any(|rule| rule == spec)),
                 ));
             }
-            if status.rules.is_empty() {
+            firewall.rows.push(disclosure_row(
+                "firewall-advanced",
+                "Advanced firewall rules",
+            ));
+            if disclosure_open("firewall-advanced", false) {
+                if status.rules.is_empty() {
+                    firewall.rows.push(Row {
+                        kind: "hint".into(),
+                        id: "firewall-rules".into(),
+                        label: if status.active {
+                            "No extra rules. Only the defaults apply.".into()
+                        } else {
+                            "No rules while the firewall is off.".into()
+                        },
+                        ..Row::default()
+                    });
+                }
+                for (number, text) in status.rules {
+                    firewall.rows.push(Row {
+                        kind: "line".into(),
+                        id: format!("firewall-rule-{number}"),
+                        label: text,
+                        hint: format!("Rule {number}"),
+                        action: "Remove".into(),
+                        ..Row::default()
+                    });
+                }
                 firewall.rows.push(Row {
-                    kind: "hint".into(),
-                    id: "firewall-rules".into(),
-                    label: if status.active {
-                        "No extra rules. Only the defaults apply.".into()
-                    } else {
-                        "No rules while the firewall is off.".into()
-                    },
+                    kind: "input".into(),
+                    id: "firewall-add".into(),
+                    label: "Allow a port".into(),
+                    hint: "Like 22 or 8080/tcp. Ranges need a protocol.".into(),
+                    value: String::new(),
+                    action: "Add".into(),
                     ..Row::default()
                 });
             }
-            for (number, text) in status.rules {
-                firewall.rows.push(Row {
-                    kind: "line".into(),
-                    id: format!("firewall-rule-{number}"),
-                    label: text,
-                    hint: format!("Rule {number}"),
-                    action: "Remove".into(),
-                    ..Row::default()
-                });
-            }
-            firewall.rows.push(Row {
-                kind: "input".into(),
-                id: "firewall-add".into(),
-                label: "Allow a port".into(),
-                hint: "Like 22 or 8080/tcp. Ranges need a protocol.".into(),
-                value: String::new(),
-                action: "Add".into(),
-                ..Row::default()
-            });
         }
-        Err(_) => {
+        None => {
             // Same unchecked state as the shipping page: one row with a
             // Check firewall button instead of a switch, because nothing
             // privileged has been read yet.
@@ -5106,9 +5112,13 @@ fn privacy_bugs(mut p: Page) -> Page {
 }
 
 fn firewall_action(id: &str, action: &str) -> Result<(), String> {
-    if id == "firewall-check" && action == "action" {
-        crate::firewall::status()?;
+    if id == "firewall-advanced" && action == "action" {
+        let open = disclosure_open(id, false);
+        disclosure_state().lock().unwrap().insert(id.into(), !open);
         return Ok(());
+    }
+    if id == "firewall-check" && action == "action" {
+        return crate::firewall::refresh();
     }
     if let Some(index) = id.strip_prefix("firewall-app-") {
         if action == "toggle" {
@@ -5121,7 +5131,7 @@ fn firewall_action(id: &str, action: &str) -> Result<(), String> {
             let specs = apps
                 .get(index.parse::<usize>().unwrap_or(99))
                 .ok_or("unknown firewall app")?;
-            let status = crate::firewall::status()?;
+            let status = crate::firewall::status().ok_or("Check the firewall first")?;
             let allowed: Vec<String> = status
                 .rules
                 .iter()
@@ -5138,25 +5148,29 @@ fn firewall_action(id: &str, action: &str) -> Result<(), String> {
                     crate::firewall::add_rule(spec)?;
                 }
             }
+            crate::firewall::refresh()?;
         }
         return Ok(());
     }
     if let Some(number) = id.strip_prefix("firewall-rule-") {
         if action == "action" {
-            return crate::firewall::remove_rule(number);
+            crate::firewall::remove_rule(number)?;
+            return crate::firewall::refresh();
         }
     }
     if id == "firewall-add" && action.starts_with("input:") {
-        return crate::firewall::add_rule(action.trim_start_matches("input:"));
+        crate::firewall::add_rule(action.trim_start_matches("input:"))?;
+        return crate::firewall::refresh();
     }
     if id == "firewall-on" && action == "toggle" {
-        let active = crate::firewall::service_active().unwrap_or(false);
-        return crate::firewall::set_enabled(!active);
+        let active = crate::firewall::status()
+            .ok_or("Check the firewall first")?
+            .active;
+        crate::firewall::set_enabled(!active)?;
+        return crate::firewall::refresh();
     }
     if id == "firewall-state" && action == "action" {
-        let status = crate::firewall::status()?;
-        let _ = status;
-        return Ok(());
+        return crate::firewall::refresh();
     }
     Ok(())
 }

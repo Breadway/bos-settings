@@ -175,6 +175,7 @@ export component AppWindow inherits Window {
                                 storage-used: storage-used;
                                 status: home-status;
                                 tile-clicked(id) => { root.tile-clicked(id); }
+                                attention-clicked(destination) => { root.page = destination; }
                             }
                             if page == "appearance": AppearancePage {
                                 gaps-in <=> gaps-in;

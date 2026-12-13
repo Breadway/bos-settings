@@ -1258,6 +1258,7 @@ fn apply_home(window: &AppWindow, home: &data::Home) {
             .into(),
             hint: "Package cleanup keeps the newest versions. Review totals before deleting.".into(),
             action: "Manage".into(),
+            destination: "storage".into(),
             primary: false,
         },
         AttentionRow {
@@ -1268,6 +1269,7 @@ fn apply_home(window: &AppWindow, home: &data::Home) {
             },
             hint: "System packages, bread apps and firmware.".into(),
             action: "Review".into(),
+            destination: "updates".into(),
             primary: true,
         },
         AttentionRow {
@@ -1278,6 +1280,7 @@ fn apply_home(window: &AppWindow, home: &data::Home) {
             },
             hint: "System snapshots protect the system. A separate backup protects your personal files.".into(),
             action: if home.backup_ready { "Review".into() } else { "Set up".into() },
+            destination: "restore".into(),
             primary: false,
         },
     ];
