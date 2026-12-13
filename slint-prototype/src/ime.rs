@@ -79,9 +79,20 @@ pub fn status() -> Status {
 pub fn set_enabled(enabled: bool) -> Result<(), String> {
     let path = env_path();
     if !enabled {
-        if path.exists() {
-            std::fs::remove_file(&path).map_err(|error| error.to_string())?;
+        for file in [
+            path,
+            config_dir().join("hypr/bos-settings-input-method.conf"),
+        ] {
+            if let Err(error) = std::fs::remove_file(file) {
+                if error.kind() != std::io::ErrorKind::NotFound {
+                    return Err(error.to_string());
+                }
+            }
         }
+        crate::util::remove_hypr_source("bos-settings-input-method.conf")?;
+        let _ = Command::new("systemctl")
+            .args(["--user", "disable", "--now", "fcitx5.service"])
+            .output();
         let _ = Command::new("fcitx5-remote").arg("-e").output();
         return Ok(());
     }
@@ -91,7 +102,8 @@ pub fn set_enabled(enabled: bool) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
     }
-    let body = "GTK_IM_MODULE=fcitx\nQT_IM_MODULE=fcitx\nXMODIFIERS=@im=fcitx\nSDL_IM_MODULE=fcitx\n";
+    let body =
+        "GTK_IM_MODULE=fcitx\nQT_IM_MODULE=fcitx\nXMODIFIERS=@im=fcitx\nSDL_IM_MODULE=fcitx\n";
     let temp = path.with_extension("tmp");
     std::fs::write(&temp, body).map_err(|error| error.to_string())?;
     std::fs::rename(&temp, &path).map_err(|error| error.to_string())?;
@@ -123,7 +135,8 @@ pub fn open_config() -> Result<(), String> {
 mod tests {
     #[test]
     fn env_body_lists_every_toolkit() {
-        let body = "GTK_IM_MODULE=fcitx\nQT_IM_MODULE=fcitx\nXMODIFIERS=@im=fcitx\nSDL_IM_MODULE=fcitx\n";
+        let body =
+            "GTK_IM_MODULE=fcitx\nQT_IM_MODULE=fcitx\nXMODIFIERS=@im=fcitx\nSDL_IM_MODULE=fcitx\n";
         assert!(body.contains("GTK_IM_MODULE"));
         assert!(body.contains("XMODIFIERS"));
     }

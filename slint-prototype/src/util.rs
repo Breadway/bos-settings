@@ -120,17 +120,30 @@ pub fn write_secure(path: &Path, contents: &str) -> Result<(), String> {
         std::fs::create_dir_all(parent)
             .map_err(|error| format!("creating {}: {error}", parent.display()))?;
     }
-    let temp = path.with_extension("tmp-secure");
-    std::fs::write(&temp, contents)
-        .map_err(|error| format!("writing {}: {error}", path.display()))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&temp, std::fs::Permissions::from_mode(0o600))
-            .map_err(|error| format!("securing {}: {error}", temp.display()))?;
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let temp = path.with_extension(format!(
+        "tmp-secure-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&temp)
+        .map_err(|error| format!("creating {}: {error}", temp.display()))?;
+    let result = file
+        .write_all(contents.as_bytes())
+        .and_then(|()| file.sync_all())
+        .and_then(|()| std::fs::rename(&temp, path));
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temp);
     }
-    std::fs::rename(&temp, path).map_err(|error| format!("writing {}: {error}", path.display()))?;
-    Ok(())
+    result.map_err(|error| format!("writing {}: {error}", path.display()))
 }
 
 pub fn strip_ansi(s: &str) -> String {

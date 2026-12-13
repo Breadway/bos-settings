@@ -134,8 +134,7 @@ fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
                 .map(|extension| extension.to_string_lossy().to_string())
                 .unwrap_or_default()
         ));
-        std::fs::copy(path, &backup)
-            .map_err(|error| format!("{}: {error}", backup.display()))?;
+        std::fs::copy(path, &backup).map_err(|error| format!("{}: {error}", backup.display()))?;
     }
     std::fs::rename(&temp, path).map_err(|error| {
         let _ = std::fs::remove_file(&temp);
@@ -165,27 +164,34 @@ fn update_ini(text: &str, key: &str, value: &str) -> String {
     lines.join("\n") + "\n"
 }
 
-fn save_gtk(prefs: &Preferences) -> Result<(), String> {
+fn save_gtk(prefs: &Preferences, config_dir: &Path) -> Result<(), String> {
     for folder in ["gtk-3.0", "gtk-4.0"] {
-        let path = config_dir().join(folder).join("settings.ini");
+        let path = config_dir.join(folder).join("settings.ini");
         let text = std::fs::read_to_string(&path).unwrap_or_default();
         let text = update_ini(
             &text,
             "gtk-font-name",
             &format!("{} {}", prefs.font_family, prefs.text_size),
         );
-        let text = update_ini(&text, "gtk-cursor-theme-size", &prefs.cursor_size.to_string());
+        let text = update_ini(
+            &text,
+            "gtk-cursor-theme-size",
+            &prefs.cursor_size.to_string(),
+        );
         write_atomic(&path, &text)?;
     }
     Ok(())
 }
 
 pub fn save(prefs: &Preferences) -> Result<(), String> {
-    save_to(prefs, &config_dir().join("hypr"))
+    save_to(prefs, &config_dir())?;
+    let _ = std::process::Command::new("hyprctl").arg("reload").status();
+    Ok(())
 }
 
-pub fn save_to(prefs: &Preferences, hypr_dir: &Path) -> Result<(), String> {
+pub fn save_to(prefs: &Preferences, config_dir: &Path) -> Result<(), String> {
     validate(prefs)?;
+    let hypr_dir = config_dir.join("hypr");
     let main = hypr_dir.join("hyprland.lua");
     let mut main_text = std::fs::read_to_string(&main).map_err(|_| {
         "Hyprland's config file (hyprland.lua) was not found. Preferences have not been saved."
@@ -212,9 +218,7 @@ pub fn save_to(prefs: &Preferences, hypr_dir: &Path) -> Result<(), String> {
         &stored_path,
         &serde_json::to_string_pretty(&stored).map_err(|error| error.to_string())?,
     )?;
-    save_gtk(prefs)?;
-    let _ = std::process::Command::new("hyprctl").arg("reload").status();
-    Ok(())
+    save_gtk(prefs, config_dir)
 }
 
 #[cfg(test)]

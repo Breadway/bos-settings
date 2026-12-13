@@ -4,40 +4,37 @@
 //! Run this with `cargo run -p bos-settings-slint` from `slint-prototype/`,
 //! or `cargo run --manifest-path slint-prototype/Cargo.toml`.
 //!
-//! Every sidebar page is rendered. Controls whose page has a write path run
-//! the shipping command; the rest keep their value in the prototype's own
-//! state file (see `pagedata::keep_intent`) instead of pretending to change the
-//! system.
+//! Page values are read from BOS configuration and services.
 
 mod apps;
 mod backup;
 mod bluetooth;
 mod bread;
-mod breadram;
-mod breadbug;
 mod breadbar;
 mod breadbox;
+mod breadbug;
 mod breadpad;
+mod breadram;
 mod breadsearch;
 mod breadshot;
 mod config;
-mod lock;
-mod network;
-mod sound;
-mod nightlight;
-mod notifications;
-mod nvidia;
-mod power_settings;
-mod prefs;
-mod service;
 mod data;
 mod display_rescue;
 mod displays;
-mod firewall;
 mod extra_icons;
+mod firewall;
 mod icons;
 mod ime;
+mod lock;
+mod network;
+mod nightlight;
+mod notifications;
+mod nvidia;
 mod pagedata;
+mod power_settings;
+mod prefs;
+mod service;
+mod sound;
 mod theme;
 mod updates;
 mod users;
@@ -58,13 +55,47 @@ mod tests {
 
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|arg| arg == "--scheduled-backup") {
+        return backup::scheduled_backup().map_err(anyhow::Error::msg);
+    }
     if args.iter().any(|arg| arg == "--display-watchdog") {
         display_rescue::run_watchdog(&args);
         return Ok(());
     }
+    let mut instance = None;
+    if !args
+        .iter()
+        .any(|arg| arg == "--screenshot" || arg == "--output")
+    {
+        let target = args.windows(2).filter(|pair| pair[0] == "--page").last();
+        match single_instance(target.map_or("", |pair| pair[1].as_str()))? {
+            Instance::Primary(lock, listener) => instance = Some((lock, listener)),
+            Instance::Forwarded => return Ok(()),
+            Instance::Standalone => {}
+        }
+    }
     display_rescue::recover_at_start();
     display_rescue::revert_on_signal();
     let window = AppWindow::new()?;
+    let _instance_lock = instance.map(|(lock, listener)| {
+        let weak = window.as_weak();
+        std::thread::spawn(move || {
+            use std::io::Read;
+            for client in listener.incoming().map_while(Result::ok) {
+                let _ = client.set_read_timeout(Some(std::time::Duration::from_secs(1)));
+                let mut target = String::new();
+                if client.take(512).read_to_string(&mut target).is_ok() {
+                    let _ = weak.upgrade_in_event_loop(move |window| {
+                        if !target.is_empty() {
+                            window.set_page(page_destination(&target).into());
+                        }
+                        let _ = window.show();
+                    });
+                }
+            }
+        });
+        lock
+    });
     apply_palette(&window);
     apply_metrics(&window);
     window.set_search_icon(icons::SEARCH.into());
@@ -222,40 +253,56 @@ fn main() -> anyhow::Result<()> {
         }
     });
 
-    // The same hand-off the shipping app's tooling uses: `--page appearance`
-    // opens on that page instead of Home, `--width` renders at a set width and
-    // `--screenshot <path>` writes one PNG and exits.
-    let mut screenshot: Option<String> = None;
+    // Keep the Svelte screenshot invocation while accepting the original
+    // Slint shorthand `--page VIEW --screenshot FILE`.
+    let mut page = None;
+    let mut screenshot = None;
+    let mut output = None;
     let mut width: Option<u32> = None;
+    let mut height: Option<u32> = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            "--page" => {
-                if let Some(page) = args.next() {
-                    window.set_page(page.into());
-                }
-            }
+            "--page" => page = args.next(),
             "--screenshot" => screenshot = args.next(),
+            "--output" => output = args.next(),
             "--width" => width = args.next().and_then(|value| value.parse::<u32>().ok()),
+            "--height" => height = args.next().and_then(|value| value.parse::<u32>().ok()),
             _ => {}
         }
     }
 
-    // 1280x840 is the shipping window; a requested width keeps its aspect.
-    let height = width
-        .map(|width| ((width as f64) * (840.0 / 1280.0)).round() as u32)
-        .unwrap_or(840);
+    if output.is_some() {
+        page = Some(
+            screenshot
+                .take()
+                .ok_or_else(|| anyhow::anyhow!("--output requires --screenshot VIEW"))?,
+        );
+        screenshot = output;
+        width = Some(width.unwrap_or(1920));
+        height = Some(height.unwrap_or(1200));
+    }
+    if let Some(page) = page {
+        window.set_page(page_destination(&page).into());
+    }
+    let height = height.unwrap_or_else(|| {
+        width
+            .map(|w| (f64::from(w) * 840.0 / 1280.0).round() as u32)
+            .unwrap_or(840)
+    });
     window
         .window()
         .set_size(slint::PhysicalSize::new(width.unwrap_or(1280), height));
 
     // Kept alive past this block: a dropped Slint timer stops itself, and the
     // app would then run forever without ever taking the picture.
-    let mut screenshot_timer: Option<slint::Timer> = None;
+    let mut _screenshot_timer: Option<slint::Timer> = None;
+    let screenshot_error = Rc::new(std::cell::RefCell::new(None));
     if let Some(path) = screenshot {
         // Let the page load (it shells out to nmcli, upower and pacman) and
         // the first frames render before taking the picture.
         let weak = window.as_weak();
+        let error_slot = screenshot_error.clone();
         let shot = slint::Timer::default();
         shot.start(
             slint::TimerMode::SingleShot,
@@ -269,13 +316,13 @@ fn main() -> anyhow::Result<()> {
                         .and_then(|frame| save_png(&path, &frame))
                     {
                         Ok(()) => println!("wrote {path}"),
-                        Err(error) => eprintln!("screenshot failed: {error}"),
+                        Err(error) => *error_slot.borrow_mut() = Some(error),
                     }
                 }
                 let _ = slint::quit_event_loop();
             },
         );
-        screenshot_timer = Some(shot);
+        _screenshot_timer = Some(shot);
     }
 
     // Slint has no resize callback, so poll the window size the way the CSS
@@ -482,7 +529,8 @@ fn main() -> anyhow::Result<()> {
                 if page == "sound" && crate::sound::take_changed() {
                     *loaded.lock().unwrap() = String::new();
                 }
-                if page == *loaded.lock().unwrap() || busy.load(std::sync::atomic::Ordering::SeqCst) {
+                if page == *loaded.lock().unwrap() || busy.load(std::sync::atomic::Ordering::SeqCst)
+                {
                     return;
                 }
                 if page == "about" && *loaded.lock().unwrap() != "about" {
@@ -502,7 +550,10 @@ fn main() -> anyhow::Result<()> {
                 std::thread::spawn(move || {
                     let data = pagedata::load(&page);
                     let _ = slint::invoke_from_event_loop(move || {
-                        if let Some(window) = load_weak.upgrade() {
+                        if let Some(window) = load_weak
+                            .upgrade()
+                            .filter(|w| w.get_page().as_str() == page)
+                        {
                             apply_page(&window, data);
                         }
                         *loaded.lock().unwrap() = page.clone();
@@ -513,7 +564,9 @@ fn main() -> anyhow::Result<()> {
         );
     }
 
+    let writes = std::sync::Arc::new(std::sync::Mutex::new(()));
     let act_weak = window.as_weak();
+    let row_writes = writes.clone();
     window.on_page_act(move |block, row, action| {
         let Some(window) = act_weak.upgrade() else {
             return;
@@ -524,11 +577,24 @@ fn main() -> anyhow::Result<()> {
             return;
         }
         let page = window.get_page().to_string();
+        let expected_id = window
+            .get_page_blocks()
+            .row_data(block as usize)
+            .and_then(|block| block.rows.row_data(row as usize))
+            .map(|row| row.id.to_string());
         let weak = window.as_weak();
+        let writes = row_writes.clone();
         std::thread::spawn(move || {
-            let data = pagedata::apply_action(&page, block as usize, row as usize, &action);
+            let _write = writes.lock().unwrap();
+            let data = pagedata::apply_action(
+                &page,
+                block as usize,
+                row as usize,
+                expected_id.as_deref(),
+                &action,
+            );
             let _ = slint::invoke_from_event_loop(move || {
-                if let Some(window) = weak.upgrade() {
+                if let Some(window) = weak.upgrade().filter(|w| w.get_page().as_str() == page) {
                     apply_page(&window, data);
                 }
             });
@@ -536,6 +602,7 @@ fn main() -> anyhow::Result<()> {
     });
 
     let block_weak = window.as_weak();
+    let block_writes = writes.clone();
     window.on_page_block_act(move |block, action| {
         let Some(window) = block_weak.upgrade() else {
             return;
@@ -543,10 +610,12 @@ fn main() -> anyhow::Result<()> {
         let page = window.get_page().to_string();
         let action = action.to_string();
         let weak = window.as_weak();
+        let writes = block_writes.clone();
         std::thread::spawn(move || {
+            let _write = writes.lock().unwrap();
             let data = pagedata::apply_block_action(&page, block as usize, &action);
             let _ = slint::invoke_from_event_loop(move || {
-                if let Some(window) = weak.upgrade() {
+                if let Some(window) = weak.upgrade().filter(|w| w.get_page().as_str() == page) {
                     apply_page(&window, data);
                 }
             });
@@ -560,10 +629,12 @@ fn main() -> anyhow::Result<()> {
         };
         let page = window.get_page().to_string();
         let weak = window.as_weak();
+        let writes = writes.clone();
         std::thread::spawn(move || {
+            let _write = writes.lock().unwrap();
             let data = pagedata::select_chip(&page, block as usize, chip as usize);
             let _ = slint::invoke_from_event_loop(move || {
-                if let Some(window) = weak.upgrade() {
+                if let Some(window) = weak.upgrade().filter(|w| w.get_page().as_str() == page) {
                     apply_page(&window, data);
                 }
             });
@@ -581,7 +652,89 @@ fn main() -> anyhow::Result<()> {
         slint::CloseRequestResponse::HideWindow
     });
     window.run()?;
+    if let Some(error) = screenshot_error.borrow_mut().take() {
+        anyhow::bail!("screenshot failed: {error}");
+    }
     Ok(())
+}
+
+fn page_destination(page: &str) -> &str {
+    match page {
+        "vpn" | "breadcrumbs" => "network",
+        "hyprland" | "breadmon" => "displays",
+        "breadpaper" => "appearance",
+        "breadbar" | "breadbox" | "breadshot" | "breadclip" | "breadpad" | "breadsearch"
+        | "breadhelp" | "more" => "desktop",
+        "input" | "keybinds" => "keyboard",
+        "breadlock" => "lock",
+        "accessibility" => "a11y",
+        "printing" => "printers",
+        "apps" => "defaults",
+        "optional" => "getapps",
+        "breadbug" | "bugreports" | "firewall" => "privacy",
+        "autostart" => "startup",
+        "system" => "updates",
+        other => other,
+    }
+}
+
+enum Instance {
+    Primary(std::fs::File, std::os::unix::net::UnixListener),
+    Forwarded,
+    Standalone,
+}
+
+fn single_instance(page: &str) -> anyhow::Result<Instance> {
+    use std::io::{ErrorKind, Write};
+    use std::os::unix::net::{UnixListener, UnixStream};
+
+    let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR") else {
+        return Ok(Instance::Standalone);
+    };
+    // Binding the listener after acquiring the lock allows a stale socket
+    // from a crash to be removed without racing another primary instance.
+    let dir = std::path::PathBuf::from(runtime).join("bos-settings-slint");
+    std::fs::create_dir_all(&dir)?;
+    let lock = std::fs::File::options()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(dir.join("instance.lock"))?;
+    let socket = dir.join("instance.sock");
+    match lock.try_lock() {
+        Ok(()) => {
+            match std::fs::remove_file(&socket) {
+                Ok(()) => {}
+                Err(error) if error.kind() == ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+            }
+            Ok(Instance::Primary(lock, UnixListener::bind(socket)?))
+        }
+        Err(std::fs::TryLockError::WouldBlock) => {
+            // The primary can still be between acquiring the lock and bind.
+            for attempt in 0..20 {
+                match UnixStream::connect(&socket) {
+                    Ok(mut stream) => {
+                        stream.write_all(page.as_bytes())?;
+                        return Ok(Instance::Forwarded);
+                    }
+                    Err(error)
+                        if attempt < 19
+                            && matches!(
+                                error.kind(),
+                                ErrorKind::NotFound | ErrorKind::ConnectionRefused
+                            ) =>
+                    {
+                        std::thread::sleep(std::time::Duration::from_millis(25));
+                    }
+                    Err(error) => return Err(error.into()),
+                }
+            }
+            unreachable!("the last connection attempt returns a result")
+        }
+        Err(std::fs::TryLockError::Error(error)) => Err(error.into()),
+    }
 }
 
 fn apply_page(window: &AppWindow, page: pagedata::Page) {
@@ -603,8 +756,9 @@ fn apply_page(window: &AppWindow, page: pagedata::Page) {
 }
 
 fn save_png(path: &str, frame: &slint::SharedPixelBuffer<slint::Rgba8Pixel>) -> Result<(), String> {
-    let image = image::RgbaImage::from_raw(frame.width(), frame.height(), frame.as_bytes().to_vec())
-        .ok_or_else(|| "the rendered frame could not be read".to_string())?;
+    let image =
+        image::RgbaImage::from_raw(frame.width(), frame.height(), frame.as_bytes().to_vec())
+            .ok_or_else(|| "the rendered frame could not be read".to_string())?;
     image.save(path).map_err(|error| error.to_string())
 }
 
@@ -899,7 +1053,11 @@ fn apply_home(window: &AppWindow, home: &data::Home) {
     window.set_greeting(home.greeting.clone().into());
     window.set_lede(home.lede.clone().into());
     let night_detail = if home.night_installed {
-        if home.night_on { "On" } else { "Off" }
+        if home.night_on {
+            "On"
+        } else {
+            "Off"
+        }
     } else {
         "Not installed"
     };
@@ -909,7 +1067,11 @@ fn apply_home(window: &AppWindow, home: &data::Home) {
         home.power_mode_detail.clone()
     };
     let plane_detail = if home.airplane_available {
-        if home.airplane_on { "Radios off" } else { "Off" }
+        if home.airplane_on {
+            "Radios off"
+        } else {
+            "Off"
+        }
     } else {
         "No radios found"
     };
@@ -930,7 +1092,13 @@ fn apply_home(window: &AppWindow, home: &data::Home) {
             home.night_on,
             home.night_installed,
         ),
-        tile("dnd", "Do not disturb", &home.dnd_detail, "bell", home.dnd_on),
+        tile(
+            "dnd",
+            "Do not disturb",
+            &home.dnd_detail,
+            "bell",
+            home.dnd_on,
+        ),
         tile_enabled(
             "power",
             "Power mode",

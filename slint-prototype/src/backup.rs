@@ -87,28 +87,7 @@ pub fn save(repo: &str, password: Option<&str>) -> Result<(), String> {
     if let Some(secret) = secret {
         doc.insert("password", toml_edit::value(secret));
     }
-    let path = config_path();
-    let Some(parent) = path.parent() else {
-        return Err("config path has no parent".into());
-    };
-    std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-    std::fs::write(&path, doc.to_string()).map_err(|error| error.to_string())?;
-    let saved = load();
-    if !saved.password.is_empty() {
-        let pass = dir_path().join("restic.pass");
-        std::fs::write(&pass, &saved.password).map_err(|error| error.to_string())?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&pass, std::fs::Permissions::from_mode(0o600));
-        }
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
-    }
-    Ok(())
+    crate::util::write_secure(&config_path(), &doc.to_string())
 }
 
 pub fn valid_repo(repo: &str) -> bool {
@@ -123,10 +102,27 @@ pub fn valid_repo(repo: &str) -> bool {
 }
 
 pub fn valid_restore_target(path: &str) -> bool {
-    let path = Path::new(path);
-    path.is_absolute()
-        && !path.to_string_lossy().contains('\n')
-        && !path.to_string_lossy().contains('\0')
+    if path.len() > 512 || path.contains(['\n', '\0']) || !Path::new(path).is_absolute() {
+        return false;
+    }
+    let mut normalized = PathBuf::from("/");
+    for component in Path::new(path).components() {
+        match component {
+            std::path::Component::Normal(part) => normalized.push(part),
+            std::path::Component::ParentDir => {
+                normalized.pop();
+            }
+            _ => {}
+        }
+    }
+    if normalized == Path::new("/") || normalized == home() {
+        return false;
+    }
+    if let Ok(resolved) = std::fs::canonicalize(path) {
+        let resolved_home = std::fs::canonicalize(home()).unwrap_or_else(|_| home());
+        return resolved != Path::new("/") && resolved != resolved_home;
+    }
+    true
 }
 
 pub fn restic_snapshots() -> Result<Vec<ResticSnapshot>, String> {
@@ -160,31 +156,22 @@ pub fn restic_snapshots() -> Result<Vec<ResticSnapshot>, String> {
         .unwrap_or_default())
 }
 
-fn run_restic(action: &str, args: &[String], password: &str) -> Result<(), String> {
-    let dir = config_dir().join("bos-settings");
-    std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
-    let pass = dir.join("restic.pass");
-    std::fs::write(&pass, password).map_err(|error| error.to_string())?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&pass, std::fs::Permissions::from_mode(0o600));
-    }
-    Command::new("kitty")
-        .arg("-e")
-        .arg("env")
-        .arg(format!("RESTIC_PASSWORD_FILE={}", pass.display()))
-        .arg("restic")
-        .arg("--repo")
-        .arg(&config_repo())
+fn run_restic(action: &str, args: &[String], config: &Config) -> Result<(), String> {
+    let output = Command::new("restic")
+        .args(["--repo", &config.repo])
         .args(args)
-        .spawn()
-        .map(|_| ())
-        .map_err(|error| format!("couldn't start {action}: {error}"))
-}
-
-fn config_repo() -> String {
-    load().repo
+        .env("RESTIC_PASSWORD", &config.password)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|error| format!("couldn't start {action}: {error}"))?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "{action} failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ))
+    }
 }
 
 pub fn restic_init() -> Result<(), String> {
@@ -192,7 +179,7 @@ pub fn restic_init() -> Result<(), String> {
     if !valid_repo(&config.repo) || !config.has_password {
         return Err("set a repository and password first".into());
     }
-    run_restic("restic init", &["init".into()], &config.password)
+    run_restic("restic init", &["init".into()], &config)
 }
 
 pub fn restic_backup() -> Result<(), String> {
@@ -200,14 +187,62 @@ pub fn restic_backup() -> Result<(), String> {
     if !valid_repo(&config.repo) || !config.has_password {
         return Err("set a repository and password first".into());
     }
-    run_restic(
-        "restic backup",
-        &["backup".into(), home().to_string_lossy().into_owned()],
-        &config.password,
-    )
+    run_restic("restic backup", &backup_args(), &config)
+}
+
+fn backup_args() -> Vec<String> {
+    let home = home();
+    let mut args = vec!["backup".into(), "--exclude-caches".into()];
+    for name in ["node_modules", "target", ".git"] {
+        args.extend(["--exclude".into(), name.into()]);
+    }
+    for path in [
+        ".cache",
+        ".local/share/Trash",
+        ".local/share/Steam",
+        ".local/share/containers",
+        ".npm",
+        ".cargo/registry",
+        ".cargo/git",
+        ".rustup",
+        ".var/app",
+    ] {
+        args.extend([
+            "--exclude".into(),
+            home.join(path).to_string_lossy().into_owned(),
+        ]);
+    }
+    args.push(home.to_string_lossy().into_owned());
+    args
+}
+
+pub fn scheduled_backup() -> Result<(), String> {
+    let config = load();
+    if !valid_repo(&config.repo) || !config.has_password {
+        return Err("set a repository and password first".into());
+    }
+    let exit = Command::new("restic")
+        .args(["--repo", &config.repo])
+        .args(backup_args())
+        .env("RESTIC_PASSWORD", config.password)
+        .stdin(std::process::Stdio::null())
+        .status()
+        .map_err(|error| error.to_string())?;
+    if exit.success() {
+        Ok(())
+    } else {
+        Err("Scheduled backup failed; inspect the user service journal".into())
+    }
 }
 
 pub fn restic_restore(snapshot: &str, target: &str, dry_run: bool) -> Result<(), String> {
+    if snapshot != "latest"
+        && (snapshot.is_empty()
+            || snapshot.len() > 64
+            || !snapshot.bytes().all(|byte| byte.is_ascii_hexdigit()))
+    {
+        return Err("invalid snapshot id".into());
+    }
     if !valid_restore_target(target) {
         return Err("choose an absolute folder outside the home directory".into());
     }
@@ -215,15 +250,23 @@ pub fn restic_restore(snapshot: &str, target: &str, dry_run: bool) -> Result<(),
     if !valid_repo(&config.repo) || !config.has_password {
         return Err("set a repository and password first".into());
     }
-    let mut args = vec!["restore".to_string(), snapshot.to_string(), "--target".into(), target.into()];
+    let mut args = vec![
+        "restore".to_string(),
+        snapshot.to_string(),
+        "--target".into(),
+        target.into(),
+    ];
     if dry_run {
         args.push("--dry-run".into());
     }
-    run_restic("restic restore", &args, &config.password)
+    run_restic("restic restore", &args, &config)
 }
 
 pub fn default_restore_dir(snapshot: &str) -> String {
-    home().join(format!("bos-restore-{snapshot}")).to_string_lossy().into_owned()
+    home()
+        .join(format!("bos-restore-{snapshot}"))
+        .to_string_lossy()
+        .into_owned()
 }
 
 pub fn schedule() -> String {
@@ -235,10 +278,8 @@ pub fn schedule() -> String {
     if !enabled {
         return "off".into();
     }
-    let text = std::fs::read_to_string(
-        config_dir().join("systemd/user/bos-settings-backup.timer"),
-    )
-    .unwrap_or_default();
+    let text = std::fs::read_to_string(config_dir().join("systemd/user/bos-settings-backup.timer"))
+        .unwrap_or_default();
     if text.contains("OnCalendar=weekly") {
         "weekly".into()
     } else {
@@ -267,19 +308,25 @@ pub fn set_schedule(value: &str) -> Result<(), String> {
     }
     let dir = config_dir().join("systemd/user");
     std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
-    let repo = config.repo.replace('\\', "\\\\").replace('"', "\\\"");
-    let pass = dir_path().join("restic.pass");
+    let exe = std::env::current_exe().map_err(|error| error.to_string())?;
+    let exe = exe.to_str().ok_or("The executable path is not UTF-8")?;
+    if exe.contains(['\n', '\r', '\0']) {
+        return Err("Invalid executable path".into());
+    }
+    let exe = exe
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('%', "%%");
     let service = format!(
-        "[Unit]\nDescription=BOS personal file backup\n[Service]\nType=oneshot\nNice=10\nEnvironment=RESTIC_PASSWORD_FILE={}\nExecStart=/usr/bin/restic --repo \"{}\" backup {}\n",
-        pass.display(),
-        repo,
-        home().display()
+        "[Unit]\nDescription=BOS personal file backup\n[Service]\nType=oneshot\nNice=10\nExecStart=\"{exe}\" --scheduled-backup\n"
     );
     let timer = format!(
         "[Unit]\nDescription=Scheduled BOS personal file backup\n[Timer]\nOnCalendar={value}\nPersistent=true\nRandomizedDelaySec=15m\n[Install]\nWantedBy=timers.target\n"
     );
-    std::fs::write(dir.join("bos-settings-backup.service"), service).map_err(|error| error.to_string())?;
-    std::fs::write(dir.join("bos-settings-backup.timer"), timer).map_err(|error| error.to_string())?;
+    std::fs::write(dir.join("bos-settings-backup.service"), service)
+        .map_err(|error| error.to_string())?;
+    std::fs::write(dir.join("bos-settings-backup.timer"), timer)
+        .map_err(|error| error.to_string())?;
     for args in [
         vec!["--user", "daemon-reload"],
         vec!["--user", "enable", "--now", "bos-settings-backup.timer"],
@@ -321,7 +368,11 @@ pub fn snapshots() -> Result<Vec<Snapshot>, String> {
                     let number = row.get("number")?.as_u64()?.to_string();
                     Some(Snapshot {
                         number,
-                        date: row.get("date").and_then(|value| value.as_str()).unwrap_or("").to_string(),
+                        date: row
+                            .get("date")
+                            .and_then(|value| value.as_str())
+                            .unwrap_or("")
+                            .to_string(),
                         description: row
                             .get("description")
                             .and_then(|value| value.as_str())
@@ -379,13 +430,13 @@ pub fn restore_snapshot(number: &str) -> Result<(), String> {
         return Err("invalid snapshot number".into());
     }
     let confirmation = format!("RESTORE {number}\n");
-    if crate::util::run_with_stdin(
-        &["pkexec", "bos-restore-snapshot", number],
-        &confirmation,
-    ) {
+    if crate::util::run_with_stdin(&["pkexec", "bos-restore-snapshot", number], &confirmation) {
         Ok(())
     } else {
-        Err("The snapshot could not be restored. The password prompt may have been cancelled.".into())
+        Err(
+            "The snapshot could not be restored. The password prompt may have been cancelled."
+                .into(),
+        )
     }
 }
 

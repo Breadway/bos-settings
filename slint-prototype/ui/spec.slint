@@ -133,8 +133,10 @@ component CheckBox inherits Rectangle {
 component InputBox inherits Rectangle {
     in-out property <string> text;
     in property <string> placeholder;
+    in property <bool> secret: false;
     in property <length> box-width: 150px;
     callback accepted(string);
+    callback edited(string);
     height: 34px;
     width: box-width;
     border-radius: 9px;
@@ -147,12 +149,14 @@ component InputBox inherits Rectangle {
         width: parent.width - 20px;
         height: 100%;
         text <=> root.text;
+        input-type: root.secret ? InputType.password : InputType.text;
         font-family: Theme.body;
         color: Theme.fg;
         font-size: 13px;
         vertical-alignment: center;
         single-line: true;
         accepted => { root.accepted(root.text); }
+        edited => { root.edited(root.text); }
     }
     if root.text == "" && root.placeholder != "": Text {
         x: 11px;
@@ -398,6 +402,9 @@ component SpecRowView inherits VerticalLayout {
     in property <SpecRow> data;
     in property <bool> first: false;
     callback act(string);
+    property <bool> editing-account: false;
+    property <bool> confirming-removal: false;
+    property <bool> confirming-action: false;
     width: 100%;
     spacing: 0px;
     alignment: start;
@@ -521,14 +528,74 @@ component SpecRowView inherits VerticalLayout {
                 alignment: end;
                 PillButton {
                     text: data.action.starts-with("open:") ? "Open" : data.action;
-                    clicked => { root.act("action"); }
+                    clicked => { root.editing-account = !root.editing-account; }
                 }
                 if data.tag == "Remove": PillButton {
                     text: "Remove";
                     ghost: true;
-                    clicked => { root.act("action2"); }
+                    clicked => { root.confirming-removal = !root.confirming-removal; }
                 }
             }
+        }
+    }
+
+    if data.kind == "user-add": HorizontalLayout {
+        alignment: start;
+        padding: 12px;
+        PillButton {
+            text: "Add a person";
+            clicked => { root.editing-account = !root.editing-account; }
+        }
+    }
+    if root.editing-account: VerticalLayout {
+        private property <string> account-name;
+        private property <string> account-user;
+        padding: 12px;
+        spacing: 8px;
+        if data.kind == "user-add": InputBox {
+            placeholder: "Full name (optional)";
+            edited(text) => { account-name = text; }
+        }
+        if data.kind == "user-add": InputBox {
+            placeholder: "Username";
+            edited(text) => { account-user = text; }
+        }
+        password := InputBox { placeholder: "Password"; secret: true; }
+        confirmation := InputBox { placeholder: "Confirm password"; secret: true; }
+        HorizontalLayout {
+            alignment: start;
+            spacing: 8px;
+            PillButton {
+                text: "Cancel";
+                clicked => { root.editing-account = false; }
+            }
+            PillButton {
+                text: data.kind == "user-add" ? "Add account" : "Change password";
+                enabled: password.text != "" && password.text == confirmation.text
+                    && (data.kind != "user-add" || account-user != "");
+                clicked => {
+                    if data.kind == "user-add" {
+                        root.act("add:" + account-user + "\n" + account-name + "\n" + password.text);
+                    } else {
+                        root.act("password:" + password.text);
+                    }
+                    root.editing-account = false;
+                }
+            }
+        }
+    }
+    if root.confirming-removal: HorizontalLayout {
+        alignment: start;
+        padding: 12px;
+        spacing: 8px;
+        Text { text: "Delete the account and its home directory?"; color: Theme.fg; }
+        PillButton {
+            text: "Cancel";
+            clicked => { root.confirming-removal = false; }
+        }
+        PillButton {
+            text: "Remove account";
+            clicked => { root.confirming-removal = false; root.act("remove"); }
         }
     }
 
@@ -571,7 +638,11 @@ component SpecRowView inherits VerticalLayout {
                     small: true;
                     ghost: !data.primary;
                     primary: data.primary;
-                    clicked => { root.act("action"); }
+                    enabled: data.enabled;
+                    clicked => {
+                        if data.tag == "confirm" || data.tag == "confirm-aur" { root.confirming-action = true; }
+                        else { root.act("action"); }
+                    }
                 }
                 if data.value != "": PillButton {
                     text: data.value;
@@ -585,6 +656,24 @@ component SpecRowView inherits VerticalLayout {
                     toggled(v) => { root.act("toggle"); }
                 }
             }
+        }
+    }
+
+    if root.confirming-action: VerticalLayout {
+        padding: 12px;
+        spacing: 6px;
+        Text {
+            text: data.tag == "confirm-aur"
+                ? "AUR packages contain community build scripts. Continue to interactive PKGBUILD review?"
+                : "Continue with this action? It cannot be undone here.";
+            color: Theme.fg;
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            alignment: start;
+            spacing: 8px;
+            PillButton { text: "Cancel"; clicked => { root.confirming-action = false; } }
+            PillButton { text: "Continue"; clicked => { root.confirming-action = false; root.act("action"); } }
         }
     }
 
@@ -910,7 +999,7 @@ component SpecRowView inherits VerticalLayout {
         }
     }
 
-    if data.kind != "item" && data.kind != "bar" && data.kind != "line" && data.kind != "detail" && data.kind != "hint" && data.kind != "disclosure" && data.kind != "leftbutton" && data.kind != "chips" && data.kind != "tags" && data.kind != "provider" && data.kind != "place" && data.kind != "tagbutton": HorizontalLayout {
+    if data.kind != "item" && data.kind != "bar" && data.kind != "line" && data.kind != "detail" && data.kind != "hint" && data.kind != "disclosure" && data.kind != "leftbutton" && data.kind != "chips" && data.kind != "tags" && data.kind != "provider" && data.kind != "place" && data.kind != "tagbutton" && data.kind != "user" && data.kind != "user-add": HorizontalLayout {
         width: 100%;
         padding-top: 11px;
         padding-bottom: 11px;
@@ -1029,6 +1118,7 @@ component SpecRowView inherits VerticalLayout {
                 }
                 if data.kind == "input": InputBox {
                     text: data.value;
+                    secret: data.id == "password" || data.id.ends-with("-password");
                     box-width: 200px;
                     accepted(text) => { root.act("input:" + text); }
                 }

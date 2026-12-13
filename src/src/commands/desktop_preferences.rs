@@ -76,8 +76,14 @@ fn lua(p: &DesktopPreferences) -> String {
 const HOOK: &str = "\n-- BOS Settings additional desktop preferences\npcall(dofile, (os.getenv('XDG_CONFIG_HOME') or (os.getenv('HOME') .. '/.config')) .. '/hypr/bos-settings-v2.lua')\n";
 #[tauri::command]
 pub fn save_desktop_preferences(preferences: DesktopPreferences) -> Result<(), String> {
-    validate(&preferences)?;
-    let main = config::config_dir().join("hypr/hyprland.lua");
+    save_to(&preferences, &config::config_dir())?;
+    util::hypr_reload();
+    Ok(())
+}
+
+fn save_to(preferences: &DesktopPreferences, config_dir: &std::path::Path) -> Result<(), String> {
+    validate(preferences)?;
+    let main = config_dir.join("hypr/hyprland.lua");
     let mut main_text = std::fs::read_to_string(&main).map_err(|_| {
         "Hyprland's config file (hyprland.lua) was not found. Preferences have not been saved."
             .to_string()
@@ -85,11 +91,12 @@ pub fn save_desktop_preferences(preferences: DesktopPreferences) -> Result<(), S
     if !main_text.contains("/hypr/bos-settings-v2.lua") {
         main_text.push_str(HOOK);
     }
-    let mut stored = std::fs::read_to_string(path())
+    let stored_path = config_dir.join("hypr/bos-settings-v2.json");
+    let mut stored = std::fs::read_to_string(&stored_path)
         .ok()
         .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
         .unwrap_or_else(|| serde_json::json!({}));
-    let values = serde_json::to_value(&preferences).map_err(|e| e.to_string())?;
+    let values = serde_json::to_value(preferences).map_err(|e| e.to_string())?;
     let object = stored
         .as_object_mut()
         .ok_or("Desktop preferences must be a JSON object")?;
@@ -97,23 +104,84 @@ pub fn save_desktop_preferences(preferences: DesktopPreferences) -> Result<(), S
         object.insert(key.clone(), value.clone());
     }
     config::atomic_write(
-        &config::config_dir().join("hypr/bos-settings-v2.lua"),
-        &lua(&preferences),
+        &config_dir.join("hypr/bos-settings-v2.lua"),
+        &lua(preferences),
     )
     .map_err(|e| e.to_string())?;
     config::atomic_write(&main, &main_text).map_err(|e| e.to_string())?;
     config::atomic_write(
-        &path(),
+        &stored_path,
         &serde_json::to_string_pretty(&stored).map_err(|e| e.to_string())?,
     )
     .map_err(|e| e.to_string())?;
-    save_gtk_size(&preferences)?;
-    util::hypr_reload();
-    Ok(())
+    save_gtk_size(preferences, config_dir)
 }
+#[cfg(test)]
+#[allow(dead_code)]
+#[path = "../../../slint-prototype/src/prefs.rs"]
+mod slint_prefs;
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn svelte_and_slint_write_identical_desktop_preferences() {
+        let base = std::env::temp_dir().join(format!("bos-settings-parity-{}", std::process::id()));
+        let svelte = base.join("svelte");
+        let slint = base.join("slint");
+        let compare = || {
+            for dir in [&svelte, &slint] {
+                std::fs::create_dir_all(dir.join("hypr"))?;
+                std::fs::write(dir.join("hypr/hyprland.lua"), "-- User config\n")?;
+                std::fs::write(
+                    dir.join("hypr/bos-settings-v2.json"),
+                    r#"{"keep":"custom setting"}"#,
+                )?;
+                for gtk in ["gtk-3.0", "gtk-4.0"] {
+                    std::fs::create_dir_all(dir.join(gtk))?;
+                    std::fs::write(dir.join(gtk).join("settings.ini"), "[Settings]\nkeep=yes\n")?;
+                }
+            }
+            for natural_scroll in [false, true] {
+                let prefs = DesktopPreferences {
+                    natural_scroll,
+                    pointer_speed: 0.35,
+                    click_method: "buttonareas".into(),
+                    font_family: "Inter".into(),
+                    text_size: 16,
+                    reduce_motion: true,
+                    ..Default::default()
+                };
+                let slint_prefs = serde_json::from_value(serde_json::to_value(&prefs)?)?;
+                save_to(&prefs, &svelte).map_err(std::io::Error::other)?;
+                slint_prefs::save_to(&slint_prefs, &slint).map_err(std::io::Error::other)?;
+                for file in [
+                    "hypr/hyprland.lua",
+                    "hypr/bos-settings-v2.lua",
+                    "hypr/bos-settings-v2.json",
+                    "gtk-3.0/settings.ini",
+                    "gtk-4.0/settings.ini",
+                ] {
+                    assert_eq!(
+                        std::fs::read(svelte.join(file))?,
+                        std::fs::read(slint.join(file))?,
+                        "{file}"
+                    );
+                }
+                let config: serde_json::Value = serde_json::from_slice(&std::fs::read(
+                    slint.join("hypr/bos-settings-v2.json"),
+                )?)?;
+                assert_eq!(config["natural_scroll"], natural_scroll);
+                assert_eq!(config["keep"], "custom setting");
+            }
+            Ok::<_, anyhow::Error>(())
+        };
+        let result = compare();
+        std::fs::remove_dir_all(base).unwrap();
+        result.unwrap();
+    }
+
     #[test]
     fn generated_lua_executes_against_typed_compositor_api() {
         for (motion, method) in [(false, "clickfinger"), (true, "buttonareas")] {
@@ -180,9 +248,9 @@ fn update_ini(text: &str, key: &str, value: &str) -> String {
     }
     lines.join("\n") + "\n"
 }
-fn save_gtk_size(p: &DesktopPreferences) -> Result<(), String> {
+fn save_gtk_size(p: &DesktopPreferences, config_dir: &std::path::Path) -> Result<(), String> {
     for folder in ["gtk-3.0", "gtk-4.0"] {
-        let path = config::config_dir().join(folder).join("settings.ini");
+        let path = config_dir.join(folder).join("settings.ini");
         let text = std::fs::read_to_string(&path).unwrap_or_default();
         let text = update_ini(
             &text,

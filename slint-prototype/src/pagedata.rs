@@ -235,7 +235,7 @@ fn item(id: &str, icon: &str, label: &str, hint: &str) -> Row {
 // ---------------------------------------------------------------- notifications
 
 pub fn load(id: &str) -> Page {
-    let mut page = match id {
+    match id {
         "notifications" => notifications(),
         "sharing" => sharing(),
         "defaults" => defaults(),
@@ -277,141 +277,7 @@ pub fn load(id: &str) -> Page {
         "desktop" => desktop(),
         "keyboard" => keyboard(),
         other => page(other, "", other, ""),
-    };
-    apply_state(&mut page);
-    page
-}
-
-// ---------------------------------------------------------------- UI state
-// Controls remember their value in one small TOML file, so the prototype is
-// usable without the shipping app. Keys are "page:row-id" or "page:blockN".
-
-fn state_path() -> PathBuf {
-    std::env::var_os("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))
-        .unwrap_or_else(|| PathBuf::from(".local/state"))
-        .join("bos-settings-slint/state.toml")
-}
-
-fn read_state(path: &std::path::Path) -> HashMap<String, String> {
-    let mut map = HashMap::new();
-    let Some(table) = std::fs::read_to_string(path)
-        .ok()
-        .and_then(|text| text.parse::<toml::Value>().ok())
-        .and_then(|value| value.as_table().cloned())
-    else {
-        return map;
-    };
-    for (key, value) in table {
-        if let Some(text) = value.as_str() {
-            map.insert(key, text.to_string());
-        }
     }
-    map
-}
-
-fn state() -> &'static Mutex<HashMap<String, String>> {
-    static STATE: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
-    STATE.get_or_init(|| Mutex::new(read_state(&state_path())))
-}
-
-fn save_state(map: &HashMap<String, String>) {
-    let path = state_path();
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    let mut table = toml::map::Map::new();
-    for (key, value) in map {
-        table.insert(key.clone(), toml::Value::String(value.clone()));
-    }
-    if let Ok(text) = toml::to_string(&toml::Value::Table(table)) {
-        let _ = std::fs::write(path, text);
-    }
-}
-
-fn state_put(key: String, value: String) {
-    let mut map = state().lock().unwrap();
-    map.insert(key, value);
-    save_state(&map);
-}
-
-fn apply_state(page: &mut Page) {
-    let map = state().lock().unwrap();
-    apply_state_with(&map, page);
-}
-
-fn apply_state_with(map: &HashMap<String, String>, page: &mut Page) {
-    // Memory shows the daemon's file, never the prototype's own scratch state.
-    if page.id == "memory" {
-        return;
-    }
-    for (block_index, block) in page.blocks.iter_mut().enumerate() {
-        let block_key = format!("{}:block{block_index}", page.id);
-        if block.tag == "toggle" {
-            if let Some(value) = map.get(&block_key) {
-                block.on = value == "true";
-            }
-        }
-        if block.kind == "chips" {
-            if let Some(index) = map.get(&block_key).and_then(|v| v.parse::<i32>().ok()) {
-                block.chip = index;
-            }
-        }
-        for row in &mut block.rows {
-            let key = format!("{}:{}", page.id, row.id);
-            match row.kind.as_str() {
-                "toggle" => {
-                    if let Some(value) = map.get(&key) {
-                        row.checked = value == "true";
-                    }
-                }
-                "select" => {
-                    if row.selected == 0 {
-                        if let Some(index) = row.options.iter().position(|o| *o == row.value) {
-                            row.selected = index as i32;
-                        }
-                    }
-                    if let Some(index) = map.get(&key).and_then(|v| v.parse::<i32>().ok()) {
-                        if let Some(option) = row.options.get(index as usize) {
-                            row.value = option.clone();
-                            row.selected = index;
-                        }
-                    }
-                }
-                "seg" => {
-                    if let Some(index) = map.get(&key).and_then(|v| v.parse::<i32>().ok()) {
-                        row.selected = index;
-                    }
-                }
-                "chips" => {
-                    if let Some(index) = map.get(&key).and_then(|v| v.parse::<i32>().ok()) {
-                        row.selected = index;
-                    }
-                }
-                "slider" => {
-                    if let Some(value) = map.get(&key).and_then(|v| v.parse::<f32>().ok()) {
-                        row.amount = value;
-                        row.value = number_label(value, &row.value);
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-}
-
-/// Keeps a slider's unit ("%", " px") while replacing the number it shows.
-fn number_label(value: f32, previous: &str) -> String {
-    let suffix: String = previous
-        .trim_start_matches(|c: char| c.is_ascii_digit() || c == '.' || c == '-')
-        .to_string();
-    let number = if (value - value.round()).abs() < 0.05 {
-        format!("{}", value.round() as i64)
-    } else {
-        format!("{value:.1}")
-    };
-    format!("{number}{suffix}")
 }
 
 fn notifications() -> Page {
@@ -540,11 +406,7 @@ fn notification_prefs() -> Option<NotifPrefs> {
         return None;
     }
     let value: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
-    let text = value
-        .get("data")?
-        .get(0)?
-        .as_str()?
-        .to_string();
+    let text = value.get("data")?.get(0)?.as_str()?.to_string();
     let prefs: serde_json::Value = serde_json::from_str(&text).ok()?;
     let apps = prefs
         .get("apps")
@@ -616,7 +478,8 @@ fn sharing() -> Page {
         .unwrap_or_else(|_| "Unknown".into());
     let ssh_installed = which("sshd");
     let ssh_running = run("systemctl", &["is-active", "sshd.service"]).is_some();
-    let localsend = which("localsend") || run("flatpak", &["info", "org.localsend.localsend_app"]).is_some();
+    let localsend =
+        which("localsend") || run("flatpak", &["info", "org.localsend.localsend_app"]).is_some();
     let phone_link = which("kdeconnect-settings");
 
     let mut nearby = Vec::new();
@@ -629,7 +492,11 @@ fn sharing() -> Page {
         } else {
             "LocalSend lets phones and laptops nearby send you files.".into()
         },
-        action: if localsend { "Open".into() } else { "Get LocalSend".into() },
+        action: if localsend {
+            "Open".into()
+        } else {
+            "Get LocalSend".into()
+        },
         ..Row::default()
     });
     let mut phone = item(
@@ -638,7 +505,11 @@ fn sharing() -> Page {
         "Phone link",
         "Notifications, clipboard and files with your phone, through KDE Connect.",
     );
-    phone.action = if phone_link { "Open".into() } else { "Install".into() };
+    phone.action = if phone_link {
+        "Open".into()
+    } else {
+        "Install".into()
+    };
     nearby.push(phone);
     p = p.rows("Nearby devices", nearby);
 
@@ -660,12 +531,7 @@ fn sharing() -> Page {
             ssh_running,
         ));
     }
-    let mut firewall = item(
-        "firewall",
-        "",
-        "Firewall",
-        "Choose what can connect in.",
-    );
+    let mut firewall = item("firewall", "", "Firewall", "Choose what can connect in.");
     firewall.action = "Open".into();
     remote.push(firewall);
     p = p.rows("Remote login", remote);
@@ -690,10 +556,28 @@ fn sharing() -> Page {
 fn defaults() -> Page {
     let mut p = page("defaults", "Apps", "Default apps", "");
     let categories = [
-        ("browser", "Browser", &["x-scheme-handler/http", "x-scheme-handler/https", "text/html"][..]),
+        (
+            "browser",
+            "Browser",
+            &[
+                "x-scheme-handler/http",
+                "x-scheme-handler/https",
+                "text/html",
+            ][..],
+        ),
         ("files", "File manager", &["inode/directory"][..]),
         ("terminal", "Terminal", &["x-scheme-handler/terminal"][..]),
-        ("image", "Images", &["image/png", "image/jpeg", "image/webp", "image/gif", "image/svg+xml"][..]),
+        (
+            "image",
+            "Images",
+            &[
+                "image/png",
+                "image/jpeg",
+                "image/webp",
+                "image/gif",
+                "image/svg+xml",
+            ][..],
+        ),
         ("pdf", "PDF", &["application/pdf"][..]),
         ("editor", "Editor", &["text/plain", "text/markdown"][..]),
     ];
@@ -713,7 +597,12 @@ fn defaults() -> Page {
     }
     let terminals_list = std::fs::read_to_string(config_dir().join("xdg-terminals.list"))
         .ok()
-        .and_then(|s| s.lines().map(str::trim).find(|l| !l.is_empty() && !l.starts_with('#')).map(str::to_string));
+        .and_then(|s| {
+            s.lines()
+                .map(str::trim)
+                .find(|l| !l.is_empty() && !l.starts_with('#'))
+                .map(str::to_string)
+        });
     let mut rows = Vec::new();
     for (index, (id, label, mimes)) in categories.iter().enumerate() {
         let mut value = String::new();
@@ -752,7 +641,11 @@ fn defaults() -> Page {
 
 fn default_mimes(id: &str) -> &'static [&'static str] {
     match id {
-        "browser" => &["x-scheme-handler/http", "x-scheme-handler/https", "text/html"],
+        "browser" => &[
+            "x-scheme-handler/http",
+            "x-scheme-handler/https",
+            "text/html",
+        ],
         "files" => &["inode/directory"],
         "terminal" => &["x-scheme-handler/terminal"],
         "image" => &[
@@ -942,10 +835,21 @@ fn printers() -> Page {
                         &if disabled {
                             format!(
                                 "Turned off{}",
-                                if name == default { " · default printer" } else { "" }
+                                if name == default {
+                                    " · default printer"
+                                } else {
+                                    ""
+                                }
                             )
                         } else if ready {
-                            format!("Ready{}", if name == default { " · default printer" } else { "" })
+                            format!(
+                                "Ready{}",
+                                if name == default {
+                                    " · default printer"
+                                } else {
+                                    ""
+                                }
+                            )
                         } else {
                             status.clone()
                         },
@@ -1031,7 +935,12 @@ fn add_printer(name: &str, uri: &str) -> Result<(), String> {
 // ------------------------------------------------------------------- datetime
 
 fn datetime() -> Page {
-    let mut p = page("datetime", "System", "Date & language", "Time, region and language.");
+    let mut p = page(
+        "datetime",
+        "System",
+        "Date & language",
+        "Time, region and language.",
+    );
     let ntp = run("timedatectl", &["show", "--property=NTP"]).unwrap_or_default();
     let synced = run("timedatectl", &["show", "--property=NTPSynchronized"]).unwrap_or_default();
     let tz = run("timedatectl", &["show", "--property=Timezone"]).unwrap_or_default();
@@ -1054,11 +963,7 @@ fn datetime() -> Page {
         ntp_on,
     )];
     let zones = run("timedatectl", &["list-timezones"])
-        .map(|s| {
-            s.lines()
-                .map(str::to_string)
-                .collect::<Vec<String>>()
-        })
+        .map(|s| s.lines().map(str::to_string).collect::<Vec<String>>())
         .unwrap_or_default();
     if !zones.is_empty() {
         time_rows.push(Row {
@@ -1400,7 +1305,12 @@ fn hypr_option(name: &str) -> Option<f32> {
 // ----------------------------------------------------------------------- users
 
 fn users() -> Page {
-    let mut p = page("users", "System", "Users", "People who can log in to this computer.");
+    let mut p = page(
+        "users",
+        "System",
+        "Users",
+        "People who can log in to this computer.",
+    );
     let current = std::env::var("USER").unwrap_or_default();
     let passwd = std::fs::read_to_string("/etc/passwd").unwrap_or_default();
     let mut rows = Vec::new();
@@ -1418,7 +1328,12 @@ fn users() -> Page {
         let admin = run("id", &["-nG", &username])
             .map(|g| g.split_whitespace().any(|x| x == "wheel"))
             .unwrap_or(false);
-        let mut sub = vec![if admin { "Administrator" } else { "Standard account" }.to_string()];
+        let mut sub = vec![if admin {
+            "Administrator"
+        } else {
+            "Standard account"
+        }
+        .to_string()];
         if !full_name.is_empty() && full_name != username {
             sub.push(username.clone());
         }
@@ -1428,23 +1343,25 @@ fn users() -> Page {
         let mut row = Row {
             kind: "user".into(),
             id: format!("user:{username}"),
-            label: if full_name.is_empty() { username.clone() } else { full_name.clone() },
+            label: if full_name.is_empty() {
+                username.clone()
+            } else {
+                full_name.clone()
+            },
             hint: sub.join(" · "),
             action: "Change password".into(),
             ..Row::default()
         };
-        row.tag = if username == current { "".into() } else { "Remove".into() };
-        if username != current {
-            rows.push(Row {
-                kind: "line".into(),
-                id: format!("user-remove:{username}"),
-                label: format!("Remove {username}"),
-                hint: "Deletes the account and its home folder. Needs your password.".into(),
-                action: "Remove".into(),
-                ..Row::default()
-            });
-        }
-        let shown = if full_name.is_empty() { &username } else { &full_name };
+        row.tag = if username == current {
+            "".into()
+        } else {
+            "Remove".into()
+        };
+        let shown = if full_name.is_empty() {
+            &username
+        } else {
+            &full_name
+        };
         row.avatar = shown
             .chars()
             .next()
@@ -1452,54 +1369,27 @@ fn users() -> Page {
             .unwrap_or_default();
         rows.push(row);
     }
-    let mut add = row("leftbutton", "");
+    let mut add = row("user-add", "");
     add.id = "add-user".into();
-    add.action = "Add a person".into();
-    add.icon = crate::icons::commands("plus").into();
     rows.push(add);
     p.rows("", rows)
 }
 
 fn users_action(id: &str, action: &str) -> Result<(), String> {
-    if action != "action" {
-        return Ok(());
-    }
-    if let Some(name) = id.strip_prefix("user-remove:") {
-        return crate::users::remove(name);
-    }
     if let Some(name) = id.strip_prefix("user:") {
-        let valid = name
-            .bytes()
-            .next()
-            .is_some_and(|byte| byte.is_ascii_lowercase() || byte == b'_')
-            && name.bytes().all(|byte| {
-                byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'_' | b'-')
-            });
-        if !valid {
-            return Err("That account name is not usable".into());
+        if let Some(password) = action.strip_prefix("password:") {
+            return crate::users::change_password(name, password);
         }
-        let command = if std::env::var("USER").ok().as_deref() == Some(name) {
-            "passwd".to_string()
-        } else {
-            format!("pkexec passwd {name}")
-        };
-        return Command::new("kitty")
-            .args(["-e", "sh", "-c", &command])
-            .spawn()
-            .map(|_| ())
-            .map_err(|error| error.to_string());
+        if action == "remove" {
+            return crate::users::remove(name);
+        }
     }
     if id == "add-user" {
-        return Command::new("kitty")
-            .args([
-                "-e",
-                "sh",
-                "-c",
-                "printf 'Username: '; read u; pkexec useradd -m -s /bin/bash -- \"$u\"; pkexec passwd \"$u\"",
-            ])
-            .spawn()
-            .map(|_| ())
-            .map_err(|error| error.to_string());
+        if let Some(form) = action.strip_prefix("add:") {
+            let (username, rest) = form.split_once('\n').ok_or("Missing username")?;
+            let (full_name, password) = rest.split_once('\n').ok_or("Missing password")?;
+            return crate::users::add(username, full_name, password);
+        }
     }
     Ok(())
 }
@@ -1534,7 +1424,12 @@ fn is_system_startup(command: &str) -> bool {
 }
 
 fn startup() -> Page {
-    let mut p = page("startup", "Apps", "Startup", "Apps that open when you log in.");
+    let mut p = page(
+        "startup",
+        "Apps",
+        "Startup",
+        "Apps that open when you log in.",
+    );
     let dir = config_dir().join("autostart");
     let mut rows = Vec::new();
     let mut services = Vec::new();
@@ -1589,7 +1484,11 @@ fn startup() -> Page {
                 kind: "item".into(),
                 id: format!("startup:{}", path.display()),
                 label,
-                hint: if hidden { "Off".into() } else { "Opens at login".into() },
+                hint: if hidden {
+                    "Off".into()
+                } else {
+                    "Opens at login".into()
+                },
                 tag: if hidden { "".into() } else { "toggle".into() },
                 checked: !hidden,
                 ..Row::default()
@@ -1646,7 +1545,8 @@ fn startup() -> Page {
                 kind: "input".into(),
                 id: "new-startup-app".into(),
                 label: "Add an app".into(),
-                hint: "An app id from /usr/share/applications, like org.gnome.Nautilus.desktop".into(),
+                hint: "An app id from /usr/share/applications, like org.gnome.Nautilus.desktop"
+                    .into(),
                 value: String::new(),
                 action: "Add".into(),
                 ..Row::default()
@@ -1668,7 +1568,8 @@ fn startup_add_app(id: &str) -> Result<(), String> {
         return Err("That app id has characters a startup entry cannot hold".into());
     }
     let path = PathBuf::from("/usr/share/applications").join(id);
-    let text = std::fs::read_to_string(&path).map_err(|_| "No such app is installed".to_string())?;
+    let text =
+        std::fs::read_to_string(&path).map_err(|_| "No such app is installed".to_string())?;
     let name = text
         .lines()
         .find_map(|line| line.trim().strip_prefix("Name="))
@@ -1715,10 +1616,18 @@ fn storage() -> Page {
     );
     let (total, used) = disk_usage("/");
     let available = total.saturating_sub(used);
-    let pct = if total > 0 { used as f32 / total as f32 } else { 0.0 };
+    let pct = if total > 0 {
+        used as f32 / total as f32
+    } else {
+        0.0
+    };
     let mut card = hero(
         &format!("{} free", size(Some(available))),
-        &format!("This computer · {} of {} used", size(Some(used)), size(Some(total))),
+        &format!(
+            "This computer · {} of {} used",
+            size(Some(used)),
+            size(Some(total))
+        ),
     );
     card.amount = pct;
     p = p.push(card);
@@ -1762,7 +1671,10 @@ fn storage() -> Page {
             kind: "item".into(),
             id: "package-cache".into(),
             label: "Old package downloads".into(),
-            hint: format!("{} · BOS keeps the last 3 versions of each package.", size(package_cache)),
+            hint: format!(
+                "{} · BOS keeps the last 3 versions of each package.",
+                size(package_cache)
+            ),
             action: "Clean".into(),
             ..Row::default()
         },
@@ -1876,13 +1788,11 @@ fn storage_action(id: &str, action: &str) -> Result<(), String> {
                 Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
             }
         }
-        "app-cache" => {
-            Command::new("xdg-open")
-                .arg(home_dir().join(".cache"))
-                .spawn()
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
+        "app-cache" => Command::new("xdg-open")
+            .arg(home_dir().join(".cache"))
+            .spawn()
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
         "trash" => {
             let base = home_dir().join(".local/share/Trash");
             for folder in ["files", "info"] {
@@ -2229,7 +2139,11 @@ fn power() -> Page {
             kind: "seg".into(),
             id: "power-mode".into(),
             label: "Power mode".into(),
-            options: vec!["Battery saver".into(), "Balanced".into(), "Performance".into()],
+            options: vec![
+                "Battery saver".into(),
+                "Balanced".into(),
+                "Performance".into(),
+            ],
             selected: power_mode_index(),
             ..Row::default()
         },
@@ -2270,15 +2184,15 @@ fn power() -> Page {
         }],
     );
     let mut battery = vec![toggle(
-            "battery-protect",
-            "Protect battery",
-            if crate::power_settings::protection_info().is_some() {
-                "Stops charging at about 80% so the battery lasts longer. Needs your password."
-            } else {
-                "This battery has no protection mode to switch."
-            },
-            crate::power_settings::protection_info().is_some_and(|info| info.enabled),
-        )];
+        "battery-protect",
+        "Protect battery",
+        if crate::power_settings::protection_info().is_some() {
+            "Stops charging at about 80% so the battery lasts longer. Needs your password."
+        } else {
+            "This battery has no protection mode to switch."
+        },
+        crate::power_settings::protection_info().is_some_and(|info| info.enabled),
+    )];
     if let Some((start, end)) = crate::power_settings::charge_thresholds() {
         battery.push(Row {
             kind: "slider".into(),
@@ -2594,10 +2508,7 @@ fn battery_chart() -> (String, String) {
     for (i, (t, pct)) in points.iter().enumerate() {
         let x = (t - t0) / span * 200.0;
         let y = 48.0 - pct * 0.48;
-        line.push_str(&format!(
-            "{}{x:.1} {y:.1}",
-            if i == 0 { "M" } else { " L" }
-        ));
+        line.push_str(&format!("{}{x:.1} {y:.1}", if i == 0 { "M" } else { " L" }));
     }
     let area = format!("{line} L200 48 L0 48 Z");
     (line, area)
@@ -2625,8 +2536,8 @@ fn data_battery() -> BatteryInfo {
             (k.trim() == name).then(|| v.trim().to_string())
         })
     };
-    let percent = field("percentage")
-        .and_then(|v| v.trim_end_matches('%').trim().parse::<f32>().ok());
+    let percent =
+        field("percentage").and_then(|v| v.trim_end_matches('%').trim().parse::<f32>().ok());
     let state = field("state").unwrap_or_default();
     let rate = field("energy-rate")
         .map(|v| {
@@ -2715,9 +2626,7 @@ fn display_draft() -> Vec<crate::displays::Monitor> {
     let mut draft = display_draft_cell()
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    draft
-        .get_or_insert_with(crate::displays::load)
-        .clone()
+    draft.get_or_insert_with(crate::displays::load).clone()
 }
 
 fn set_display_draft(layout: Vec<crate::displays::Monitor>) {
@@ -2947,7 +2856,12 @@ fn displays() -> Page {
             } else {
                 format!("Installs {}.", offer.packages.join(", "))
             },
-            action: if offer.installed { "Recheck" } else { "Install" }.into(),
+            action: if offer.installed {
+                "Recheck"
+            } else {
+                "Install"
+            }
+            .into(),
             ..Row::default()
         }];
         p = p.push(graphics);
@@ -3472,7 +3386,11 @@ fn network() -> Page {
             &format!(
                 "Connected{} · {}",
                 active
-                    .map(|net| if net.secured { " · secured" } else { " · open network" })
+                    .map(|net| if net.secured {
+                        " · secured"
+                    } else {
+                        " · open network"
+                    })
                     .unwrap_or(""),
                 current_place.as_deref().unwrap_or("")
             ),
@@ -3545,9 +3463,16 @@ fn network() -> Page {
             ..Row::default()
         });
     }
+    let saved = crate::network::breadcrumbs_networks();
     if let Some(editing_name) = network_editing() {
         if let Some(place) = places.iter().find(|place| place.name == editing_name) {
-            places_block.rows.extend(place_editor_rows(place, &default_profile));
+            places_block.rows.extend(place_editor_rows(
+                place,
+                &default_profile,
+                &saved,
+                &scans,
+                info.ssid.as_deref(),
+            ));
         }
     }
     places_block.rows.push(Row {
@@ -3611,7 +3536,6 @@ fn network() -> Page {
     });
     p = p.push(nearby);
 
-    let saved = crate::network::breadcrumbs_networks();
     let mut saved_block = group(&format!("Saved networks ({})", saved.len()));
     if saved.is_empty() {
         saved_block.rows.push(Row {
@@ -3628,7 +3552,11 @@ fn network() -> Page {
             label: network.ssid.clone(),
             hint: format!(
                 "{}{}",
-                if network.hidden { "Hidden network" } else { "Saved" },
+                if network.hidden {
+                    "Hidden network"
+                } else {
+                    "Saved"
+                },
                 if network.has_password {
                     " · password saved"
                 } else {
@@ -3645,7 +3573,9 @@ fn network() -> Page {
             kind: "input".into(),
             id: "sn-ssid".into(),
             label: "Network name".into(),
-            value: current.map(|network| network.ssid.clone()).unwrap_or_default(),
+            value: current
+                .map(|network| network.ssid.clone())
+                .unwrap_or_default(),
             action: "Save".into(),
             ..Row::default()
         });
@@ -3829,7 +3759,13 @@ fn network() -> Page {
     p
 }
 
-fn place_editor_rows(place: &crate::network::Place, default_profile: &str) -> Vec<Row> {
+fn place_editor_rows(
+    place: &crate::network::Place,
+    default_profile: &str,
+    saved: &[crate::network::SavedNetwork],
+    scans: &[crate::network::Wifi],
+    connected: Option<&str>,
+) -> Vec<Row> {
     let mut rows = vec![
         Row {
             kind: "input".into(),
@@ -3863,6 +3799,28 @@ fn place_editor_rows(place: &crate::network::Place, default_profile: &str) -> Ve
             ..Row::default()
         },
     ];
+    let mut nearby: Vec<_> = saved
+        .iter()
+        .map(|network| network.ssid.as_str())
+        .chain(scans.iter().map(|network| network.ssid.as_str()))
+        .chain(connected)
+        .chain(place.networks.iter().map(String::as_str))
+        .filter(|ssid| !place.detect.iter().any(|existing| existing == ssid))
+        .collect();
+    nearby.sort_unstable();
+    nearby.dedup();
+    for ssid in nearby {
+        rows.push(button(&format!("pe-detect-pick:{ssid}"), ssid, "Recognise"));
+    }
+    for network in saved {
+        if !place.networks.contains(&network.ssid) {
+            rows.push(button(
+                &format!("pe-network-pick:{}", network.ssid),
+                &network.ssid,
+                "Join at this place",
+            ));
+        }
+    }
     if place.tailscale {
         rows.push(Row {
             kind: "input".into(),
@@ -3948,7 +3906,10 @@ fn network_pending_cell() -> &'static Mutex<Option<String>> {
 }
 
 fn network_pending() -> Option<String> {
-    network_pending_cell().lock().unwrap_or_else(|e| e.into_inner()).clone()
+    network_pending_cell()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
 }
 
 fn network_action(id: &str, action: &str, checked: bool) -> Result<(), String> {
@@ -4008,12 +3969,7 @@ fn network_action(id: &str, action: &str, checked: bool) -> Result<(), String> {
             }
             "sn-hidden" if action == "toggle" => {
                 let hidden = current.as_ref().is_some_and(|network| network.hidden);
-                return crate::network::save_network(
-                    &editing,
-                    None,
-                    !hidden,
-                    Some(&editing),
-                );
+                return crate::network::save_network(&editing, None, !hidden, Some(&editing));
             }
             "sn-ssid" => {
                 if let Some(text) = action.strip_prefix("input:") {
@@ -4089,6 +4045,14 @@ fn network_action(id: &str, action: &str, checked: bool) -> Result<(), String> {
         let Some(place) = network_editing() else {
             return Ok(());
         };
+        if action == "action" {
+            if let Some(ssid) = id.strip_prefix("pe-detect-pick:") {
+                return crate::network::add_place_list(&place, "detect", ssid);
+            }
+            if let Some(ssid) = id.strip_prefix("pe-network-pick:") {
+                return crate::network::add_place_list(&place, "networks", ssid);
+            }
+        }
         let key = match id {
             "pe-tailscale" => Some(("tailscale", true)),
             "pe-include" => Some(("include_all_known", true)),
@@ -4228,7 +4192,11 @@ fn mouse() -> Page {
                 } else {
                     "Click with fingers".into()
                 },
-                selected: if prefs.click_method == "buttonareas" { 1 } else { 0 },
+                selected: if prefs.click_method == "buttonareas" {
+                    1
+                } else {
+                    0
+                },
                 options: vec!["Click with fingers".into(), "Bottom corners".into()],
                 ..Row::default()
             },
@@ -4257,16 +4225,14 @@ fn lock() -> Page {
         "What you see when the screen locks.",
     );
     let cfg = breadlock_conf();
-    let mut rows = vec![
-        Row {
-            kind: "seg".into(),
-            id: "background".into(),
-            label: "Background".into(),
-            options: vec!["Picture".into(), "Colour".into()],
-            selected: if cfg.background_mode == "color" { 1 } else { 0 },
-            ..Row::default()
-        },
-    ];
+    let mut rows = vec![Row {
+        kind: "seg".into(),
+        id: "background".into(),
+        label: "Background".into(),
+        options: vec!["Picture".into(), "Colour".into()],
+        selected: if cfg.background_mode == "color" { 1 } else { 0 },
+        ..Row::default()
+    }];
     if cfg.background_mode != "color" {
         rows.push(Row {
             kind: "input".into(),
@@ -4289,7 +4255,11 @@ fn lock() -> Page {
         id: "clock".into(),
         label: "Clock".into(),
         options: vec!["24-hour".into(), "12-hour".into()],
-        selected: if cfg.clock_format.contains("%I") { 1 } else { 0 },
+        selected: if cfg.clock_format.contains("%I") {
+            1
+        } else {
+            0
+        },
         ..Row::default()
     });
     rows.push(toggle(
@@ -4384,9 +4354,7 @@ fn privacy() -> Page {
                 .rules
                 .iter()
                 .filter(|(_, text)| text.contains("ALLOW"))
-                .filter_map(|(_, text)| {
-                    text.split_whitespace().next().map(str::to_string)
-                })
+                .filter_map(|(_, text)| text.split_whitespace().next().map(str::to_string))
                 .collect();
             for (index, (name, hint, specs)) in [
                 (
@@ -4417,7 +4385,9 @@ fn privacy() -> Page {
                     &format!("firewall-app-{index}"),
                     name,
                     hint,
-                    specs.iter().all(|spec| allowed_specs.iter().any(|rule| rule == spec)),
+                    specs
+                        .iter()
+                        .all(|spec| allowed_specs.iter().any(|rule| rule == spec)),
                 ));
             }
             if status.rules.is_empty() {
@@ -4456,7 +4426,8 @@ fn privacy() -> Page {
             kind: "value".into(),
             id: "firewall-state".into(),
             label: "Rules".into(),
-            hint: "Listing rules needs your password, so they load only when something changes.".into(),
+            hint: "Listing rules needs your password, so they load only when something changes."
+                .into(),
             value: match active {
                 Some(true) => "On".into(),
                 Some(false) => "Off".into(),
@@ -4467,14 +4438,14 @@ fn privacy() -> Page {
     }
     p = p.push(firewall);
 
-    let bug = bug_prefs();
-    let installed = crate::breadbug::load().installed;
+    let bug = crate::breadbug::load();
     let mut reports = group("Bug reports");
-    if !installed {
+    if !bug.installed {
         reports.rows.push(Row {
             kind: "hint".into(),
             id: "bug-missing".into(),
-            label: "breadbug is not installed. Update bread from Updates to get the bug reporter.".into(),
+            label: "breadbug is not installed. Update bread from Updates to get the bug reporter."
+                .into(),
             ..Row::default()
         });
     }
@@ -4485,23 +4456,18 @@ fn privacy() -> Page {
             "Only when you start one.",
             bug.upload,
         ),
-        toggle(
-            "bug-notify",
-            "Tell me when a fix ships",
-            "",
-            bug.notify,
-        ),
+        toggle("bug-notify", "Tell me when a fix ships", "", bug.notify),
         Row {
             kind: "line".into(),
             id: "bug-open".into(),
             label: "Report a problem".into(),
-            hint: if installed {
+            hint: if bug.installed {
                 "The same as pressing Super + Shift + B.".into()
             } else {
                 "breadbug is not installed.".into()
             },
             action: "Open".into(),
-            enabled: installed,
+            enabled: bug.installed,
             ..Row::default()
         },
     ]);
@@ -4509,17 +4475,15 @@ fn privacy() -> Page {
 
     let mut included = group("Apps included in reports");
     included.hint = "Every app on this computer, unless it is listed here.".into();
-    included.rows = vec![
-        Row {
-            kind: "input".into(),
-            id: "bug-excluded".into(),
-            label: "Never include these apps".into(),
-            hint: "Separate app ids with commas.".into(),
-            value: crate::breadbug::load().excluded.join(", "),
-            action: "Save".into(),
-            ..Row::default()
-        },
-    ];
+    included.rows = vec![Row {
+        kind: "input".into(),
+        id: "bug-excluded".into(),
+        label: "Never include these apps".into(),
+        hint: "Separate app ids with commas.".into(),
+        value: crate::breadbug::load().excluded.join(", "),
+        action: "Save".into(),
+        ..Row::default()
+    }];
     p = p.push(included);
 
     let mut contains = group("What a report contains");
@@ -4528,6 +4492,14 @@ fn privacy() -> Page {
             kind: "hint".into(),
             id: "bug-contains".into(),
             label: "The app's logs, your system version, and the settings that app reads. Never your files or passwords.".into(),
+            ..Row::default()
+        },
+        Row {
+            kind: "line".into(),
+            id: "bug-privacy".into(),
+            label: "Full privacy statement".into(),
+            hint: "What is collected, what is removed, and what happens after you send.".into(),
+            action: "Read it".into(),
             ..Row::default()
         },
     ];
@@ -4552,14 +4524,18 @@ fn privacy() -> Page {
                     detail.push(report.status.clone());
                 }
                 if let Some(receipt) = &report.receipt {
-                    detail.push(receipt[..receipt.len().min(8)].to_string());
+                    detail.push(receipt.chars().take(8).collect());
                 }
                 if let Some(path) = &report.path {
                     detail.push(path.clone());
                 }
                 let can_delete = report.kind == "sent" && report.receipt.is_some();
                 Row {
-                    kind: "value".into(),
+                    kind: if can_delete {
+                        "line".into()
+                    } else {
+                        "value".into()
+                    },
                     id: match &report.receipt {
                         Some(receipt) if can_delete => format!("bug-delete-{receipt}"),
                         _ => format!("bug-report-{}", report.when),
@@ -4567,11 +4543,20 @@ fn privacy() -> Page {
                     label: report.app,
                     hint: detail.join(" · "),
                     value: if can_delete {
-                        "Delete from server".into()
+                        String::new()
                     } else {
                         unix_stamp(report.when)
                     },
-                    action: if can_delete { "action".into() } else { String::new() },
+                    action: if can_delete {
+                        "Delete from server".into()
+                    } else {
+                        String::new()
+                    },
+                    tag: if can_delete {
+                        "confirm".into()
+                    } else {
+                        String::new()
+                    },
                     ..Row::default()
                 }
             })
@@ -4588,12 +4573,22 @@ fn privacy() -> Page {
             format!("{queued} report(s) wait for a connection.")
         },
         action: "Clear".into(),
+        tag: "confirm".into(),
+        enabled: queued > 0,
         ..Row::default()
     });
     p = p.push(mine);
 
     let mut local = group("On this computer");
     local.rows = vec![
+        Row {
+            kind: "input".into(),
+            id: "bug-store-cap".into(),
+            label: "Storage cap (MiB)".into(),
+            hint: "Older logs are dropped first. The default is 32 MiB.".into(),
+            value: (bug.store_cap_bytes >> 20).to_string(),
+            ..Row::default()
+        },
         Row {
             kind: "line".into(),
             id: "bug-folder".into(),
@@ -4609,17 +4604,14 @@ fn privacy() -> Page {
             kind: "line".into(),
             id: "bug-wipe".into(),
             label: "Delete what is stored here".into(),
-            hint: "Removes the captured logs and events. Reports already sent are not affected.".into(),
+            hint: "Removes the captured logs and events. Reports already sent are not affected."
+                .into(),
             action: "Delete".into(),
+            tag: "confirm".into(),
             ..Row::default()
         },
     ];
     p.push(local)
-}
-
-struct BugPrefs {
-    upload: bool,
-    notify: bool,
 }
 
 fn firewall_action(id: &str, action: &str) -> Result<(), String> {
@@ -4641,7 +4633,9 @@ fn firewall_action(id: &str, action: &str) -> Result<(), String> {
                 .filter(|(_, text)| text.contains("ALLOW"))
                 .filter_map(|(_, text)| text.split_whitespace().next().map(str::to_string))
                 .collect();
-            let open = specs.iter().all(|spec| allowed.iter().any(|rule| rule == spec));
+            let open = specs
+                .iter()
+                .all(|spec| allowed.iter().any(|rule| rule == spec));
             for spec in specs.iter() {
                 if open {
                     crate::firewall::remove_allow(spec)?;
@@ -4672,24 +4666,10 @@ fn firewall_action(id: &str, action: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn bug_prefs() -> BugPrefs {
-    let text = std::fs::read_to_string(config_dir().join("bread/breadbug.toml"))
-        .unwrap_or_default();
-    let value = text.parse::<toml::Value>().ok();
-    let flag = |key: &str, fallback: bool| {
-        value
-            .as_ref()
-            .and_then(|v| v.get(key))
-            .and_then(|v| v.as_bool())
-            .unwrap_or(fallback)
-    };
-    BugPrefs {
-        upload: flag("upload_enabled", true),
-        notify: flag("notify_fixed", true),
-    }
-}
-
 // --------------------------------------------------------------------- updates
+
+static UPDATE_CONFIRMATION: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 
 fn updates() -> Page {
     let mut p = page(
@@ -4717,7 +4697,10 @@ fn updates() -> Page {
         hero("You're up to date", "System and bread apps are current.")
     } else {
         hero(
-            &format!("{total} {} ready", if total == 1 { "update" } else { "updates" }),
+            &format!(
+                "{total} {} ready",
+                if total == 1 { "update" } else { "updates" }
+            ),
             &format!(
                 "{}{}{}",
                 if pacman.is_empty() {
@@ -4726,7 +4709,11 @@ fn updates() -> Page {
                     format!(
                         "{} system {}",
                         pacman.len(),
-                        if pacman.len() == 1 { "package" } else { "packages" }
+                        if pacman.len() == 1 {
+                            "package"
+                        } else {
+                            "packages"
+                        }
                     )
                 },
                 if bakery.is_empty() {
@@ -4754,6 +4741,20 @@ fn updates() -> Page {
         h.primary = true;
     }
     p = p.push(h);
+
+    if UPDATE_CONFIRMATION.load(std::sync::atomic::Ordering::Relaxed) {
+        p = p.rows(
+            "Update without a snapshot?",
+            vec![
+                button(
+                    "update-without-snapshot",
+                    "No system snapshot is available",
+                    "Update anyway",
+                ),
+                button("cancel-update", "Leave the system unchanged", "Cancel"),
+            ],
+        );
+    }
 
     let mut what = group("What will update");
     if total == 0 && pacman_error.is_none() && bakery_error.is_none() {
@@ -4859,11 +4860,21 @@ fn updates() -> Page {
                 "Monitors, devices, workspaces and keybinds.",
                 bread.modules_builtin,
             ),
-            toggle("bread-hyprland", "Hyprland events", "", bread.adapter_hyprland),
+            toggle(
+                "bread-hyprland",
+                "Hyprland events",
+                "",
+                bread.adapter_hyprland,
+            ),
             toggle("bread-udev", "Device events", "", bread.adapter_udev),
             toggle("bread-power", "Power events", "", bread.adapter_power),
             toggle("bread-network", "Network events", "", bread.adapter_network),
-            toggle("bread-bluetooth", "Bluetooth events", "", bread.adapter_bluetooth),
+            toggle(
+                "bread-bluetooth",
+                "Bluetooth events",
+                "",
+                bread.adapter_bluetooth,
+            ),
             Row {
                 kind: "line".into(),
                 id: "breadd-logs".into(),
@@ -4951,8 +4962,8 @@ fn bread() -> Page {
     );
     let active = service_active("breadd.service");
     let mut service = group("Automations");
-    service.hint = "Bread daemon: the part that watches hardware and runs your automation modules."
-        .into();
+    service.hint =
+        "Bread daemon: the part that watches hardware and runs your automation modules.".into();
     service.rows = vec![
         Row {
             kind: "line".into(),
@@ -5172,9 +5183,7 @@ fn bread_action(id: &str, action: &str) -> Result<(), String> {
         "breadd-logs-page" if action == "action" => {
             return crate::service::open_logs("breadd.service")
         }
-        "breadd-config" if action == "action" => {
-            return spawn_editor(&crate::bread::path())
-        }
+        "breadd-config" if action == "action" => return spawn_editor(&crate::bread::path()),
         "bread-log-level" if action == "select" => {
             let levels = ["error", "warn", "info", "debug", "trace"];
             let index = levels
@@ -5360,8 +5369,7 @@ fn nightlight() -> Page {
                         "Today in {}: on at {}, off at {}. Times come from your time zone.",
                         sun.zone, sun.sunset, sun.sunrise
                     ),
-                    None => "Can't work out sunset for this time zone. Use custom hours."
-                        .into(),
+                    None => "Can't work out sunset for this time zone. Use custom hours.".into(),
                 },
                 ..Row::default()
             }),
@@ -5552,11 +5560,12 @@ fn snapshots() -> Page {
     let (configured, live) = crate::backup::snapshot_available();
     let mut block = group("System snapshots");
     if live {
-        block.hint = "Snapshots aren't available in a live session. They start after you install BOS."
-            .into();
+        block.hint =
+            "Snapshots aren't available in a live session. They start after you install BOS."
+                .into();
     } else if !configured {
-        block.hint = "Snapshots aren't set up on this system yet. They start after you install BOS."
-            .into();
+        block.hint =
+            "Snapshots aren't set up on this system yet. They start after you install BOS.".into();
     }
     match crate::backup::snapshots() {
         Ok(rows) if !rows.is_empty() => {
@@ -5573,6 +5582,7 @@ fn snapshots() -> Page {
                     },
                     hint: format!("{} · #{}", snapshot.date, snapshot.number),
                     action: "Restore".into(),
+                    tag: "confirm".into(),
                     ..Row::default()
                 });
                 block.rows.push(Row {
@@ -5581,6 +5591,7 @@ fn snapshots() -> Page {
                     label: format!("Delete snapshot {}", snapshot.number),
                     hint: "This can't be undone.".into(),
                     action: "Delete".into(),
+                    tag: "confirm".into(),
                     ..Row::default()
                 });
             }
@@ -5730,6 +5741,7 @@ fn backup() -> Page {
                     id: format!("restic-restore:{}", snapshot.id),
                     label: format!("Restore backup {}", snapshot.id),
                     action: "Restore".into(),
+                    tag: "confirm".into(),
                     ..Row::default()
                 });
             }
@@ -5776,6 +5788,7 @@ fn restore() -> Page {
                     label: snapshot.description,
                     hint: snapshot.date.clone(),
                     action: "Restore".into(),
+                    tag: "confirm".into(),
                     ..Row::default()
                 });
                 snaps.rows.push(Row {
@@ -5783,6 +5796,7 @@ fn restore() -> Page {
                     id: format!("snap:{}", snapshot.number),
                     label: format!("Delete snapshot {}", snapshot.number),
                     action: "Delete".into(),
+                    tag: "confirm".into(),
                     ..Row::default()
                 });
             }
@@ -5900,7 +5914,10 @@ fn backup_action(id: &str, action: &str) -> Result<(), String> {
         return crate::updates::pacman_install(&["restic".into()]);
     }
     if id == "backup-kind" && action.starts_with("seg:") {
-        let index = action.trim_start_matches("seg:").parse::<usize>().unwrap_or(0);
+        let index = action
+            .trim_start_matches("seg:")
+            .parse::<usize>()
+            .unwrap_or(0);
         let cfg = crate::backup::load();
         let bare = cfg.repo.trim_start_matches("sftp:").to_string();
         let repo = if index == 1 {
@@ -6062,7 +6079,11 @@ fn memory_history_row(record: &serde_json::Value) -> Row {
         id: format!("history:{scope}:{kind}"),
         label: format!("{kind} · {scope}"),
         hint: json_text(record.get("reason")),
-        value: format!("{state} · expected {} · measured {}", delta("requested_host_ram_delta"), delta("observed_host_ram_delta")),
+        value: format!(
+            "{state} · expected {} · measured {}",
+            delta("requested_host_ram_delta"),
+            delta("observed_host_ram_delta")
+        ),
         ..Row::default()
     }
 }
@@ -6071,7 +6092,10 @@ fn memory() -> Page {
     let mut p = page("memory", "System", "Memory", "");
     let live = crate::breadram::status();
     let actions = crate::breadram::actions();
-    let present = live.get("present").and_then(|v| v.as_bool()).unwrap_or(false);
+    let present = live
+        .get("present")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
 
     let mut right = group("Right now");
     right.hint =
@@ -6180,11 +6204,7 @@ fn memory() -> Page {
         label: "Profile".into(),
         hint: "Monitor watches only. The other two act automatically with different caution."
             .into(),
-        options: vec![
-            "Monitor".into(),
-            "Desktop".into(),
-            "Headless server".into(),
-        ],
+        options: vec!["Monitor".into(), "Desktop".into(), "Headless server".into()],
         selected: memory_profile_index(&cfg),
         tag: "plain".into(),
         ..Row::default()
@@ -6204,7 +6224,11 @@ fn memory() -> Page {
             _ => "Monitor".into(),
         },
         options: vec!["Monitor".into(), "Automatic".into()],
-        selected: if cfg.mode.as_deref() == Some("automatic") { 1 } else { 0 },
+        selected: if cfg.mode.as_deref() == Some("automatic") {
+            1
+        } else {
+            0
+        },
         ..Row::default()
     }];
     for (code, label) in MEMORY_ACTIONS {
@@ -6298,7 +6322,9 @@ fn memory() -> Page {
     p = p.push(jobs);
 
     let mut effective = group("What the daemon thinks");
-    effective.hint = "The settings actually in force, and why. File changes apply when the daemon restarts.".into();
+    effective.hint =
+        "The settings actually in force, and why. File changes apply when the daemon restarts."
+            .into();
     let rules = live.get("rules").filter(|v| !v.is_null());
     if present && rules.is_some() {
         let rules = rules.unwrap();
@@ -6406,8 +6432,13 @@ fn memory() -> Page {
     p = p.push(capabilities);
 
     let mut recent = group("Recent changes");
-    recent.hint = "Newest first. Expected is the plan's guess, measured is what the daemon saw.".into();
-    if actions.get("present").and_then(|v| v.as_bool()).unwrap_or(false) {
+    recent.hint =
+        "Newest first. Expected is the plan's guess, measured is what the daemon saw.".into();
+    if actions
+        .get("present")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+    {
         let payload = actions.get("actions");
         if let Some(plan) = payload.and_then(|p| p.get("plan")) {
             let explanation = plan
@@ -6471,7 +6502,9 @@ fn next_layout(current: &str) -> &'static str {
     KEYBOARD_LAYOUTS[(index + 1) % KEYBOARD_LAYOUTS.len()].0
 }
 
-fn edit_binds(mut change: impl FnMut(&mut serde_json::Value) -> Result<(), String>) -> Result<(), String> {
+fn edit_binds(
+    mut change: impl FnMut(&mut serde_json::Value) -> Result<(), String>,
+) -> Result<(), String> {
     let path = config_dir().join("hypr/binds.json");
     let text = std::fs::read_to_string(&path).map_err(|error| error.to_string())?;
     let mut root: serde_json::Value =
@@ -6491,9 +6524,10 @@ fn keyboard_action(id: &str, action: &str, checked: bool) -> Result<(), String> 
                 .split_whitespace()
                 .map(|modifier| modifier.to_uppercase())
                 .collect();
-            if mods.iter().any(|modifier| {
-                !["SUPER", "SHIFT", "CTRL", "ALT"].contains(&modifier.as_str())
-            }) {
+            if mods
+                .iter()
+                .any(|modifier| !["SUPER", "SHIFT", "CTRL", "ALT"].contains(&modifier.as_str()))
+            {
                 return Err("Modifiers are SUPER, SHIFT, CTRL and ALT".into());
             }
             return edit_binds(|root| {
@@ -6506,7 +6540,9 @@ fn keyboard_action(id: &str, action: &str, checked: bool) -> Result<(), String> 
                     .find(|bind| bind.get("label").and_then(|v| v.as_str()) == Some(label))
                     .ok_or("that shortcut is no longer in the file")?;
                 bind["mods"] = serde_json::Value::Array(
-                    mods.iter().map(|m| serde_json::Value::String(m.clone())).collect(),
+                    mods.iter()
+                        .map(|m| serde_json::Value::String(m.clone()))
+                        .collect(),
                 );
                 Ok(())
             });
@@ -6618,18 +6654,6 @@ fn keyboard_action(id: &str, action: &str, checked: bool) -> Result<(), String> 
     Ok(())
 }
 
-fn set_bug_flag(path: &std::path::Path, key: &str, value: bool) -> Result<(), String> {
-    let text = std::fs::read_to_string(path).unwrap_or_default();
-    let mut doc = text
-        .parse::<toml_edit::DocumentMut>()
-        .map_err(|error| error.to_string())?;
-    doc.insert(key, toml_edit::value(value));
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-    }
-    std::fs::write(path, doc.to_string()).map_err(|error| error.to_string())
-}
-
 fn breadhelp_entry() -> Option<PathBuf> {
     let dir = config_dir().join("autostart");
     for entry in std::fs::read_dir(dir).ok()?.flatten() {
@@ -6638,10 +6662,11 @@ fn breadhelp_entry() -> Option<PathBuf> {
             continue;
         }
         let text = std::fs::read_to_string(&path).unwrap_or_default();
-        if text
-            .lines()
-            .any(|line| line.trim().strip_prefix("Exec=").is_some_and(|exec| exec.trim().starts_with("breadhelp")))
-        {
+        if text.lines().any(|line| {
+            line.trim()
+                .strip_prefix("Exec=")
+                .is_some_and(|exec| exec.trim().starts_with("breadhelp"))
+        }) {
             return Some(path);
         }
     }
@@ -6669,7 +6694,10 @@ fn parse_i64(action: &str, min: i64, max: i64, unit: &str) -> Result<i64, String
 
 fn desktop_action(id: &str, action: &str) -> Result<(), String> {
     if id == "font" {
-        if let Some(index) = action.strip_prefix("seg:").and_then(|v| v.parse::<usize>().ok()) {
+        if let Some(index) = action
+            .strip_prefix("seg:")
+            .and_then(|v| v.parse::<usize>().ok())
+        {
             let fonts = [
                 "Varela Round",
                 "Outfit",
@@ -6747,10 +6775,7 @@ fn desktop_action(id: &str, action: &str) -> Result<(), String> {
     }
     if id == "help-login" && action == "toggle" {
         return match breadhelp_entry() {
-            Some(path) => startup_action(
-                &format!("startup:{}", path.display()),
-                "toggle",
-            ),
+            Some(path) => startup_action(&format!("startup:{}", path.display()), "toggle"),
             None => startup_add("breadhelp --autostart"),
         };
     }
@@ -6904,7 +6929,10 @@ fn desktop_action(id: &str, action: &str) -> Result<(), String> {
         return crate::breadsearch::save(&cfg);
     }
     if id == "search-backend" {
-        if let Some(index) = action.strip_prefix("seg:").and_then(|v| v.parse::<usize>().ok()) {
+        if let Some(index) = action
+            .strip_prefix("seg:")
+            .and_then(|v| v.parse::<usize>().ok())
+        {
             let mut cfg = crate::breadsearch::load();
             if let Some((code, _)) = crate::breadsearch::BACKENDS.get(index) {
                 cfg.backend = (*code).into();
@@ -7005,19 +7033,12 @@ fn unix_stamp(seconds: u64) -> String {
 
 fn privacy_action(id: &str, action: &str) -> Result<(), String> {
     if action == "toggle" {
-        let key = match id {
-            "bug-upload" => "upload_enabled",
-            "bug-notify" => "notify_fixed",
-            _ => return Ok(()),
+        let prefs = crate::breadbug::load();
+        return match id {
+            "bug-upload" => crate::breadbug::save(!prefs.upload, prefs.notify),
+            "bug-notify" => crate::breadbug::save(prefs.upload, !prefs.notify),
+            _ => Ok(()),
         };
-        let path = config_dir().join("bread/breadbug.toml");
-        let prefs = bug_prefs();
-        let current = if key == "upload_enabled" {
-            prefs.upload
-        } else {
-            prefs.notify
-        };
-        return set_bug_flag(&path, key, !current);
     }
     if id == "bug-excluded" && action.starts_with("input:") {
         let list = crate::breadbox::split_list(action.trim_start_matches("input:"));
@@ -7047,6 +7068,20 @@ fn privacy_action(id: &str, action: &str) -> Result<(), String> {
     }
     if action == "action" && id == "bug-open" {
         return crate::breadbug::open_reporter();
+    }
+    if action == "action" && id == "bug-privacy" {
+        return crate::breadbug::open_breadbug_privacy();
+    }
+    if id == "bug-store-cap" {
+        if let Some(text) = action.strip_prefix("input:") {
+            let bytes = text
+                .trim()
+                .parse::<u64>()
+                .ok()
+                .and_then(|mib| mib.checked_mul(1 << 20))
+                .ok_or("Enter a whole number of MiB")?;
+            return crate::breadbug::save_store_cap(bytes);
+        }
     }
     Ok(())
 }
@@ -7176,7 +7211,10 @@ fn spawn_editor(path: &std::path::Path) -> Result<(), String> {
 
 fn lock_action(id: &str, action: &str) -> Result<(), String> {
     let mut cfg = crate::lock::load()?;
-    if let Some(index) = action.strip_prefix("seg:").and_then(|v| v.parse::<usize>().ok()) {
+    if let Some(index) = action
+        .strip_prefix("seg:")
+        .and_then(|v| v.parse::<usize>().ok())
+    {
         match id {
             "background" => {
                 cfg.background_mode = if index == 0 { "image" } else { "color" }.into();
@@ -7199,7 +7237,10 @@ fn lock_action(id: &str, action: &str) -> Result<(), String> {
     if action == "seg:" {
         return Ok(());
     }
-    if let Some(index) = action.strip_prefix("seg:").and_then(|v| v.parse::<usize>().ok()) {
+    if let Some(index) = action
+        .strip_prefix("seg:")
+        .and_then(|v| v.parse::<usize>().ok())
+    {
         if id == "fail-timeout" {
             cfg.fail_timeout_ms = match index {
                 0 => 0,
@@ -7320,7 +7361,10 @@ fn preferences_action(page: &str, id: &str, action: &str) -> Result<(), String> 
                     return set_zoom(factor);
                 }
             }
-            if let Some(index) = action.strip_prefix("seg:").and_then(|v| v.parse::<usize>().ok()) {
+            if let Some(index) = action
+                .strip_prefix("seg:")
+                .and_then(|v| v.parse::<usize>().ok())
+            {
                 match id {
                     "text-size" => {
                         prefs.text_size = [14, 16, 18].get(index).copied().unwrap_or(14);
@@ -7343,11 +7387,7 @@ fn memory_action(id: &str, action: &str) -> Result<(), String> {
     memory_action_at(&crate::breadram::path(), id, action)
 }
 
-fn memory_action_at(
-    path: &std::path::Path,
-    id: &str,
-    action: &str,
-) -> Result<(), String> {
+fn memory_action_at(path: &std::path::Path, id: &str, action: &str) -> Result<(), String> {
     let mut cfg = crate::breadram::load_from(path)?;
     if action == "select" && id == "mode" {
         cfg.mode = Some(if cfg.mode.as_deref() == Some("automatic") {
@@ -7432,7 +7472,8 @@ fn memory_action_at(
         let text = text.trim();
         match id {
             "jobs-total" => {
-                cfg.jobs_total_budget_gib = Some(text.parse().map_err(|_| "enter a number of GiB")?);
+                cfg.jobs_total_budget_gib =
+                    Some(text.parse().map_err(|_| "enter a number of GiB")?);
                 return crate::breadram::save_to(path, &cfg);
             }
             "jobs-estimate" => {
@@ -7472,8 +7513,7 @@ fn memory_action_at(
             let current = kinds
                 .iter()
                 .position(|kind| {
-                    *kind == provider.kind
-                        || (*kind == "llamacpp" && provider.kind == "llama_cpp")
+                    *kind == provider.kind || (*kind == "llamacpp" && provider.kind == "llama_cpp")
                 })
                 .unwrap_or(0);
             provider.kind = kinds[(current + 1) % kinds.len()].to_string();
@@ -7489,9 +7529,31 @@ fn memory_action_at(
 
 // --------------------------------------------------------------------- getapps
 
-fn app_results_cell() -> &'static Mutex<(Vec<crate::apps::App>, Vec<String>)> {
-    static RESULTS: OnceLock<Mutex<(Vec<crate::apps::App>, Vec<String>)>> = OnceLock::new();
-    RESULTS.get_or_init(|| Mutex::new((Vec::new(), Vec::new())))
+#[derive(Clone, Default)]
+struct AppSearch {
+    query: String,
+    source: String,
+    results: Vec<crate::apps::App>,
+    errors: Vec<String>,
+}
+
+const APP_SOURCES: [(&str, &str); 4] = [
+    ("", "All"),
+    ("repository", "BOS repositories"),
+    ("flathub", "Flathub"),
+    ("aur", "AUR"),
+];
+const APP_CATEGORIES: [(&str, &str); 5] = [
+    ("chat", "Communication"),
+    ("video", "Media"),
+    ("game", "Games"),
+    ("graphics", "Creativity"),
+    ("editor", "Development"),
+];
+
+fn app_results_cell() -> &'static Mutex<AppSearch> {
+    static RESULTS: OnceLock<Mutex<AppSearch>> = OnceLock::new();
+    RESULTS.get_or_init(|| Mutex::new(AppSearch::default()))
 }
 
 fn aur_results_cell() -> &'static Mutex<(String, Vec<crate::apps::App>, Vec<String>)> {
@@ -7548,7 +7610,12 @@ fn aur() -> Page {
             id: format!("aur-install-{}", app.id),
             label: app.name.clone(),
             hint: format!("{} · {}", app.version, app.description),
-            action: if app.installed { "Installed" } else { "Install" }.into(),
+            action: if app.installed {
+                "Installed"
+            } else {
+                "Install"
+            }
+            .into(),
             enabled: !app.installed,
             ..Row::default()
         });
@@ -7621,10 +7688,14 @@ fn firmware() -> Page {
         "Updates for the computer itself: the BIOS, camera, dock and other parts that support it.",
     );
     let devices = crate::updates::firmware();
-    let regular: Vec<&crate::updates::Firmware> =
-        devices.iter().filter(|device| !device.security_database).collect();
-    let databases: Vec<&crate::updates::Firmware> =
-        devices.iter().filter(|device| device.security_database).collect();
+    let regular: Vec<&crate::updates::Firmware> = devices
+        .iter()
+        .filter(|device| !device.security_database)
+        .collect();
+    let databases: Vec<&crate::updates::Firmware> = devices
+        .iter()
+        .filter(|device| device.security_database)
+        .collect();
     let mut block = group("Device firmware");
     if devices.is_empty() {
         block.rows.push(Row {
@@ -7731,7 +7802,7 @@ fn getapps() -> Page {
         "Get apps",
         "Apps from Flathub, the BOS repositories and the AUR, in one place.",
     );
-    let (results, errors) = app_results_cell()
+    let search = app_results_cell()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .clone();
@@ -7763,13 +7834,37 @@ fn getapps() -> Page {
             id: "app-search".into(),
             label: "Search for an app".into(),
             hint: "Type a name and press Enter. BOS repositories, the AUR and Flathub are all searched.".into(),
-            value: String::new(),
+            value: search.query.clone(),
             ..Row::default()
         }],
     );
-    if !errors.is_empty() {
+    p = p.rows(
+        "Browse by category",
+        APP_CATEGORIES
+            .iter()
+            .map(|(query, label)| button(&format!("app-category:{query}"), label, "Search"))
+            .collect(),
+    );
+    p = p.rows(
+        "App sources",
+        vec![Row {
+            kind: "chips".into(),
+            id: "app-source".into(),
+            options: APP_SOURCES
+                .iter()
+                .map(|(_, label)| (*label).into())
+                .collect(),
+            selected: APP_SOURCES
+                .iter()
+                .position(|(source, _)| *source == search.source)
+                .unwrap_or(0) as i32,
+            ..Row::default()
+        }],
+    );
+    if !search.errors.is_empty() {
         let mut block = group("Search");
-        block.rows = errors
+        block.rows = search
+            .errors
             .iter()
             .map(|error| Row {
                 kind: "hint".into(),
@@ -7780,9 +7875,13 @@ fn getapps() -> Page {
             .collect();
         p = p.push(block);
     }
-    if !results.is_empty() {
+    if !search.query.is_empty() {
         let mut block = group("Results");
-        for app in &results {
+        for app in search
+            .results
+            .iter()
+            .filter(|app| search.source.is_empty() || app.source == search.source)
+        {
             let source = match app.source.as_str() {
                 "aur" => "AUR · Community",
                 "flathub" => "Flathub",
@@ -7806,9 +7905,17 @@ fn getapps() -> Page {
                 } else {
                     "Install".into()
                 },
+                tag: if app.source == "aur" && !app.installed {
+                    "confirm-aur".into()
+                } else {
+                    String::new()
+                },
                 enabled: !app.installed,
                 ..Row::default()
             });
+        }
+        if block.rows.is_empty() {
+            block.rows.push(row("hint", "No matching apps found."));
         }
         p = p.push(block);
     }
@@ -7856,18 +7963,36 @@ fn getapps() -> Page {
 }
 
 fn getapps_action(id: &str, action: &str) -> Result<(), String> {
-    if id == "app-search" && action.starts_with("input:") {
-        let query = action.trim_start_matches("input:");
-        let (results, errors) = crate::apps::search(query);
-        *app_results_cell()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = (results, errors);
+    let query = if id == "app-search" {
+        action.strip_prefix("input:")
+    } else if action == "action" {
+        id.strip_prefix("app-category:")
+    } else {
+        None
+    };
+    if let Some(query) = query {
+        search_apps(query);
+        return Ok(());
+    }
+    if id == "app-source" {
+        if let Some((source, _)) = action
+            .strip_prefix("chip:")
+            .and_then(|value| value.parse::<usize>().ok())
+            .and_then(|index| APP_SOURCES.get(index))
+        {
+            app_results_cell().lock().unwrap().source = (*source).into();
+        }
         return Ok(());
     }
     if let Some(rest) = id.strip_prefix("install:") {
         if action == "action" {
             if let Some((source, app)) = rest.split_once(':') {
-                return crate::apps::install(app, source);
+                crate::apps::install(app, source)?;
+                if source != "aur" {
+                    let query = app_results_cell().lock().unwrap().query.clone();
+                    search_apps(&query);
+                }
+                return Ok(());
             }
         }
         return Ok(());
@@ -7878,6 +8003,15 @@ fn getapps_action(id: &str, action: &str) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+fn search_apps(query: &str) {
+    let query = query.trim();
+    let (results, errors) = crate::apps::search(query);
+    let mut search = app_results_cell().lock().unwrap();
+    search.query = query.into();
+    search.results = results;
+    search.errors = errors;
 }
 
 // --------------------------------------------------------------------- desktop
@@ -8021,7 +8155,8 @@ fn desktop() -> Page {
 
     let contexts = crate::breadbox::load();
     let mut launcher = group("Launcher");
-    launcher.hint = "Apps and categories the launcher lists first. Separate them with commas.".into();
+    launcher.hint =
+        "Apps and categories the launcher lists first. Separate them with commas.".into();
     if contexts.is_empty() {
         launcher.rows.push(Row {
             kind: "input".into(),
@@ -8299,7 +8434,12 @@ fn desktop() -> Page {
     let mut calendar = group("Calendar");
     calendar.hint = "Notes with a date show up here, and on the bar.".into();
     calendar.rows = vec![
-        toggle("notes-calendar", "Connect a calendar", "", pad.calendar_enabled),
+        toggle(
+            "notes-calendar",
+            "Connect a calendar",
+            "",
+            pad.calendar_enabled,
+        ),
         Row {
             kind: "input".into(),
             id: "notes-cal-url".into(),
@@ -8508,7 +8648,12 @@ fn desktop() -> Page {
         id: "dedup".into(),
         label: "Ignore repeats within".into(),
         value: "250 ms".into(),
-        options: vec!["100 ms".into(), "250 ms".into(), "500 ms".into(), "1 s".into()],
+        options: vec![
+            "100 ms".into(),
+            "250 ms".into(),
+            "500 ms".into(),
+            "1 s".into(),
+        ],
         ..Row::default()
     }];
     p = p.push(events);
@@ -8606,17 +8751,17 @@ fn keyboard() -> Page {
     // one list, so there is no filter control: an inert chip row (there used to
     // be two, drawn twice and wired to nothing) is worse than none.
     keys.rows = keybind_rows()
-    .into_iter()
-    .chain(std::iter::once(Row {
-        kind: "input".into(),
-        id: "bind-add".into(),
-        label: "Add a shortcut".into(),
-        hint: "Label | KEY | command, like Files | SUPER E | breadbox".into(),
-        value: String::new(),
-        action: "Add".into(),
-        ..Row::default()
-    }))
-    .collect();
+        .into_iter()
+        .chain(std::iter::once(Row {
+            kind: "input".into(),
+            id: "bind-add".into(),
+            label: "Add a shortcut".into(),
+            hint: "Label | KEY | command, like Files | SUPER E | breadbox".into(),
+            value: String::new(),
+            action: "Add".into(),
+            ..Row::default()
+        }))
+        .collect();
     p = p.push(keys);
 
     let ime_status = crate::ime::status();
@@ -8672,10 +8817,7 @@ fn keyboard() -> Page {
             ..Row::default()
         });
     }
-    p.rows(
-        "Packages",
-        package_rows,
-    )
+    p.rows("Packages", package_rows)
 }
 
 fn layout_label(code: &str) -> String {
@@ -8889,10 +9031,15 @@ fn planned_row(page: &str, id: &str, checked: bool, action: &str) -> Option<Plan
             let name = id.strip_prefix("vpn:")?;
             Some(Planned {
                 program: "nmcli",
-                args: ["connection", if checked { "down" } else { "up" }, "id", name]
-                    .into_iter()
-                    .map(str::to_string)
-                    .collect(),
+                args: [
+                    "connection",
+                    if checked { "down" } else { "up" },
+                    "id",
+                    name,
+                ]
+                .into_iter()
+                .map(str::to_string)
+                .collect(),
             })
         }
         "power" if id == "brightness" && action.starts_with("slider:") => {
@@ -8927,7 +9074,11 @@ fn planned_block(page: &str, on: bool, action: &str) -> Option<Planned> {
     match page {
         "network" => Some(Planned {
             program: "nmcli",
-            args: vec!["radio".into(), "wifi".into(), if on { "off" } else { "on" }.into()],
+            args: vec![
+                "radio".into(),
+                "wifi".into(),
+                if on { "off" } else { "on" }.into(),
+            ],
         }),
         "bluetooth" => Some(Planned {
             program: "bluetoothctl",
@@ -8947,65 +9098,26 @@ fn run_planned(planned: Option<Planned>) -> Result<(), String> {
 
 /// Runs the write behind one row control, then reloads the page so the shown
 /// state comes from the system again. Errors are returned in Page.status.
-pub fn apply_action(page: &str, block: usize, row: usize, action: &str) -> Page {
-    let before = load(page);
-    let old = before
-        .blocks
-        .get(block)
-        .and_then(|b| b.rows.get(row))
-        .map(|r| (r.id.clone(), r.checked, r.selected, r.amount));
-    let mut after = dispatch_action(page, block, row, action, before);
-    if let Some((key, value)) = remember_action(action, old.as_ref(), &after, block, row) {
-        state_put(key, value);
-        let map = state().lock().unwrap().clone();
-        apply_state_with(&map, &mut after);
-    }
-    after
-}
-
-/// A control with no write path flipped back the moment the page reloaded.
-/// When nothing on the page changed and no error was reported, this returns the
-/// state key and value to remember, so the page keeps what was asked for.
-fn remember_action(
-    action: &str,
-    old: Option<&(String, bool, i32, f32)>,
-    after: &Page,
+pub fn apply_action(
+    page: &str,
     block: usize,
     row: usize,
-) -> Option<(String, String)> {
-    let (id, checked, selected, amount) = old?;
-    if !after.status.is_empty() || after.id == "memory" {
-        return None;
-    }
-    let now = after.blocks.get(block)?.rows.get(row)?;
-    if now.id != *id {
-        return None;
-    }
-    // The system took the change, so there is nothing to remember: the next
-    // load reads the real value.
-    if now.checked != *checked
-        || now.selected != *selected
-        || (now.amount - *amount).abs() > 0.001
-    {
-        return None;
-    }
-    let encoded = match action {
-        "toggle" => (!*checked).to_string(),
-        "select" => {
-            let options = now.options.len();
-            if options == 0 {
-                return None;
-            }
-            ((((*selected).max(0) as usize) + 1) % options).to_string()
+    expected_id: Option<&str>,
+    action: &str,
+) -> Page {
+    let mut current = load(page);
+    if let Some(expected_id) = expected_id {
+        let matching = current
+            .blocks
+            .get(block)
+            .and_then(|block| block.rows.get(row));
+        if matching.is_none_or(|matching| matching.id != expected_id || !matching.enabled) {
+            current.status =
+                "This setting changed. Check the refreshed page before trying again.".into();
+            return current;
         }
-        // Buttons and text fields carry no remembered value.
-        _ => action
-            .strip_prefix("seg:")
-            .or_else(|| action.strip_prefix("slider:"))
-            .or_else(|| action.strip_prefix("chip:"))?
-            .to_string(),
-    };
-    Some((format!("{}:{}", after.id, id), encoded))
+    }
+    dispatch_action(page, block, row, action, current)
 }
 
 fn dispatch_action(page: &str, block: usize, row: usize, action: &str, current: Page) -> Page {
@@ -9516,26 +9628,36 @@ fn dispatch_action(page: &str, block: usize, row: usize, action: &str, current: 
         return reloaded;
     }
     if page == "updates" {
-        if let Some(hero) = current.blocks.get(block).filter(|b| b.kind == "hero") {
-            if action == "action" && hero.action == "Update everything" {
-                let error = crate::updates::update("pacman", "").err();
-                let mut reloaded = load(page);
-                if let Some(message) = error {
-                    reloaded.status = format!("Could not start the update: {message}");
-                }
-                return reloaded;
-            }
-            if action == "action2" {
-                return load(page);
-            }
-        }
-        let id = current
-            .blocks
-            .get(block)
-            .and_then(|b| b.rows.get(row))
-            .map(|r| r.id.clone())
+        use std::sync::atomic::Ordering::Relaxed;
+        let selected = current.blocks.get(block);
+        let id = selected
+            .and_then(|group| group.rows.get(row))
+            .map(|row| row.id.as_str())
             .unwrap_or_default();
-        let error = updates_action(&id, action).err();
+        let start =
+            selected.is_some_and(|hero| hero.kind == "hero" && hero.action == "Update everything");
+        if action == "action" && id == "cancel-update" {
+            UPDATE_CONFIRMATION.store(false, Relaxed);
+            return load(page);
+        }
+        if action == "action" && (start || id == "update-without-snapshot") {
+            let confirmed =
+                id == "update-without-snapshot" && UPDATE_CONFIRMATION.swap(false, Relaxed);
+            let status = match crate::updates::update_all(confirmed) {
+                Ok(crate::updates::UpdateAll::NeedsConfirmation) => {
+                    UPDATE_CONFIRMATION.store(true, Relaxed);
+                    String::new()
+                }
+                Ok(crate::updates::UpdateAll::Complete) => {
+                    "Updates complete. Firmware may require a restart.".into()
+                }
+                Err(message) => message,
+            };
+            let mut reloaded = load(page);
+            reloaded.status = status;
+            return reloaded;
+        }
+        let error = updates_action(id, action).err();
         let mut reloaded = load(page);
         if let Some(message) = error {
             reloaded.status = format!("Could not update: {message}");
@@ -9604,6 +9726,11 @@ fn dispatch_action(page: &str, block: usize, row: usize, action: &str, current: 
         .get(block)
         .and_then(|b| b.rows.get(row))
         .and_then(|r| planned_row(page, &r.id, r.checked, action));
+    if planned.is_none() {
+        let mut current = current;
+        current.status = "This control is not implemented in the Slint frontend yet.".into();
+        return current;
+    }
     let error = run_planned(planned).err();
     let mut reloaded = load(page);
     if let Some(message) = error {
@@ -9616,6 +9743,9 @@ fn dispatch_action(page: &str, block: usize, row: usize, action: &str, current: 
 /// block's current value to decide which way to switch.
 pub fn apply_block_action(page: &str, block: usize, action: &str) -> Page {
     let current = load(page);
+    if page == "updates" && action == "action" {
+        return dispatch_action(page, block, usize::MAX, action, current);
+    }
     let planned = current
         .blocks
         .get(block)
@@ -9710,7 +9840,12 @@ mod action_tests {
             plan("network", "vpn:wg0", true, "toggle"),
             Some(Planned {
                 program: "nmcli",
-                args: vec!["connection".into(), "down".into(), "id".into(), "wg0".into()],
+                args: vec![
+                    "connection".into(),
+                    "down".into(),
+                    "id".into(),
+                    "wg0".into()
+                ],
             })
         );
         assert_eq!(
@@ -9780,24 +9915,6 @@ mod action_tests {
     }
 
     #[test]
-    fn bug_flags_keep_the_rest_of_the_file() {
-        let dir = std::env::temp_dir().join(format!(
-            "bos-settings-slint-bug-{}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("breadbug.toml");
-        std::fs::write(&path, "# keep\nnotify_fixed = true\nexcluded = [\"x\"]\n").unwrap();
-        super::set_bug_flag(&path, "upload_enabled", true).unwrap();
-        let text = std::fs::read_to_string(&path).unwrap();
-        assert!(text.contains("# keep"));
-        assert!(text.contains("excluded = [\"x\"]"));
-        assert!(text.contains("notify_fixed = true"));
-        assert!(text.contains("upload_enabled = true"));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
     fn memory_actions_write_the_real_config_shape() {
         let dir = std::env::temp_dir().join(format!(
             "bos-settings-slint-memory-actions-{}",
@@ -9840,7 +9957,12 @@ mod action_tests {
         super::memory_action_at(&path, "jobs-total", "input:12.5").unwrap();
         let cfg = crate::breadram::load_from(&path).unwrap();
         assert_eq!(cfg.jobs_total_budget_gib, Some(12.5));
-        super::memory_action_at(&path, "provider:llama-server", "provider-url:http://127.0.0.1:7401").unwrap();
+        super::memory_action_at(
+            &path,
+            "provider:llama-server",
+            "provider-url:http://127.0.0.1:7401",
+        )
+        .unwrap();
         let cfg = crate::breadram::load_from(&path).unwrap();
         assert_eq!(cfg.providers[0].url, "http://127.0.0.1:7401");
         super::memory_action_at(&path, "provider:llama-server", "provider-kind").unwrap();
@@ -9854,66 +9976,6 @@ mod action_tests {
         assert_eq!(cfg.providers.len(), 1);
         assert_eq!(cfg.providers[0].name, "New backend");
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn a_control_with_no_write_path_remembers_its_value() {
-        let old = ("thing".to_string(), false, 0, 0.0);
-        let unchanged = page("demo", "Section", "Demo", "").rows(
-            "Group",
-            vec![toggle("thing", "Thing", "", false)],
-        );
-        assert_eq!(
-            remember_action("toggle", Some(&old), &unchanged, 0, 0),
-            Some(("demo:thing".to_string(), "true".to_string()))
-        );
-        assert_eq!(
-            remember_action("slider:42", Some(&old), &unchanged, 0, 0),
-            None,
-            "a toggle row is not a slider"
-        );
-
-        // The system took the change: the page shows the new value, so nothing
-        // is remembered and the next load stays authoritative.
-        let accepted = page("demo", "Section", "Demo", "")
-            .rows("Group", vec![toggle("thing", "Thing", "", true)]);
-        assert_eq!(remember_action("toggle", Some(&old), &accepted, 0, 0), None);
-
-        // A reported error is not remembered as if it had worked.
-        let mut failed = page("demo", "Section", "Demo", "")
-            .rows("Group", vec![toggle("thing", "Thing", "", false)]);
-        failed.status = "Could not apply that setting: no".into();
-        assert_eq!(remember_action("toggle", Some(&old), &failed, 0, 0), None);
-
-        // Buttons carry no value.
-        assert_eq!(
-            remember_action("action", Some(&old), &unchanged, 0, 0),
-            None
-        );
-    }
-
-    #[test]
-    fn a_slider_and_a_segment_remember_their_index() {
-        let old = ("brightness".to_string(), false, 0, 50.0);
-        let mut row = toggle("brightness", "Brightness", "", false);
-        row.amount = 50.0;
-        let page_with_slider = page("power", "Section", "Power", "").rows("Group", vec![row]);
-        assert_eq!(
-            remember_action("slider:42", Some(&old), &page_with_slider, 0, 0),
-            Some(("power:brightness".to_string(), "42".to_string()))
-        );
-        let old_seg = ("mode".to_string(), false, 0, 0.0);
-        let mut seg = toggle("mode", "Mode", "", false);
-        seg.options = vec!["A".into(), "B".into(), "C".into()];
-        let page_with_seg = page("power", "Section", "Power", "").rows("Group", vec![seg]);
-        assert_eq!(
-            remember_action("seg:2", Some(&old_seg), &page_with_seg, 0, 0),
-            Some(("power:mode".to_string(), "2".to_string()))
-        );
-        assert_eq!(
-            remember_action("select", Some(&old_seg), &page_with_seg, 0, 0),
-            Some(("power:mode".to_string(), "1".to_string()))
-        );
     }
 
     #[test]
@@ -9938,10 +10000,8 @@ mod action_tests {
 mod startup_tests {
     #[test]
     fn toggling_hidden_keeps_the_entry() {
-        let dir = std::env::temp_dir().join(format!(
-            "bos-settings-slint-startup-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("bos-settings-slint-startup-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("thing.desktop");
         std::fs::write(
@@ -10012,7 +10072,14 @@ mod link_tests {
                 "open:{target} has no page"
             );
         }
-        for id in ["bread", "nightlight", "ime", "packages", "aur", "power-menu"] {
+        for id in [
+            "bread",
+            "nightlight",
+            "ime",
+            "packages",
+            "aur",
+            "power-menu",
+        ] {
             assert!(ids.contains(id), "{id} is not a page");
             assert!(linked.contains(&id), "no link reaches {id}");
         }

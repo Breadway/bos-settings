@@ -24,12 +24,16 @@ def parse_widths(value: str) -> list[int]:
     return [int(part) for part in value.split(",") if part.strip()]
 
 
-def compare(ref_path: Path, shot_path: Path, threshold: int) -> tuple[float, int, tuple[int, int], Image.Image]:
+def compare(
+    ref_path: Path, shot_path: Path, threshold: int
+) -> tuple[float, int, tuple[int, int], Image.Image]:
     ref = Image.open(ref_path).convert("L")
     shot = Image.open(shot_path).convert("L")
     if ref.size != shot.size:
         raise ValueError(f"size {ref.size} vs {shot.size}")
-    diff = ImageChops.difference(ref, shot).point(lambda value: 255 if value > threshold else 0)
+    diff = ImageChops.difference(ref, shot).point(
+        lambda value: 255 if value > threshold else 0
+    )
     changed = diff.histogram()[255]
     fraction = changed / (ref.width * ref.height)
     return fraction, changed, ref.size, diff
@@ -40,19 +44,28 @@ def main() -> int:
     parser.add_argument("refs", type=Path, help="shipping screenshots")
     parser.add_argument("shots", type=Path, help="prototype screenshots")
     parser.add_argument("--widths", default="1920,960,860")
-    parser.add_argument("--threshold", type=int, default=40, help="luma difference that counts")
-    parser.add_argument("--limit", type=float, default=0.01, help="failing fraction, 0.01 is 1%%")
+    parser.add_argument(
+        "--threshold", type=int, default=40, help="luma difference that counts"
+    )
+    parser.add_argument(
+        "--limit", type=float, default=0.01, help="failing fraction, 0.01 is 1%%"
+    )
     parser.add_argument("--diffs", type=Path, help="write difference masks here")
+    parser.add_argument("--views", type=Path, help="expected view IDs, one per line")
     args = parser.parse_args()
 
     widths = parse_widths(args.widths)
-    views = sorted(
-        {
-            path.name.rsplit("-", 1)[0]
-            for path in args.shots.glob("*.png")
-            if path.name.rsplit("-", 1)[-1].removesuffix(".png").isdigit()
-        }
-    )
+    if args.views:
+        views = sorted(set(args.views.read_text().split()))
+    else:
+        views = sorted(
+            {
+                path.stem.rsplit("-", 1)[0]
+                for directory in (args.refs, args.shots)
+                for path in directory.glob("*.png")
+                if path.stem.rsplit("-", 1)[-1].isdigit()
+            }
+        )
     if not views:
         print(f"no <view>-<width>.png files in {args.shots}", file=sys.stderr)
         return 1
@@ -70,14 +83,18 @@ def main() -> int:
                 failed = True
                 continue
             try:
-                fraction, changed, size, diff = compare(ref_path, shot_path, args.threshold)
+                fraction, changed, size, diff = compare(
+                    ref_path, shot_path, args.threshold
+                )
             except ValueError as err:
                 print(f"{view:12} {width:5} SIZE    {err}", file=sys.stderr)
                 failed = True
                 continue
             results.append((fraction, view, width))
             flag = "FAIL" if fraction > args.limit else "ok"
-            print(f"{view:12} {width:5} {fraction * 100:6.2f}% {changed:8d}px {size[0]}x{size[1]} {flag}")
+            print(
+                f"{view:12} {width:5} {fraction * 100:6.2f}% {changed:8d}px {size[0]}x{size[1]} {flag}"
+            )
             if args.diffs:
                 args.diffs.mkdir(parents=True, exist_ok=True)
                 diff.save(args.diffs / name)
@@ -86,7 +103,9 @@ def main() -> int:
 
     if results:
         worst = max(results)
-        print(f"\nworst: {worst[1]} at {worst[2]}px, {worst[0] * 100:.2f}% over the {args.threshold} luma threshold")
+        print(
+            f"\nworst: {worst[1]} at {worst[2]}px, {worst[0] * 100:.2f}% over the {args.threshold} luma threshold"
+        )
     return 1 if failed else 0
 
 

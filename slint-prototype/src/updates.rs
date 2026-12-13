@@ -31,8 +31,7 @@ fn text(program: &str, args: &[&str]) -> Option<(bool, String)> {
 }
 
 pub fn pacman_updates() -> Result<Vec<Pending>, String> {
-    let (ok, body) =
-        text("pacman", &["-Qu"]).ok_or_else(|| "couldn't run pacman".to_string())?;
+    let (ok, body) = text("pacman", &["-Qu"]).ok_or_else(|| "couldn't run pacman".to_string())?;
     if !ok && !body.trim().is_empty() {
         return Err(body.trim().to_string());
     }
@@ -199,12 +198,32 @@ fn finish(outcome: Outcome, what: &str) -> Result<(), String> {
 }
 
 pub fn update(kind: &str, name: &str) -> Result<(), String> {
-    let (program, args) = plan_update(kind, name)?;
     if kind == "pacman" {
         // The page promises a snapshot before every update. Snapper may not be
         // configured, which is not a reason to block the update.
         let _ = crate::backup::create_update_snapshot();
     }
+    run_update(kind, name)
+}
+
+#[derive(PartialEq, Eq)]
+pub enum UpdateAll {
+    NeedsConfirmation,
+    Complete,
+}
+
+pub fn update_all(allow_without_snapshot: bool) -> Result<UpdateAll, String> {
+    if !allow_without_snapshot && crate::backup::create_update_snapshot()?.is_none() {
+        return Ok(UpdateAll::NeedsConfirmation);
+    }
+    for kind in ["pacman", "bakery", "firmware"] {
+        run_update(kind, "").map_err(|error| format!("{kind}: {error}"))?;
+    }
+    Ok(UpdateAll::Complete)
+}
+
+fn run_update(kind: &str, name: &str) -> Result<(), String> {
+    let (program, args) = plan_update(kind, name)?;
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
     finish(run_captured(program, &refs)?, "The update")
 }
@@ -228,12 +247,15 @@ pub fn bakery_install(name: &str) -> Result<(), String> {
 }
 
 pub fn firmware_refresh() -> Result<(), String> {
-    finish(run_captured("fwupdmgr", &["refresh"])?, "The firmware check")
+    finish(
+        run_captured("fwupdmgr", &["refresh"])?,
+        "The firmware check",
+    )
 }
 
 pub fn track() -> Result<String, String> {
-    let (ok, body) = text("bakery", &["track", "show"])
-        .ok_or_else(|| "couldn't run bakery".to_string())?;
+    let (ok, body) =
+        text("bakery", &["track", "show"]).ok_or_else(|| "couldn't run bakery".to_string())?;
     if !ok {
         return Err(body.trim().to_string());
     }

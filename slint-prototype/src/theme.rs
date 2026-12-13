@@ -27,7 +27,9 @@ pub struct Palette {
 }
 
 pub fn load() -> Option<Palette> {
-    let css = std::fs::read_to_string(runtime_dir()?.join("bread/theme.css")).ok()?;
+    let css = runtime_dir()
+        .and_then(|dir| std::fs::read_to_string(dir.join("bread/theme.css")).ok())
+        .unwrap_or_else(|| DEFAULT_CSS.into());
     Some(Palette {
         bg: color(&css, "bg")?,
         surface: color(&css, "surface").or_else(|| color(&css, "color0"))?,
@@ -45,6 +47,14 @@ pub fn load() -> Option<Palette> {
         }),
     })
 }
+
+// Same fresh-install palette as bread-theme when no wallpaper palette exists.
+const DEFAULT_CSS: &str = "@define-color bg #0c0c0c;\n\
+@define-color fg #e8e8e8;\n\
+@define-color surface #1a1a1a;\n\
+@define-color accent #eab672;\n\
+@define-color on-accent #11111b;\n\
+@define-color red #b98749;";
 
 pub fn stamp() -> Option<std::time::SystemTime> {
     std::fs::metadata(runtime_dir()?.join("bread/theme.css"))

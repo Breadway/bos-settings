@@ -1,8 +1,8 @@
 # Port status
 
-Views: 63. Command functions: 285.
+Views: 63. Command functions: 287.
 
-Status: [ ] todo, [~] partial, [x] done.
+Status: [ ] todo, [~] partial, [-] unused by Svelte, [x] ported.
 
 A [x] must be reachable: `scripts/parity_check.py` builds the prototype and
 reads the compiler's dead_code warnings, so a function nothing calls cannot be
@@ -100,10 +100,10 @@ an empty note on [~], or an entry the original app does not have.
 - [x] command `display_rescue::spawn_watchdog` -> slint-prototype/src/display_rescue.rs
 - [x] command `display_rescue::write_record` -> slint-prototype/src/display_rescue.rs
 - [x] command `hyprland::get_live_monitors` -> slint-prototype/src/displays.rs
-- [~] command `hyprland::get_monitor_rules` -> slint-prototype/src/displays.rs (monitor rules are read but the page has no rules editor yet)
+- [-] command `hyprland::get_monitor_rules` (registered in Tauri; Svelte uses the guarded live display layout)
 - [x] command `hyprland::open_hyprland_conf` -> slint-prototype/src/pagedata.rs
 - [x] command `hyprland::open_keybinds_viewer` -> slint-prototype/src/pagedata.rs
-- [~] command `hyprland::save_monitor_rules` -> slint-prototype/src/displays.rs (same: no rules editor on the page yet)
+- [-] command `hyprland::save_monitor_rules` (registered in Tauri; Svelte uses the guarded live display layout)
 - [x] command `nightlight::get_nightlight` -> slint-prototype/src/nightlight.rs
 - [x] command `nightlight::set_nightlight` -> slint-prototype/src/nightlight.rs
 - [x] command `nvidia::get_nvidia_offer` -> slint-prototype/src/nvidia.rs
@@ -255,7 +255,7 @@ an empty note on [~], or an entry the original app does not have.
 
 ## Users
 - [x] command `users::add_user` -> slint-prototype/src/users.rs
-- [~] command `users::change_password` -> slint-prototype/src/users.rs (no masked password field yet; the page opens a terminal with `passwd`)
+- [x] command `users::change_password` -> slint-prototype/src/users.rs
 - [x] command `users::get_users_info` -> slint-prototype/src/pagedata.rs
 - [x] command `users::remove_user` -> slint-prototype/src/users.rs
 - [x] view `Users` -> slint-prototype/src/pagedata.rs
@@ -338,8 +338,10 @@ an empty note on [~], or an entry the original app does not have.
 - [x] command `breadbug::breadbug_history` -> slint-prototype/src/breadbug.rs
 - [x] command `breadbug::breadbug_wipe_local` -> slint-prototype/src/breadbug.rs
 - [x] command `breadbug::clean_exclusions` -> slint-prototype/src/breadbug.rs
+- [x] command `breadbug::clean_store_cap` -> slint-prototype/src/breadbug.rs
 - [x] command `breadbug::get_breadbug_settings` -> slint-prototype/src/breadbug.rs
 - [x] command `breadbug::open_breadbug` -> slint-prototype/src/breadbug.rs
+- [x] command `breadbug::open_breadbug_privacy` -> slint-prototype/src/breadbug.rs
 - [x] command `breadbug::save_breadbug_settings` -> slint-prototype/src/breadbug.rs
 - [x] command `firewall::add_firewall_rule` -> slint-prototype/src/firewall.rs
 - [x] command `firewall::get_firewall_service_active` -> slint-prototype/src/firewall.rs
@@ -401,7 +403,7 @@ an empty note on [~], or an entry the original app does not have.
 - [x] command `util::hypr_reload` -> slint-prototype/src/util.rs
 - [x] command `util::hyprland_conf` -> slint-prototype/src/util.rs
 - [x] command `util::pacman_installed` -> slint-prototype/src/util.rs
-- [~] command `util::remove_hypr_source` -> slint-prototype/src/util.rs (no page turns an optional hypr include back off yet)
+- [x] command `util::remove_hypr_source` -> slint-prototype/src/util.rs
 - [x] command `util::run_with_stdin` -> slint-prototype/src/util.rs
 - [x] command `util::strip_ansi` -> slint-prototype/src/util.rs
 - [x] command `util::valid_nm_id` -> slint-prototype/src/util.rs
