@@ -14,15 +14,35 @@ if [[ ${1:-} != --sandbox ]]; then
     output=$(realpath "$3")
     shift 3
     sha256sum -- "$svelte" "$slint" > "$output/binaries.sha256"
+    # Scores are only meaningful against the real system state, so the
+    # sandbox gets the live config and audio sockets read-only. It stays
+    # isolated from the desktop, D-Bus, the network and every write path:
+    # a capture can read what the user's session sees but cannot change it.
+    uid=$(id -u)
+    runtime=/run/user/$uid
+    live=(
+        --dir /tmp/home --dir /tmp/home/.config
+        --ro-bind "$HOME/.config" /tmp/home/.config
+    )
+    for socket in pipewire-0 pipewire-0-manager pulse; do
+        if [[ -e $runtime/$socket ]]; then
+            live+=(--ro-bind "$runtime/$socket" "/tmp/runtime/$socket")
+        fi
+    done
+    if [[ ${PARITY_ISOLATED:-0} == 1 ]]; then
+        live=()
+    fi
     # Isolate D-Bus, network, device nodes, the real desktop sockets and config.
     # Only the fresh output tree is writable on the host.
     exec bwrap --die-with-parent --unshare-all --ro-bind / / \
         --dev /dev --proc /proc --tmpfs /run --tmpfs /tmp \
+        "${live[@]}" \
         --bind "$output" /tmp/results --ro-bind "$script" /tmp/capture \
         --ro-bind "$svelte" /tmp/bos-settings --ro-bind "$slint" /tmp/bos-settings-slint \
         --clearenv --setenv PATH /usr/bin:/bin --setenv LANG C.UTF-8 \
         --setenv HOME /tmp/home --setenv USER parity \
         --setenv XDG_RUNTIME_DIR /tmp/runtime \
+        --setenv PARITY_LIVE "${PARITY_ISOLATED:-0}" \
         --setenv PARITY_WIDTHS "${PARITY_WIDTHS:-1920 960 860}" \
         --setenv SLINT_ARGS "${SLINT_ARGS:-}" \
         --setenv SVELTE_SETTLE "${SVELTE_SETTLE:-5}" \
@@ -31,7 +51,13 @@ if [[ ${1:-} != --sandbox ]]; then
         --setenv GDK_BACKEND wayland --setenv WEBKIT_DISABLE_COMPOSITING_MODE 1 \
         --setenv SLINT_BACKEND winit-software --setenv NO_AT_BRIDGE 1 \
         --setenv BOS_SETTINGS_PARITY_MARKER 1 \
-        /usr/bin/bash -c 'mkdir -m 700 "$HOME" "$XDG_RUNTIME_DIR"; exec dbus-run-session -- bash /tmp/capture --sandbox "$@"' bash "$@" \
+        /usr/bin/bash -c 'mkdir -p "$HOME" "$XDG_RUNTIME_DIR" /tmp/fakebin
+            # A privileged read on load (ufw status) must never reach the real
+            # polkit agent, so pkexec is a stub inside the capture only.
+            printf "#!/bin/sh\necho \"pkexec is disabled during parity captures\" >&2\nexit 126\n" > /tmp/fakebin/pkexec
+            chmod +x /tmp/fakebin/pkexec
+            export PATH=/tmp/fakebin:$PATH
+            exec dbus-run-session -- bash /tmp/capture --sandbox "$@"' bash "$@" \
         > "$output/session.log" 2>&1
 fi
 shift
