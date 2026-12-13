@@ -654,6 +654,22 @@ component SpecRowView inherits VerticalLayout {
         padding-left: 2px;
         padding-right: 2px;
         spacing: 10px;
+        if data.tag == "signal": HorizontalLayout {
+            spacing: 2px;
+            alignment: start;
+            horizontal-stretch: 0;
+            for bar[index] in 4: Rectangle {
+                width: 3px;
+                height: 15px;
+                Rectangle {
+                    width: 3px;
+                    height: (4 + index * 3) * 1px;
+                    y: parent.height - self.height;
+                    border-radius: 1px;
+                    background: data.amount >= index * 25 ? Theme.accent : Theme.line;
+                }
+            }
+        }
         VerticalLayout {
             horizontal-stretch: 1;
             alignment: center;
@@ -1056,7 +1072,7 @@ component SpecRowView inherits VerticalLayout {
         }
     }
 
-    if data.kind != "item" && data.kind != "bar" && data.kind != "line" && data.kind != "detail" && data.kind != "hint" && data.kind != "disclosure" && data.kind != "leftbutton" && data.kind != "chips" && data.kind != "tags" && data.kind != "provider" && data.kind != "place" && data.kind != "tagbutton" && data.kind != "user" && data.kind != "user-add" && data.kind != "hint" && data.kind != "empty" && data.kind != "volume" && data.kind != "multiline": HorizontalLayout {
+    if data.kind != "item" && data.kind != "bar" && data.kind != "line" && data.kind != "detail" && data.kind != "hint" && data.kind != "disclosure" && data.kind != "leftbutton" && data.kind != "chips" && data.kind != "tags" && data.kind != "provider" && data.kind != "place" && data.kind != "tagbutton" && data.kind != "user" && data.kind != "user-add" && data.kind != "hint" && data.kind != "empty" && data.kind != "volume" && data.kind != "multiline" && data.kind != "wifi-add": HorizontalLayout {
         width: 100%;
         padding-top: 11px;
         padding-bottom: 11px;
@@ -1187,12 +1203,37 @@ component SpecRowView inherits VerticalLayout {
                         box-width: 200px;
                         accepted(text) => { root.act("input:" + text); }
                     }
-                    if data.id == "restic-target" || data.id.starts-with("backup-") || data.id.starts-with("box-name:"): PillButton {
+                    if data.id == "restic-target" || data.id.starts-with("backup-") || data.id.starts-with("box-name:") || data.id == "password" || data.id == "saved-query" || data.id.starts-with("sn-"): PillButton {
                         text: data.action;
                         small: true;
                         clicked => { root.act("input:" + field.text); }
                     }
                 }
+            }
+        }
+    }
+
+    if data.kind == "wifi-add": VerticalLayout {
+        spacing: 8px;
+        padding: 8px;
+        ssid := InputBox { placeholder: "Network name"; box-width: 240px; }
+        pass := InputBox { placeholder: "Password (optional)"; secret: true; box-width: 240px; }
+        HorizontalLayout {
+            alignment: start;
+            spacing: 8px;
+            Text { text: "Hidden network"; color: Theme.fg; vertical-alignment: center; }
+            hidden := Toggle { toggled(value) => { self.checked = value; } }
+        }
+        HorizontalLayout {
+            alignment: start;
+            spacing: 8px;
+            PillButton { text: "Cancel"; small: true; clicked => { root.act("cancel"); } }
+            PillButton {
+                text: "Add";
+                small: true;
+                primary: true;
+                enabled: ssid.text != "";
+                clicked => { root.act("join:" + (hidden.checked ? "true" : "false") + "\n" + ssid.text + "\n" + pass.text); }
             }
         }
     }

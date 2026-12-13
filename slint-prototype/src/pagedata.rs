@@ -3761,13 +3761,19 @@ fn network() -> Page {
             ));
         }
     }
-    places_block.rows.push(Row {
-        kind: "leftbutton".into(),
-        id: "add-place".into(),
-        action: "Add a place".into(),
-        icon: crate::icons::commands("plus").into(),
-        ..Row::default()
-    });
+    let leftovers =
+        crate::network::leftover_places(&places, current_place.as_deref(), &default_profile);
+    if !leftovers.is_empty() {
+        places_block.rows.push(Row {
+            kind: "line".into(),
+            tag: "confirm-explicit".into(),
+            detail: format!(
+                "Remove these unused legacy places: {}?",
+                leftovers.join(", ")
+            ),
+            ..button("places-tidy", "Empty legacy places", "Tidy up")
+        });
+    }
     p = p.push(places_block);
 
     let mut nearby = group("Nearby networks");
@@ -3808,6 +3814,8 @@ fn network() -> Page {
                 net.signal
             ),
             action: "Connect".into(),
+            tag: "signal".into(),
+            amount: net.signal as f32,
             ..Row::default()
         });
     }
@@ -3820,11 +3828,8 @@ fn network() -> Page {
         enabled: info.radio,
         ..Row::default()
     });
-    p = p.push(nearby);
-
     let saved_open = disclosure_open("saved-networks", false);
-    let mut saved_block = group("");
-    saved_block.rows.push(Row {
+    nearby.rows.push(Row {
         kind: "disclosure".into(),
         id: "saved-networks".into(),
         label: format!("Saved networks ({})", saved.len()),
@@ -3832,7 +3837,7 @@ fn network() -> Page {
         ..Row::default()
     });
     if saved_open && saved.is_empty() {
-        saved_block.rows.push(Row {
+        nearby.rows.push(Row {
             kind: "hint".into(),
             id: "no-saved".into(),
             label: "No saved networks.".into(),
@@ -3840,8 +3845,18 @@ fn network() -> Page {
         });
     }
     if saved_open {
-        for network in &saved {
-            saved_block.rows.push(Row {
+        let query = SAVED_QUERY.lock().unwrap().clone();
+        if saved.len() > 6 {
+            nearby.rows.push(Row {
+                kind: "input".into(),
+                value: query.clone(),
+                ..button("saved-query", "Search saved networks", "Search")
+            });
+        }
+        for network in saved.iter().filter(|network| {
+            saved.len() <= 6 || network.ssid.to_lowercase().contains(&query.to_lowercase())
+        }) {
+            nearby.rows.push(Row {
                 kind: "line".into(),
                 id: format!("saved:{}", network.ssid),
                 label: network.ssid.clone(),
@@ -3859,56 +3874,65 @@ fn network() -> Page {
                     }
                 ),
                 action: "Edit".into(),
+                value: "Forget".into(),
                 ..Row::default()
             });
         }
         if let Some(editing) = network_saved_edit() {
-            let current = saved.iter().find(|network| network.ssid == editing);
-            saved_block.rows.push(Row {
-                kind: "input".into(),
-                id: "sn-ssid".into(),
-                label: "Network name".into(),
-                value: current
-                    .map(|network| network.ssid.clone())
-                    .unwrap_or_default(),
-                action: "Save".into(),
-                ..Row::default()
-            });
-            saved_block.rows.push(Row {
-                kind: "input".into(),
-                id: "sn-password".into(),
-                label: "Password".into(),
-                hint: "Leave empty to keep the current one.".into(),
-                action: "Save".into(),
-                ..Row::default()
-            });
-            saved_block.rows.push(Row {
-                kind: "line".into(),
-                id: "sn-hidden".into(),
-                label: "Hidden network".into(),
-                hint: "It doesn't announce its name.".into(),
-                tag: "toggle".into(),
-                checked: current.map(|network| network.hidden).unwrap_or(false),
-                ..Row::default()
-            });
-            if current.is_some() {
-                saved_block.rows.push(Row {
-                    kind: "line".into(),
-                    id: "sn-remove".into(),
-                    label: "Forget this network".into(),
-                    action: "Remove".into(),
-                    ..Row::default()
+            if editing.is_empty() {
+                nearby.rows.push(Row {
+                    kind: "wifi-add".into(),
+                    ..button("sn-add", "Add a network", "Add")
                 });
+            } else {
+                let current = saved.iter().find(|network| network.ssid == editing);
+                if current.is_none() {
+                    nearby
+                        .rows
+                        .push(row("hint", "That network is no longer saved."));
+                } else {
+                    nearby.rows.push(Row {
+                        kind: "input".into(),
+                        value: editing,
+                        ..button("sn-ssid", "Network name", "Save")
+                    });
+                    nearby.rows.push(Row {
+                        kind: "input".into(),
+                        id: "sn-password".into(),
+                        label: "Password".into(),
+                        hint: "Leave empty to keep the current one.".into(),
+                        action: "Save".into(),
+                        ..Row::default()
+                    });
+                    nearby.rows.push(Row {
+                        kind: "line".into(),
+                        id: "sn-hidden".into(),
+                        label: "Hidden network".into(),
+                        hint: "It doesn't announce its name.".into(),
+                        tag: "toggle".into(),
+                        checked: current.map(|network| network.hidden).unwrap_or(false),
+                        ..Row::default()
+                    });
+                    if current.is_some() {
+                        nearby.rows.push(Row {
+                            kind: "line".into(),
+                            id: "sn-remove".into(),
+                            label: "Forget this network".into(),
+                            action: "Remove".into(),
+                            ..Row::default()
+                        });
+                    }
+                    nearby.rows.push(Row {
+                        kind: "leftbutton".into(),
+                        id: "sn-done".into(),
+                        action: "Done".into(),
+                        primary: true,
+                        ..Row::default()
+                    });
+                }
             }
-            saved_block.rows.push(Row {
-                kind: "leftbutton".into(),
-                id: "sn-done".into(),
-                action: "Done".into(),
-                primary: true,
-                ..Row::default()
-            });
         }
-        saved_block.rows.push(Row {
+        nearby.rows.push(Row {
             kind: "leftbutton".into(),
             id: "add-network".into(),
             action: "Add a network".into(),
@@ -3916,11 +3940,15 @@ fn network() -> Page {
             ..Row::default()
         });
     }
-    p = p.push(saved_block);
+    p = p.push(nearby);
 
     let mut vpn = group("VPN");
-    let vpns = crate::network::vpns();
-    if vpns.is_empty() {
+    let vpn_result = crate::network::vpns();
+    let vpns = vpn_result.as_deref().unwrap_or_default();
+    if let Err(error) = &vpn_result {
+        vpn.rows
+            .push(row("hint", &format!("Couldn't read VPNs: {error}")));
+    } else if vpns.is_empty() {
         vpn.rows.push(Row {
             kind: "hint".into(),
             id: "no-vpn".into(),
@@ -3932,7 +3960,7 @@ fn network() -> Page {
         vpn.rows.push(Row {
             kind: "line".into(),
             id: format!("vpn:{}", connection.name),
-            label: connection.name,
+            label: connection.name.clone(),
             hint: format!(
                 "{}{}",
                 match connection.kind.as_str() {
@@ -3962,97 +3990,131 @@ fn network() -> Page {
 
     let advanced = crate::network::advanced();
     let service = crate::network::breadcrumbs_service();
-    p = p.rows(
-        "Advanced network settings",
-        vec![
-            Row {
-                kind: "input".into(),
-                id: "adv-dns".into(),
-                label: "DNS servers".into(),
-                hint: "Separate several with commas. Empty leaves each network's own DNS alone."
-                    .into(),
-                value: advanced.dns,
-                action: "Save".into(),
-                ..Row::default()
-            },
-            Row {
-                kind: "input".into(),
-                id: "adv-exit-node".into(),
-                label: "Tailscale exit node".into(),
-                hint: "Used by places that send traffic through Tailscale.".into(),
-                value: advanced.exit_node,
-                action: "Save".into(),
-                ..Row::default()
-            },
-            Row {
-                kind: "input".into(),
-                id: "adv-connectivity".into(),
-                label: "Sign-in page check".into(),
-                hint: "An address that answers when the internet works.".into(),
-                value: advanced.connectivity_url,
-                action: "Save".into(),
-                ..Row::default()
-            },
-            Row {
-                kind: "input".into(),
-                id: "adv-ping".into(),
-                label: "Reachability check".into(),
-                hint: "An address BOS pings to confirm the connection is alive.".into(),
-                value: advanced.ping_host,
-                action: "Save".into(),
-                ..Row::default()
-            },
-            Row {
-                kind: "input".into(),
-                id: "adv-wait".into(),
-                label: "Give up joining after (seconds)".into(),
-                value: advanced.connect_wait.to_string(),
-                action: "Save".into(),
-                ..Row::default()
-            },
-            Row {
-                kind: "input".into(),
-                id: "adv-watch".into(),
-                label: "Check the connection every (seconds)".into(),
-                value: advanced.watch_interval.to_string(),
-                action: "Save".into(),
-                ..Row::default()
-            },
-            Row {
-                kind: "line".into(),
-                id: "svc-toggle".into(),
-                label: "Automatic network switching".into(),
-                hint: format!(
-                    "{} · {}",
-                    if service.active { "Running" } else { "Stopped" },
-                    if service.enabled {
-                        "starts at login"
-                    } else {
-                        "doesn't start at login"
-                    }
-                ),
-                action: if service.active { "Stop" } else { "Start" }.into(),
-                ..Row::default()
-            },
-            Row {
-                kind: "line".into(),
-                id: "svc-restart".into(),
-                label: "Restart automatic network switching".into(),
-                action: "Restart".into(),
-                enabled: service.active,
-                ..Row::default()
-            },
-            Row {
-                kind: "line".into(),
-                id: "advanced-editor".into(),
-                label: "More connection settings".into(),
-                hint: "IP addresses, proxies, wired and mobile connections.".into(),
-                action: "Open".into(),
-                ..Row::default()
-            },
-        ],
-    );
-    p
+    let mut advanced_rows = vec![disclosure_row(
+        "network-advanced",
+        "DNS, Tailscale and connection checks",
+    )];
+    if !disclosure_open("network-advanced", false) {
+        return p.rows("Advanced network settings", advanced_rows);
+    }
+    let custom = disclosure_open("dns-custom", false);
+    let dns_index = DNS_PRESETS
+        .iter()
+        .position(|(value, _)| *value == advanced.dns);
+    advanced_rows.push(Row {
+        kind: "choice".into(),
+        selected: if custom {
+            4
+        } else {
+            dns_index.unwrap_or(4) as i32
+        },
+        options: DNS_PRESETS
+            .iter()
+            .map(|(_, label)| (*label).into())
+            .chain(std::iter::once("Custom".into()))
+            .collect(),
+        ..button("dns-preset", "DNS", "")
+    });
+    if custom || dns_index.is_none() {
+        advanced_rows.push(Row {
+            kind: "input".into(),
+            value: advanced.dns.clone(),
+            hint: "Separate several with commas.".into(),
+            ..button("adv-dns", "DNS servers", "Save")
+        });
+    }
+    advanced_rows.extend([
+        time_preset(
+            "wait-preset",
+            "Give up joining a network after",
+            WAIT_PRESETS,
+            advanced.connect_wait,
+        ),
+        time_preset(
+            "watch-preset",
+            "Check the connection every",
+            WATCH_PRESETS,
+            advanced.watch_interval,
+        ),
+    ]);
+    advanced_rows.extend(vec![
+        Row {
+            kind: "input".into(),
+            id: "adv-exit-node".into(),
+            label: "Tailscale exit node".into(),
+            hint: "Used by places that send traffic through Tailscale.".into(),
+            value: advanced.exit_node,
+            action: "Save".into(),
+            ..Row::default()
+        },
+        Row {
+            kind: "input".into(),
+            id: "adv-connectivity".into(),
+            label: "Sign-in page check".into(),
+            hint: "An address that answers when the internet works.".into(),
+            value: advanced.connectivity_url,
+            action: "Save".into(),
+            ..Row::default()
+        },
+        Row {
+            kind: "input".into(),
+            id: "adv-ping".into(),
+            label: "Reachability check".into(),
+            hint: "An address BOS pings to confirm the connection is alive.".into(),
+            value: advanced.ping_host,
+            action: "Save".into(),
+            ..Row::default()
+        },
+        Row {
+            kind: "input".into(),
+            id: "adv-wait".into(),
+            label: "Give up joining after (seconds)".into(),
+            value: advanced.connect_wait.to_string(),
+            action: "Save".into(),
+            ..Row::default()
+        },
+        Row {
+            kind: "input".into(),
+            id: "adv-watch".into(),
+            label: "Check the connection every (seconds)".into(),
+            value: advanced.watch_interval.to_string(),
+            action: "Save".into(),
+            ..Row::default()
+        },
+        Row {
+            kind: "line".into(),
+            id: "svc-toggle".into(),
+            label: "Automatic network switching".into(),
+            hint: format!(
+                "{} · {}",
+                if service.active { "Running" } else { "Stopped" },
+                if service.enabled {
+                    "starts at login"
+                } else {
+                    "doesn't start at login"
+                }
+            ),
+            action: if service.active { "Stop" } else { "Start" }.into(),
+            ..Row::default()
+        },
+        Row {
+            kind: "line".into(),
+            id: "svc-restart".into(),
+            label: "Restart automatic network switching".into(),
+            action: "Restart".into(),
+            enabled: service.active,
+            ..Row::default()
+        },
+        Row {
+            kind: "line".into(),
+            id: "advanced-editor".into(),
+            label: "More connection settings".into(),
+            hint: "IP addresses, proxies, wired and mobile connections.".into(),
+            action: "Open".into(),
+            ..Row::default()
+        },
+    ]);
+    p.rows("Advanced network settings", advanced_rows)
 }
 
 fn place_editor_rows(
@@ -4208,7 +4270,90 @@ fn network_pending() -> Option<String> {
         .clone()
 }
 
+static SAVED_QUERY: Mutex<String> = Mutex::new(String::new());
+const DNS_PRESETS: [(&str, &str); 4] = [
+    ("", "Automatic"),
+    ("1.1.1.1", "Cloudflare"),
+    ("9.9.9.9", "Quad9"),
+    ("8.8.8.8", "Google"),
+];
+const WAIT_PRESETS: [i64; 6] = [5, 8, 10, 15, 20, 30];
+const WATCH_PRESETS: [i64; 6] = [5, 10, 12, 15, 30, 60];
+
+fn time_choices(presets: [i64; 6], current: i64) -> Vec<i64> {
+    let mut choices = presets.to_vec();
+    choices.push(current);
+    choices.sort_unstable();
+    choices.dedup();
+    choices
+}
+
+fn time_preset(id: &str, label: &str, presets: [i64; 6], current: i64) -> Row {
+    let choices = time_choices(presets, current);
+    Row {
+        kind: "choice".into(),
+        selected: choices
+            .iter()
+            .position(|time| *time == current)
+            .unwrap_or_default() as i32,
+        options: choices
+            .iter()
+            .map(|time| format!("{time} seconds"))
+            .collect(),
+        ..button(id, label, "")
+    }
+}
+
 fn network_action(id: &str, action: &str, checked: bool) -> Result<(), String> {
+    if matches!(id, "network-advanced" | "saved-networks") && action == "action" {
+        let open = disclosure_open(id, false);
+        disclosure_state().lock().unwrap().insert(id.into(), !open);
+        return Ok(());
+    }
+    if id == "places-tidy" && action == "confirmed" {
+        return crate::network::tidy_places();
+    }
+    if let Some(query) = action
+        .strip_prefix("input:")
+        .filter(|_| id == "saved-query")
+    {
+        *SAVED_QUERY.lock().unwrap() = query.trim().into();
+        return Ok(());
+    }
+    if let Some(index) = action
+        .strip_prefix("seg:")
+        .and_then(|index| index.parse::<usize>().ok())
+    {
+        match id {
+            "dns-preset" => {
+                if let Some((value, _)) = DNS_PRESETS.get(index) {
+                    crate::network::save_setting("dns", value)?;
+                }
+                disclosure_state()
+                    .lock()
+                    .unwrap()
+                    .insert("dns-custom".into(), index == DNS_PRESETS.len());
+                return Ok(());
+            }
+            "wait-preset" | "watch-preset" => {
+                let advanced = crate::network::advanced();
+                let (key, choices) = if id == "wait-preset" {
+                    (
+                        "connect_wait",
+                        time_choices(WAIT_PRESETS, advanced.connect_wait),
+                    )
+                } else {
+                    (
+                        "watch_interval",
+                        time_choices(WATCH_PRESETS, advanced.watch_interval),
+                    )
+                };
+                let seconds = choices.get(index).ok_or("Unknown timeout option")?;
+                return crate::network::save_setting(key, &seconds.to_string());
+            }
+            _ => {}
+        }
+    }
     if id == "wifi-radio" && action == "toggle" {
         return crate::network::set_radio(!checked);
     }
@@ -4236,6 +4381,12 @@ fn network_action(id: &str, action: &str, checked: bool) -> Result<(), String> {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner()) = Some(ssid.to_string());
         }
+        if action == "action2" {
+            crate::network::forget_network(ssid)?;
+            if network_saved_edit().as_deref() == Some(ssid) {
+                *network_saved_edit_cell().lock().unwrap() = None;
+            }
+        }
         return Ok(());
     }
     if id == "add-network" && action == "action" {
@@ -4250,12 +4401,38 @@ fn network_action(id: &str, action: &str, checked: bool) -> Result<(), String> {
             .unwrap_or_else(|e| e.into_inner()) = None;
         return Ok(());
     }
+    if id == "sn-add" {
+        if let Some(values) = action.strip_prefix("join:") {
+            let mut values = values.splitn(3, '\n');
+            let hidden = values.next() == Some("true");
+            let name = values.next().ok_or("Enter a network name")?;
+            let password = values.next().unwrap_or_default();
+            if crate::network::breadcrumbs_networks()
+                .iter()
+                .any(|network| network.ssid == name.trim())
+            {
+                return Err("This network is already saved. Use Edit to change it.".into());
+            }
+            crate::network::save_network(name, Some(password), hidden, None)?;
+            *network_saved_edit_cell().lock().unwrap() = None;
+        } else if action == "cancel" {
+            *network_saved_edit_cell().lock().unwrap() = None;
+        }
+        return Ok(());
+    }
     if id.starts_with("sn-") {
         let editing = network_saved_edit().unwrap_or_default();
         let current = crate::network::breadcrumbs_networks()
             .into_iter()
             .find(|network| network.ssid == editing);
         match id {
+            "sn-ssid" => {
+                if let Some(name) = action.strip_prefix("input:") {
+                    crate::network::rename_network(&editing, name)?;
+                    *network_saved_edit_cell().lock().unwrap() = Some(name.trim().into());
+                }
+                return Ok(());
+            }
             "sn-remove" if action == "action" => {
                 crate::network::forget_network(&editing)?;
                 *network_saved_edit_cell()
@@ -4267,22 +4444,11 @@ fn network_action(id: &str, action: &str, checked: bool) -> Result<(), String> {
                 let hidden = current.as_ref().is_some_and(|network| network.hidden);
                 return crate::network::save_network(&editing, None, !hidden, Some(&editing));
             }
-            "sn-ssid" => {
-                if let Some(text) = action.strip_prefix("input:") {
-                    crate::network::save_network(
-                        text,
-                        None,
-                        current.as_ref().is_some_and(|network| network.hidden),
-                        Some(&editing),
-                    )?;
-                    *network_saved_edit_cell()
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner()) = Some(text.trim().to_string());
-                }
-                return Ok(());
-            }
             "sn-password" => {
                 if let Some(text) = action.strip_prefix("input:") {
+                    if text.trim().is_empty() {
+                        return Ok(());
+                    }
                     return crate::network::save_network(
                         &editing,
                         Some(text),
@@ -4297,12 +4463,10 @@ fn network_action(id: &str, action: &str, checked: bool) -> Result<(), String> {
     }
     if id == "password" && action.starts_with("input:") {
         let password = action.trim_start_matches("input:");
-        let ssid = network_pending_cell()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take()
-            .ok_or("no network is waiting for a password")?;
-        return crate::network::connect(&ssid, Some(password));
+        let ssid = network_pending().ok_or("no network is waiting for a password")?;
+        crate::network::connect(&ssid, Some(password))?;
+        *network_pending_cell().lock().unwrap() = None;
+        return Ok(());
     }
     if let Some(name) = id.strip_prefix("vpn:") {
         if action == "toggle" {
