@@ -5,9 +5,9 @@ name: check
 # (matching the hestia host) and the Tauri system prerequisites
 # that are preinstalled on the hestia host. actions/checkout
 # replaces the pinned-helper bootstrap; steps run at the repo
-# root. The Tauri crate manifest lives at src/Cargo.toml, so
-# lint-pins and dev-deps root at src (see BSET-147, which fixes
-# the same roots in the Forgejo workflow).
+# root. lint-pins and dev-deps root at the repo root so both
+# manifests (src/Cargo.toml and slint-prototype/) are covered,
+# matching the BSET-147 Forgejo fix semantics.
 on:
   push:
     branches: ['feature/**', 'fix/**', 'main']
@@ -46,12 +46,11 @@ jobs:
           echo "ECOSYSTEM_CI_DIR=${ECOSYSTEM_CI_DIR}" >> "$GITHUB_ENV"
 
       - name: lint git.breadway.dev dependency pins
-        run: bash "${ECOSYSTEM_CI_DIR}/scripts/lint-pins.sh" --root src
+        run: bash "${ECOSYSTEM_CI_DIR}/scripts/lint-pins.sh" --root .
 
       - name: resolve dev dependencies to main
         run: |
           set -euo pipefail
-          cd src
           bash "${ECOSYSTEM_CI_DIR}/scripts/dev-deps.sh" --root .
           rm -rf "${ECOSYSTEM_CI_DIR}"
 
