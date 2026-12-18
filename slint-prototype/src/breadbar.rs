@@ -73,6 +73,30 @@ fn strip_px(value: &str) -> u32 {
         .unwrap_or(0)
 }
 
+/// Font family is the one modeled property that must survive a fresh or
+/// truncated style sheet: when no `*` block or declaration exists yet,
+/// create one so a Font pick is not a silent no-op. Existing declarations
+/// keep taking `set_value`'s byte-preserving rewrite path.
+fn set_font_family(css: &str, value: &str) -> String {
+    if let Some(updated) = set_value(css, "*", "font-family", value) {
+        return updated;
+    }
+    if let Some((_, end)) = find_block(css, "*") {
+        let before = &css[..end];
+        let separator = if before.ends_with('\n') { "" } else { "\n" };
+        return format!(
+            "{before}{separator}  font-family: {value};\n{}",
+            &css[end..]
+        );
+    }
+    let separator = if css.is_empty() || css.ends_with('\n') {
+        ""
+    } else {
+        "\n"
+    };
+    format!("{css}{separator}* {{\n  font-family: {value};\n}}\n")
+}
+
 pub fn get_css() -> String {
     std::fs::read_to_string(css_path()).unwrap_or_default()
 }
@@ -124,8 +148,8 @@ pub fn load() -> Style {
     }
 }
 
-pub fn save(style: &Style) -> Result<bool, String> {
-    let mut css = get_css();
+fn save_to(path: &std::path::Path, style: &Style) -> Result<(), String> {
+    let mut css = std::fs::read_to_string(path).unwrap_or_default();
     let px = |number: u32| format!("{number}px");
     let edits: [(&str, &str, String); 9] = [
         (
@@ -159,11 +183,17 @@ pub fn save(style: &Style) -> Result<bool, String> {
         ),
     ];
     for (selector, property, value) in &edits {
-        if let Some(updated) = set_value(&css, selector, property, value) {
+        if *selector == "*" && *property == "font-family" {
+            css = set_font_family(&css, value);
+        } else if let Some(updated) = set_value(&css, selector, property, value) {
             css = updated;
         }
     }
-    config::atomic_write(&css_path(), &css).map_err(|error| error.to_string())?;
+    config::atomic_write(path, &css).map_err(|error| error.to_string())
+}
+
+pub fn save(style: &Style) -> Result<bool, String> {
+    save_to(&css_path(), style)?;
     reload()
 }
 
@@ -179,6 +209,30 @@ fn reload() -> Result<bool, String> {
 mod tests {
     use super::*;
 
+    fn temp_css_path(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "bos-settings-slint-breadbar-{}-{name}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.join("style.css")
+    }
+
+    fn style_with_font(font: &str) -> Style {
+        Style {
+            font_family: font.into(),
+            font_size: 14,
+            bar_border_radius: 0,
+            bar_padding: 0,
+            workspace_inactive_opacity: 0.45,
+            workspace_font_size: 20,
+            stat_gap: 12,
+            tray_icon_size: 16,
+            notification_border_radius: 6,
+        }
+    }
+
     #[test]
     fn one_value_changes_and_the_rest_survives() {
         let css = "/* keep */\nwindow.breadbar {\n  padding: 4px;\n  margin: 2px;\n}\n";
@@ -190,5 +244,59 @@ mod tests {
             get_value(&updated, "window.breadbar", "padding").as_deref(),
             Some("8px")
         );
+    }
+
+    #[test]
+    fn save_creates_font_family_when_style_sheet_is_empty_or_lacks_block() {
+        let path = temp_css_path("empty");
+        std::fs::write(&path, "").unwrap();
+        save_to(&path, &style_with_font("Inter")).unwrap();
+        let css = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(css, "* {\n  font-family: 'Inter', sans-serif;\n}\n");
+        assert_eq!(
+            get_value(&css, "*", "font-family").as_deref(),
+            Some("'Inter', sans-serif")
+        );
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+
+        let path = temp_css_path("missing-block");
+        let original = "/* keep */\nwindow.breadbar {\n  margin: 4px;\n}\n";
+        std::fs::write(&path, original).unwrap();
+        save_to(&path, &style_with_font("Noto Sans")).unwrap();
+        let css = std::fs::read_to_string(&path).unwrap();
+        assert!(css.starts_with(original));
+        assert!(css.contains("* {\n  font-family: 'Noto Sans', sans-serif;\n}\n"));
+        assert_eq!(
+            get_value(&css, "*", "font-family").as_deref(),
+            Some("'Noto Sans', sans-serif")
+        );
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+
+        let path = temp_css_path("missing-declaration");
+        let original = "* {\n    font-size: 14px;\n}\n";
+        std::fs::write(&path, original).unwrap();
+        save_to(&path, &style_with_font("Inter")).unwrap();
+        let css = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(
+            css,
+            "* {\n    font-size: 14px;\n  font-family: 'Inter', sans-serif;\n}\n"
+        );
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn save_rewrites_existing_font_family_without_changing_other_bytes() {
+        let path = temp_css_path("existing-block");
+        let original = "/* keep */\n* {\n    font-family: 'Varela Round', sans-serif;\n    font-size: 14px;\n    font-weight: 400;\n}\nwindow.breadbar {\n    margin: 4px;\n}\n";
+        std::fs::write(&path, original).unwrap();
+        save_to(&path, &style_with_font("Inter")).unwrap();
+        let css = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(
+            css,
+            original.replace("'Varela Round', sans-serif", "'Inter', sans-serif")
+        );
+        assert!(css.contains("font-weight: 400;"));
+        assert!(css.contains("window.breadbar {\n    margin: 4px;\n}"));
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 }
