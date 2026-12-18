@@ -448,6 +448,8 @@ component AvatarTile inherits Rectangle {
 component SpecRowView inherits VerticalLayout {
     in property <SpecRow> data;
     in property <bool> first: false;
+    // Set when settings search focused this exact row (BSET-137).
+    in property <bool> attention: false;
     callback act(string);
     property <bool> editing-account: false;
     property <bool> confirming-removal: false;
@@ -457,6 +459,7 @@ component SpecRowView inherits VerticalLayout {
     spacing: 0px;
     alignment: start;
 
+    if root.attention: Rectangle { height: 3px; width: 100%; background: Theme.accent; }
     if !root.first: Rectangle { height: 1px; width: 100%; background: Theme.line; }
 
     if data.kind == "item": HorizontalLayout {
@@ -1519,6 +1522,10 @@ export component SpecPage inherits VerticalLayout {
     private property <bool> log-open: true;
     in property <[SpecBlock]> blocks;
     in property <bool> header: true;
+    // Settings search destination inside this page (BSET-137): the block
+    // to scroll to and the row label to mark. -1 and empty mean no focus.
+    in property <int> focus-block: -1;
+    in property <string> focus-label: "";
     callback act(int, int, string);
     callback block-act(int, string);
     callback chip(int, int);
@@ -1581,9 +1588,11 @@ export component SpecPage inherits VerticalLayout {
             if block.kind == "group": GroupBox {
                 title: block.title;
                 hint: block.hint;
+                attention: index == root.focus-block;
                 for row[row-index] in block.rows: SpecRowView {
                     data: row;
                     first: row-index == 0;
+                    attention: root.focus-label != "" && row.label == root.focus-label;
                     act(a) => { if !root.actions-locked { root.act(index, row-index, a); } }
                 }
             }
@@ -1634,6 +1643,7 @@ export component SpecPage inherits VerticalLayout {
             if block.kind == "picks": GroupBox {
                 title: block.title;
                 hint: block.hint;
+                attention: index == root.focus-block;
                 grid := GridLayout {
                     spacing: 8px;
                     // The group's inner width: the page width minus 16px of
@@ -1656,6 +1666,7 @@ export component SpecPage inherits VerticalLayout {
                 for row[row-index] in block.rows: SpecRowView {
                     visible: row.kind != "pick";
                     data: row;
+                    attention: root.focus-label != "" && row.label == root.focus-label;
                     act(a) => { root.act(index, row-index, a); }
                 }
             }

@@ -69,9 +69,12 @@ export component Lede inherits Text {
 export component GroupBox inherits Rectangle {
     in property <string> title;
     in property <string> hint: "";
+    // Set when settings search navigated to this section: the accent
+    // border marks the destination the user asked for (BSET-137).
+    in property <bool> attention: false;
     background: Theme.surface;
-    border-width: 1px;
-    border-color: Theme.line;
+    border-width: root.attention ? 2px : 1px;
+    border-color: root.attention ? Theme.accent : Theme.line;
     border-radius: Theme.radius;
     VerticalLayout {
         padding-left: 16px;

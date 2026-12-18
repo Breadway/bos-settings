@@ -33,6 +33,7 @@ mod nvidia;
 mod pagedata;
 mod power_settings;
 mod prefs;
+mod search;
 mod service;
 mod shortcuts;
 mod sound;
@@ -528,6 +529,13 @@ fn main() -> anyhow::Result<()> {
     // The sidebar owns `page`, so a timer notices a change the way the old
     // router did, loads that page off the UI thread and applies it.
     crate::sound::watch_sound();
+    // Settings search destination waiting for its page load, and the last
+    // loaded spec page (for jumps to the page already showing, BSET-137).
+    let pending_focus =
+        std::sync::Arc::new(std::sync::Mutex::new(Option::<(String, String)>::None));
+    let last_page = std::sync::Arc::new(std::sync::Mutex::new(
+        Option::<(String, pagedata::Page)>::None,
+    ));
     let loaded = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
     let busy = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let page_timer = slint::Timer::default();
@@ -535,6 +543,8 @@ fn main() -> anyhow::Result<()> {
         let weak = window.as_weak();
         let loaded = loaded.clone();
         let busy = busy.clone();
+        let pending_focus = pending_focus.clone();
+        let last_page = last_page.clone();
         let mut update_revision = 0;
         page_timer.start(
             slint::TimerMode::Repeated,
@@ -587,6 +597,8 @@ fn main() -> anyhow::Result<()> {
                 let load_weak = window.as_weak();
                 let loaded = loaded.clone();
                 let busy = busy.clone();
+                let pending_focus = pending_focus.clone();
+                let last_page = last_page.clone();
                 std::thread::spawn(move || {
                     let data = pagedata::load(&page);
                     let _ = slint::invoke_from_event_loop(move || {
@@ -594,7 +606,20 @@ fn main() -> anyhow::Result<()> {
                             .upgrade()
                             .filter(|w| w.get_page().as_str() == page)
                         {
+                            let focus_target = take_pending_focus(&pending_focus, &page);
+                            let focus = focus_target
+                                .as_deref()
+                                .filter(|target| !target.is_empty())
+                                .and_then(|target| {
+                                    search::focus_in_page(&data, target).map(|(block, label)| {
+                                        (block, label, search::estimate_scroll(&data, block))
+                                    })
+                                });
+                            *last_page.lock().unwrap() = Some((page.clone(), data.clone()));
                             apply_page(&window, data);
+                            if focus_target.is_some() {
+                                settle_page_focus(&window, focus);
+                            }
                             parity_marker(&page);
                         }
                         *loaded.lock().unwrap() = page.clone();
@@ -608,6 +633,7 @@ fn main() -> anyhow::Result<()> {
     let writes = std::sync::Arc::new(std::sync::Mutex::new(()));
     let act_weak = window.as_weak();
     let row_writes = writes.clone();
+    let act_last_page = last_page.clone();
     window.on_page_act(move |block, row, action| {
         let Some(window) = act_weak.upgrade() else {
             return;
@@ -645,6 +671,7 @@ fn main() -> anyhow::Result<()> {
         }
         let weak = window.as_weak();
         let writes = row_writes.clone();
+        let last_page = act_last_page.clone();
         std::thread::spawn(move || {
             let _write = writes.lock().unwrap();
             let data = pagedata::apply_action(
@@ -660,6 +687,7 @@ fn main() -> anyhow::Result<()> {
                         end_update(&window);
                     }
                     if window.get_page().as_str() == page {
+                        *last_page.lock().unwrap() = Some((page.clone(), data.clone()));
                         apply_page(&window, data);
                     }
                 }
@@ -669,6 +697,7 @@ fn main() -> anyhow::Result<()> {
 
     let block_weak = window.as_weak();
     let block_writes = writes.clone();
+    let block_last_page = last_page.clone();
     window.on_page_block_act(move |block, action| {
         let Some(window) = block_weak.upgrade() else {
             return;
@@ -691,6 +720,7 @@ fn main() -> anyhow::Result<()> {
         }
         let weak = window.as_weak();
         let writes = block_writes.clone();
+        let last_page = block_last_page.clone();
         std::thread::spawn(move || {
             let _write = writes.lock().unwrap();
             let data = pagedata::apply_block_action(&page, block as usize, &action);
@@ -700,6 +730,7 @@ fn main() -> anyhow::Result<()> {
                         end_update(&window);
                     }
                     if window.get_page().as_str() == page {
+                        *last_page.lock().unwrap() = Some((page.clone(), data.clone()));
                         apply_page(&window, data);
                     }
                 }
@@ -708,6 +739,7 @@ fn main() -> anyhow::Result<()> {
     });
 
     let chip_weak = window.as_weak();
+    let chip_last_page = last_page.clone();
     window.on_page_chip(move |block, chip| {
         let Some(window) = chip_weak.upgrade() else {
             return;
@@ -715,15 +747,83 @@ fn main() -> anyhow::Result<()> {
         let page = window.get_page().to_string();
         let weak = window.as_weak();
         let writes = writes.clone();
+        let last_page = chip_last_page.clone();
         std::thread::spawn(move || {
             let _write = writes.lock().unwrap();
             let data = pagedata::select_chip(&page, block as usize, chip as usize);
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(window) = weak.upgrade().filter(|w| w.get_page().as_str() == page) {
+                    *last_page.lock().unwrap() = Some((page.clone(), data.clone()));
                     apply_page(&window, data);
                 }
             });
         });
+    });
+
+    // ---- Settings search palette (BSET-137) ---------------------------
+    let search_weak = window.as_weak();
+    window.on_search_requested(move || {
+        let Some(window) = search_weak.upgrade() else {
+            return;
+        };
+        window.set_search_query("".into());
+        apply_search_results(&window, "");
+        window.set_search_selected(0);
+    });
+    let search_weak = window.as_weak();
+    window.on_search_changed(move |query| {
+        let Some(window) = search_weak.upgrade() else {
+            return;
+        };
+        apply_search_results(&window, &query);
+        window.set_search_selected(0);
+    });
+    let search_weak = window.as_weak();
+    let choose_pending = pending_focus.clone();
+    let choose_last_page = last_page.clone();
+    window.on_search_choose(move |index| {
+        let Some(window) = search_weak.upgrade() else {
+            return;
+        };
+        let Some(hit) = window.get_search_results().row_data(index as usize) else {
+            return;
+        };
+        window.set_search_open(false);
+        let target_page = hit.page.to_string();
+        let target_label = hit.target.to_string();
+        window.set_page_focus_block(-1);
+        window.set_page_focus_label("".into());
+        // Native pages have no spec blocks to focus into; just open them.
+        if matches!(target_page.as_str(), "home" | "appearance" | "about") {
+            *choose_pending.lock().unwrap() = None;
+            window.set_page_scroll(0.0);
+            window.set_page(target_page.into());
+            return;
+        }
+        if window.get_page().as_str() == target_page.as_str() {
+            // Already on the page: resolve against the cached copy and
+            // land on the section without reloading the page.
+            let cached = choose_last_page
+                .lock()
+                .unwrap()
+                .clone()
+                .filter(|(id, _)| id == &target_page)
+                .map(|(_, page)| page);
+            match cached
+                .as_ref()
+                .and_then(|page| search::focus_in_page(page, &target_label))
+            {
+                Some((block, label)) => {
+                    let scroll = search::estimate_scroll(cached.as_ref().unwrap(), block);
+                    settle_page_focus(&window, Some((block, label, scroll)));
+                }
+                None => window.set_page_scroll(0.0),
+            }
+            return;
+        }
+        *choose_pending.lock().unwrap() = Some((target_page.clone(), target_label));
+        window.set_page_scroll(0.0);
+        window.set_page(target_page.into());
     });
 
     let weak = window.as_weak();
@@ -846,6 +946,55 @@ fn single_instance(page: &str) -> anyhow::Result<Instance> {
         }
         Err(std::fs::TryLockError::Error(error)) => Err(error.into()),
     }
+}
+
+/// Take the pending search focus target when it belongs to the page that
+/// just loaded. A target stored for another page is stale and dropped.
+fn take_pending_focus(
+    pending: &std::sync::Mutex<Option<(String, String)>>,
+    page: &str,
+) -> Option<String> {
+    pending
+        .lock()
+        .unwrap()
+        .take()
+        .and_then(|(target_page, target)| {
+            if target_page == page {
+                Some(target)
+            } else {
+                None
+            }
+        })
+}
+
+/// Land on a search destination section: mark its block and row, and put
+/// the scroller at the estimated offset for that block.
+fn settle_page_focus(window: &AppWindow, focus: Option<(usize, String, f32)>) {
+    match focus {
+        Some((block, label, scroll)) => {
+            window.set_page_focus_block(block as i32);
+            window.set_page_focus_label(label.into());
+            window.set_page_scroll(scroll);
+        }
+        None => {
+            window.set_page_focus_block(-1);
+            window.set_page_focus_label("".into());
+            window.set_page_scroll(0.0);
+        }
+    }
+}
+
+fn apply_search_results(window: &AppWindow, query: &str) {
+    let hits: Vec<SearchHit> = search::search(query, 12)
+        .into_iter()
+        .map(|hit| SearchHit {
+            label: hit.label.into(),
+            context: hit.context.into(),
+            page: hit.page.into(),
+            target: hit.target.into(),
+        })
+        .collect();
+    window.set_search_results(slint::ModelRc::new(slint::VecModel::from(hits)));
 }
 
 fn apply_page(window: &AppWindow, page: pagedata::Page) {

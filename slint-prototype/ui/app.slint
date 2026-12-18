@@ -5,6 +5,13 @@ import { AppearancePage, MonitorOption, ThemeCard, WallpaperThumb } from "appear
 import { AboutPage, AboutCheck } from "about.slint";
 import { SpecPage, SpecBlock, SpecRow } from "spec.slint";
 
+export struct SearchHit {
+    label: string,
+    context: string,
+    page: string,
+    target: string,
+}
+
 export { Theme, NavItem, QuickTile, AttentionRow, ThemeCard, WallpaperThumb, AboutCheck, SpecBlock, SpecRow }
 
 export component AppWindow inherits Window {
@@ -97,6 +104,20 @@ export component AppWindow inherits Window {
     callback page-block-act(int, string);
     callback page-chip(int, int);
 
+    // Settings search palette state (BSET-137). Results come from Rust
+    // search on every query change; page-focus-* carry the destination
+    // section into the loaded page.
+    in-out property <bool> search-open: false;
+    in-out property <string> search-query: "";
+    in property <[SearchHit]> search-results;
+    in-out property <int> search-selected: 0;
+    in-out property <int> page-focus-block: -1;
+    in-out property <string> page-focus-label: "";
+    in-out property <length> page-scroll: 0px;
+    callback search-requested();
+    callback search-changed(string);
+    callback search-choose(int);
+
     callback tile-clicked(string);
     callback appearance-changed();
     callback theme-selected(string);
@@ -109,6 +130,38 @@ export component AppWindow inherits Window {
     callback copy-info();
     callback run-checks();
 
+    // Global search keys (BSET-137): Ctrl+K toggles the palette from
+    // anywhere, and while it is open Escape, arrows, and Return act on
+    // the selection when the palette input itself does not have focus.
+    FocusScope {
+        key-pressed(event) => {
+            if (event.modifiers.control && (event.text == "k" || event.text == "K" || event.text == "\u{000b}")) {
+                root.search-open = !root.search-open;
+                if (root.search-open) {
+                    root.search-query = "";
+                    root.search-changed("");
+                    search-input.focus();
+                }
+                return accept;
+            }
+            if (root.search-open && event.text == Key.Escape) {
+                root.search-open = false;
+                return accept;
+            }
+            if (root.search-open && event.text == Key.DownArrow) {
+                root.search-selected = max(0, min(root.search-selected + 1, root.search-results.length - 1));
+                return accept;
+            }
+            if (root.search-open && event.text == Key.UpArrow) {
+                root.search-selected = max(root.search-selected - 1, 0);
+                return accept;
+            }
+            if (root.search-open && event.text == Key.Return) {
+                root.search-choose(root.search-selected);
+                return accept;
+            }
+            return reject;
+        }
     HorizontalLayout {
         Sidebar {
             width: root.sidebar-width;
@@ -119,6 +172,14 @@ export component AppWindow inherits Window {
             account-initial: account-initial;
             account-host: account-host;
             search-icon: search-icon;
+            search-requested => {
+                root.search-open = true;
+                root.search-query = "";
+                root.search-changed("");
+                root.search-selected = 0;
+                search-input.focus();
+                root.search-requested();
+            }
         }
         Rectangle { width: 1px; background: Theme.line; }
         scroller := Rectangle {
@@ -128,7 +189,7 @@ export component AppWindow inherits Window {
             // Wheel scrolling by hand: the winit backend turns a wheel notch
             // into 15-60px depending on the compositor, which feels slow next
             // to a webview. Multiply it and apply it immediately.
-            property <length> scroll: 0px;
+            property <length> scroll <=> root.page-scroll;
             property <length> content-height: content-page.height;
             property <length> max-scroll: max(0px, content-page.height - self.height);
             TouchArea {
@@ -241,6 +302,8 @@ export component AppWindow inherits Window {
                                 operation-log: page == "updates" || page == "firmware" || page == "channel" ? root.update-log : "";
                                 actions-locked: (page == "updates" || page == "firmware" || page == "channel") && root.update-busy;
                                 blocks: root.page-blocks;
+                                focus-block: root.page-focus-block;
+                                focus-label: root.page-focus-label;
                                 act(b, r, a) => { root.page-act(b, r, a); }
                                 block-act(b, a) => { root.page-block-act(b, a); }
                                 chip(b, c) => { root.page-chip(b, c); }
@@ -249,6 +312,135 @@ export component AppWindow inherits Window {
                         Rectangle { horizontal-stretch: 1; min-width: 32px; }
                     }
                 }
+            }
+        }
+    }
+
+    }
+
+    // Settings search palette (BSET-137): a backdrop that dismisses on
+    // click, plus a panel with the query input and the fuzzy results.
+    // Kept in the tree and toggled with visible so the input exists to
+    // take focus the moment the palette opens.
+    Rectangle {
+        visible: root.search-open;
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
+        background: #00000066;
+        TouchArea {
+            clicked => { root.search-open = false; }
+        }
+    }
+    Rectangle {
+        visible: root.search-open;
+        x: root.sidebar-width + max(16px, (root.content-width - 600px) / 2);
+        y: 64px;
+        width: min(600px, root.content-width - 32px);
+        height: 470px;
+        background: Theme.surface;
+        border-width: 1px;
+        border-color: Theme.line;
+        border-radius: 12px;
+        clip: true;
+        TouchArea {
+            clicked => { }
+        }
+        VerticalLayout {
+            padding: 12px;
+            spacing: 8px;
+            HorizontalLayout {
+                spacing: 8px;
+                search-input := TextInput {
+                    text <=> root.search-query;
+                    horizontal-stretch: 1;
+                    font-family: Theme.body;
+                    font-size: 15px;
+                    color: Theme.fg;
+                    edited => { root.search-changed(root.search-query); }
+                    key-pressed(event) => {
+                        if (event.modifiers.control && (event.text == "k" || event.text == "K" || event.text == "\u{000b}")) {
+                            root.search-open = false;
+                            return accept;
+                        }
+                        if (event.text == Key.Escape) {
+                            root.search-open = false;
+                            return accept;
+                        }
+                        if (event.text == Key.DownArrow) {
+                            root.search-selected = max(0, min(root.search-selected + 1, root.search-results.length - 1));
+                            return accept;
+                        }
+                        if (event.text == Key.UpArrow) {
+                            root.search-selected = max(root.search-selected - 1, 0);
+                            return accept;
+                        }
+                        if (event.text == Key.Return) {
+                            root.search-choose(root.search-selected);
+                            return accept;
+                        }
+                        return reject;
+                    }
+                }
+                Text {
+                    text: "Esc";
+                    font-family: Theme.body;
+                    font-size: 11px;
+                    color: Theme.muted;
+                    vertical-alignment: center;
+                }
+            }
+            Rectangle { height: 1px; background: Theme.line; }
+            if root.search-results.length == 0: Text {
+                text: "No settings found. Try another name or keyword.";
+                font-family: Theme.body;
+                font-size: 12.5px;
+                color: Theme.muted;
+            }
+            for hit[idx] in root.search-results: Rectangle {
+                height: 42px;
+                border-radius: 8px;
+                background: idx == root.search-selected ? Theme.accent-soft : transparent;
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 10px;
+                    spacing: 10px;
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 1px;
+                        horizontal-stretch: 1;
+                        Text {
+                            text: hit.label;
+                            font-family: Theme.body;
+                            font-size: 13.5px;
+                            color: Theme.fg;
+                            overflow: elide;
+                        }
+                        Text {
+                            text: hit.context;
+                            font-family: Theme.body;
+                            font-size: 11px;
+                            color: Theme.muted;
+                            overflow: elide;
+                        }
+                    }
+                    Text {
+                        text: "↵";
+                        font-size: 13px;
+                        color: Theme.muted;
+                        vertical-alignment: center;
+                    }
+                }
+                TouchArea {
+                    clicked => { root.search-choose(idx); }
+                }
+            }
+            Text {
+                text: "↑ ↓ to choose · Enter to open · Esc to close";
+                font-family: Theme.body;
+                font-size: 11.5px;
+                color: Theme.muted;
             }
         }
     }

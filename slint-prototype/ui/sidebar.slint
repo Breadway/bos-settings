@@ -20,6 +20,8 @@ export component Sidebar inherits Rectangle {
     // Below 900px app.css collapses the sidebar to a 64px icon rail.
     in property <bool> rail: false;
     callback selected(string);
+    // The Search settings box opens the search palette (BSET-137).
+    callback search-requested();
     width: 236px;
     background: Theme.bg-2;
     VerticalLayout {
@@ -81,6 +83,11 @@ export component Sidebar inherits Rectangle {
                                     vertical-alignment: center;
                                 }
                             }
+                        }
+                    }
+                    TouchArea {
+                        clicked => {
+                            root.search-requested();
                         }
                     }
                 }
