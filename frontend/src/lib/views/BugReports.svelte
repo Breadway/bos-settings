@@ -3,6 +3,11 @@
 	import { invoke } from "@tauri-apps/api/core";
 	import { useDraft } from "$lib/drafts.svelte";
 	import { confirmAction } from "$lib/confirm.svelte";
+	import {
+		shouldPromptDiscardQueue,
+		discardQueueMessage,
+		WIPE_CONFIRM_MESSAGE,
+	} from "$lib/bugReports";
 	import ViewScaffold from "$lib/components/ViewScaffold.svelte";
 	import Group from "$lib/components/Group.svelte";
 	import Row from "$lib/components/Row.svelte";
@@ -47,10 +52,18 @@
 	let error = $state("");
 	let notice = $state("");
 	let busy = $state(false);
+	/**
+	 * Last saved value of the sending toggle. The discard-or-keep prompt
+	 * fires only when this goes from on to off (BSET-133); saving the cap
+	 * or the exclusions while sending stays off must not re-ask about the
+	 * queue. Null until the first load completes.
+	 */
+	let previousUploadEnabled = $state<boolean | null>(null);
 
 	async function load() {
 		try {
 			s = await invoke<Settings>("get_breadbug_settings");
+			previousUploadEnabled = s.upload_enabled;
 			included = Object.fromEntries(s.apps.map((a) => [a.id, !a.excluded]));
 			capMib = Math.round(s.store_cap_bytes / (1024 * 1024));
 			history = await invoke<HistoryRow[]>("breadbug_history");
@@ -64,10 +77,11 @@
 		if (!s) return;
 		// Turning sending off while reports wait in the offline queue: ask what
 		// to do with them instead of leaving them to be sent later by surprise.
-		if (!s.upload_enabled && s.queued > 0) {
+		// Only on the on-to-off transition, never on later saves (BSET-133).
+		if (shouldPromptDiscardQueue(previousUploadEnabled, s.upload_enabled, s.queued)) {
 			const discard = await confirmAction({
 				title: "Discard the waiting reports?",
-				message: `${s.queued} report(s) are waiting to be sent. Sending is now off. Discarding deletes them; keeping them holds them until you turn sending back on.`,
+				message: discardQueueMessage(s.queued),
 				confirmLabel: "Discard them",
 				cancelLabel: "Keep them",
 			});
@@ -84,6 +98,9 @@
 				.map(([id]) => id),
 			storeCapBytes: Math.round(capMib * 1024 * 1024),
 		});
+		// Only a successful save advances the baseline, so a failed save
+		// still counts as the same unsaved transition on retry.
+		previousUploadEnabled = s.upload_enabled;
 	}
 	useDraft(
 		() => s && { u: s.upload_enabled, n: s.notify_fixed, x: { ...included }, c: capMib },
@@ -122,7 +139,7 @@
 	async function wipe() {
 		const ok = await confirmAction({
 			title: "Delete local data?",
-			message: "Delete all the logs and crash information breadbug has stored on this computer?",
+			message: WIPE_CONFIRM_MESSAGE,
 			confirmLabel: "Delete",
 		});
 		if (!ok) return;
