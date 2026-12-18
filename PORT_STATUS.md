@@ -342,6 +342,7 @@ an empty note on [~], or an entry the original app does not have.
 - [x] command `breadbug::get_breadbug_settings` -> slint-prototype/src/breadbug.rs
 - [x] command `breadbug::open_breadbug` -> slint-prototype/src/breadbug.rs
 - [x] command `breadbug::open_breadbug_privacy` -> slint-prototype/src/breadbug.rs
+- [~] command `breadbug::report_frontend_error` (invoked by frontend/src/lib/frontendErrors.ts; no Slint prototype command or page yet)
 - [x] command `breadbug::save_breadbug_settings` -> slint-prototype/src/breadbug.rs
 - [x] command `firewall::add_firewall_rule` -> slint-prototype/src/firewall.rs
 - [x] command `firewall::get_firewall_service_active` -> slint-prototype/src/firewall.rs
