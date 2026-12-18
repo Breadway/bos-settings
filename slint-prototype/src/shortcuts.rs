@@ -202,6 +202,20 @@ fn combo(root: &Value, id: &str, key: &str, mods: &[String]) -> Option<(String, 
     None
 }
 
+/// The pending-confirmation record for a combo that is already taken, if
+/// any. Detection only: it borrows the root, so finding a conflict can
+/// never overwrite the original binding. The caller parks this in CONFLICT
+/// and writes nothing until the user confirms the replacement.
+fn conflict_for(root: &Value, id: &str, key: &str, mods: &[String]) -> Option<Conflict> {
+    combo(root, id, key, mods).map(|(other, label)| Conflict {
+        target: id.into(),
+        other,
+        label,
+        key: key.into(),
+        mods: mods.to_vec(),
+    })
+}
+
 fn apply_combo(root: &mut Value, id: &str, key: &str, mods: Vec<String>) -> Result<(), String> {
     let pointer = pointer(root, id)?;
     let bind = root
@@ -339,7 +353,10 @@ pub fn action(id: &str, action: &str) -> Result<(), String> {
             .or_else(|| action.strip_prefix("input:"))
             .ok_or("Enter a key")?;
         let (key, mods) = parse_keys(raw)?;
-        let mapped = captured.map(|_| captured_key_name(key)).transpose()?;
+        let shift = mods.iter().any(|item| item == "SHIFT");
+        let mapped = captured
+            .map(|_| captured_key_name(key, shift))
+            .transpose()?;
         let key = mapped.as_deref().unwrap_or(key);
         let reference = pointer(&root, id)?;
         let bind = root.pointer(reference).unwrap();
@@ -351,14 +368,8 @@ pub fn action(id: &str, action: &str) -> Result<(), String> {
         } else {
             mod_list(root.get("default_mods"))
         };
-        if let Some((other, label)) = combo(&root, id, key, &mods) {
-            *CONFLICT.lock().unwrap() = Some(Conflict {
-                target: id.into(),
-                other,
-                label,
-                key: key.into(),
-                mods,
-            });
+        if let Some(conflict) = conflict_for(&root, id, key, &mods) {
+            *CONFLICT.lock().unwrap() = Some(conflict);
             return Ok(());
         }
         if explicit {
@@ -379,14 +390,8 @@ pub fn action(id: &str, action: &str) -> Result<(), String> {
             parse_mods(raw)?
         };
         if let Some(key) = bind.get("key").and_then(Value::as_str) {
-            if let Some((other, label)) = combo(&root, id, key, &modifiers) {
-                *CONFLICT.lock().unwrap() = Some(Conflict {
-                    target: id.into(),
-                    other,
-                    label,
-                    key: key.into(),
-                    mods: modifiers,
-                });
+            if let Some(conflict) = conflict_for(&root, id, key, &modifiers) {
+                *CONFLICT.lock().unwrap() = Some(conflict);
                 return Ok(());
             }
         }
@@ -473,38 +478,86 @@ pub fn action(id: &str, action: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn captured_key_name(key: &str) -> Result<String, String> {
-    let Some(ch) = key.chars().next() else {
+/// The base character a shifted symbol came from on a US layout, matching
+/// the Svelte capture mapping: Shift+! binds SHIFT+1, never a literal "!".
+/// Only applied when Shift was part of the captured combination.
+fn shifted_base(ch: char) -> char {
+    match ch {
+        '!' => '1',
+        '@' => '2',
+        '#' => '3',
+        '$' => '4',
+        '%' => '5',
+        '^' => '6',
+        '&' => '7',
+        '*' => '8',
+        '(' => '9',
+        ')' => '0',
+        '_' => '-',
+        '+' => '=',
+        '{' => '[',
+        '}' => ']',
+        '|' => '\\',
+        ':' => ';',
+        '"' => '\'',
+        '?' => '/',
+        '~' => '`',
+        other => other,
+    }
+}
+
+/// Turn a captured key (already layout-produced by the toolkit, so a
+/// Dvorak or AZERTY press arrives as the character it produces) into the
+/// Hyprland keysym name, mirroring the Svelte capture translation.
+fn captured_key_name(key: &str, shift: bool) -> Result<String, String> {
+    let Some(first) = key.chars().next() else {
         return Err("No key was captured".into());
     };
-    if matches!(ch, '\u{f704}'..='\u{f71b}') {
-        return Ok(format!("F{}", u32::from(ch) - 0xf703));
+    if matches!(first, '\u{f704}'..='\u{f71b}') {
+        return Ok(format!("F{}", u32::from(first) - 0xf703));
     }
-    let name = match key {
-        "Return" | "Tab" | "Escape" | "BackSpace" | "Delete" | "Space" => key,
-        "\u{f700}" => "Up",
-        "\u{f701}" => "Down",
-        "\u{f702}" => "Left",
-        "\u{f703}" => "Right",
-        "\u{f727}" => "Insert",
-        "\u{f729}" => "Home",
-        "\u{f72b}" => "End",
-        "\u{f72c}" => "Page_Up",
-        "\u{f72d}" => "Page_Down",
-        "\u{f72e}" | "\u{f731}" => "Print",
-        "-" => "minus",
-        "=" => "equal",
-        "," => "comma",
-        "." => "period",
-        "/" => "slash",
-        "\\" => "backslash",
-        "[" => "bracketleft",
-        "]" => "bracketright",
-        ";" => "semicolon",
-        "'" => "apostrophe",
-        "`" => "grave",
+    let ch = if shift && key.chars().count() == 1 {
+        shifted_base(first)
+    } else {
+        first
+    };
+    let name = match ch {
+        _ if key == "Return" => "Return",
+        _ if key == "Tab" => "Tab",
+        _ if key == "Escape" => "Escape",
+        _ if key == "BackSpace" => "BackSpace",
+        _ if key == "Delete" => "Delete",
+        _ if key == "Space" => "Space",
+        '\u{f700}' => "Up",
+        '\u{f701}' => "Down",
+        '\u{f702}' => "Left",
+        '\u{f703}' => "Right",
+        '\u{f727}' => "Insert",
+        '\u{f729}' => "Home",
+        '\u{f72b}' => "End",
+        '\u{f72c}' => "Page_Up",
+        '\u{f72d}' => "Page_Down",
+        '\u{f72e}' | '\u{f731}' => "Print",
+        '-' => "minus",
+        '=' => "equal",
+        ',' => "comma",
+        '.' => "period",
+        '/' => "slash",
+        '\\' => "backslash",
+        '[' => "bracketleft",
+        ']' => "bracketright",
+        ';' => "semicolon",
+        '\'' => "apostrophe",
+        '`' => "grave",
+        '<' => "less",
+        '>' => "greater",
         _ if key.chars().count() == 1 && ch.is_ascii_alphanumeric() => {
-            return Ok(key.to_ascii_uppercase())
+            return Ok(ch.to_ascii_uppercase().to_string())
+        }
+        _ if key.chars().count() == 1 && !ch.is_control() => {
+            // Accented letters and other symbols: xkb understands Uxxxx
+            // names, the same fallback the Svelte capture uses.
+            return Ok(format!("U{:04X}", u32::from(ch)));
         }
         _ => {
             return Err(
@@ -611,6 +664,98 @@ fn conflict_scope_keeps_distinct_named_layouts_and_honors_explicit_no_modifiers(
     let mut changed = root.clone();
     changed["layouts"]["us"][0]["key"] = json!("X");
     assert!(pointer(&changed, &us).is_err());
+}
+
+#[test]
+fn capture_maps_produced_characters_shifted_symbols_and_unicode() {
+    // Non-QWERTY layouts: capture receives the produced character, so the
+    // physical position never leaks into the bind (Dvorak o, AZERTY a).
+    assert_eq!(captured_key_name("o", false).unwrap(), "O");
+    assert_eq!(captured_key_name("a", false).unwrap(), "A");
+    assert_eq!(captured_key_name("B", true).unwrap(), "B");
+    // Shifted symbols bind the base key, with SHIFT carried by the mods.
+    assert_eq!(captured_key_name("!", true).unwrap(), "1");
+    assert_eq!(captured_key_name("?", true).unwrap(), "slash");
+    assert_eq!(captured_key_name("_", true).unwrap(), "minus");
+    assert_eq!(captured_key_name("{", true).unwrap(), "bracketleft");
+    assert_eq!(captured_key_name("<", true).unwrap(), "less");
+    // Without shift, an unshifted symbol keeps its own keysym.
+    assert_eq!(captured_key_name(";", false).unwrap(), "semicolon");
+    // Accented letters fall back to Uxxxx names.
+    assert_eq!(captured_key_name("\u{00e9}", false).unwrap(), "U00E9");
+    // Function keys arrive as private-use characters from the toolkit.
+    assert_eq!(captured_key_name("\u{f708}", false).unwrap(), "F5");
+    assert!(captured_key_name("", false).is_err());
+}
+
+#[test]
+fn differential_fixtures_cover_flat_and_every_named_list() {
+    // Flat schema: a single Bindings list, conflicts stay inside it.
+    let flat = json!({
+        "bindings": [
+            {"key": "Q", "mods": ["SUPER"], "action": "exec"},
+            {"key": "F2", "mods": [], "action": "exec"}
+        ]
+    });
+    assert!(multi(&flat) == false);
+    assert_eq!(
+        groups(&flat),
+        vec![("/bindings".to_string(), "Bindings".to_string())]
+    );
+    let q = signature(&flat["bindings"][0], "/bindings", 0);
+    assert!(combo(&flat, &q, "F2", &["SUPER".into()]).is_none());
+    assert!(combo(&flat, &q, "F2", &[]).is_some());
+
+    // Named schema: globals (media), common, and each layout list are all
+    // represented, and scope rules differ per list pair.
+    let root = json!({
+        "active_layout": "gb", "default_mods": ["SUPER"],
+        "globals": [{"key": "XF86AudioMute", "mods": [], "action": "exec"}],
+        "common": [{"key": "T", "action": "exec"}],
+        "layouts": {
+            "us": [{"key": "M", "action": "exec"}],
+            "gb": [{"key": "M", "action": "exec"}]
+        }
+    });
+    let named: Vec<String> = groups(&root).iter().map(|(path, _)| path.clone()).collect();
+    for expected in ["/globals", "/common", "/layouts/gb", "/layouts/us"] {
+        assert!(
+            named.contains(&expected.to_string()),
+            "missing list {expected}"
+        );
+    }
+    assert_eq!(named.len(), 4);
+    let gb = signature(&root["layouts"]["gb"][0], "/layouts/gb", 0);
+    // From the inactive layout, the other layout's same combo is no conflict.
+    assert!(combo(&root, &gb, "M", &["SUPER".into()]).is_none());
+    // Common and global combos conflict from any layout.
+    assert!(combo(&root, &gb, "T", &["SUPER".into()]).is_some());
+    assert!(combo(&root, &gb, "XF86AudioMute", &[]).is_some());
+    assert!(combo(&root, &gb, "XF86AudioMute", &["SUPER".into()]).is_none());
+}
+
+#[test]
+fn detecting_a_conflict_never_overwrites_the_original_binding() {
+    let root = json!({
+        "active_layout": "us", "default_mods": ["SUPER"],
+        "common": [{"key": "A", "action": "exec", "command": "keep-me"}],
+        "layouts": {"us": [{"key": "M", "action": "exec"}]}
+    });
+    let target = signature(&root["layouts"]["us"][0], "/layouts/us", 0);
+    let before = root.to_string();
+    let pending = conflict_for(&root, &target, "A", &["SUPER".into()])
+        .expect("common A conflicts with the us target at SUPER");
+    assert_eq!(pending.target, target);
+    assert_eq!(pointer(&root, &pending.other).unwrap(), "/common/0");
+    // Detection is read-only: the original binding is byte-identical until
+    // a separate confirmed replacement applies and removes it.
+    assert_eq!(root.to_string(), before);
+    let mut confirmed = root.clone();
+    apply_combo(&mut confirmed, &target, "A", vec!["SUPER".into()]).unwrap();
+    let other_pointer = pointer(&confirmed, &pending.other).unwrap().to_string();
+    remove(&mut confirmed, &other_pointer).unwrap();
+    assert_eq!(confirmed["layouts"]["us"][0]["key"], json!("A"));
+    assert_eq!(confirmed["common"].as_array().unwrap().len(), 0);
 }
 
 pub fn blocks() -> Vec<Block> {
