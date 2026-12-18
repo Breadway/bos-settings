@@ -1166,7 +1166,9 @@ fn apply_extra(window: &AppWindow, extra: &data::Extra) {
             name: theme.name.clone().into(),
             preview: theme.preview.clone().into(),
             sub: if theme.custom {
-                "Custom theme".into()
+                // ShellTheme.svelte renders "Custom theme" through a
+                // capitalize transform, so it reads as "Custom Theme".
+                "Custom Theme".into()
             } else {
                 "".into()
             },

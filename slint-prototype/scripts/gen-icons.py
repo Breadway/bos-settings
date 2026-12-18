@@ -136,7 +136,18 @@ def icon_commands(path: Path) -> str:
     if not match:
         raise SystemExit(f"no iconNode in {path}")
     nodes = json.loads(match.group(1))
-    return " ".join(node_to_path(tag, a) for tag, a in nodes).replace('"', '\\"')
+    parts = []
+    for index, (tag, attrs) in enumerate(nodes):
+        part = node_to_path(tag, attrs)
+        # Each lucide node is its own <path>/<circle> element, so a leading
+        # relative moveto is relative to the origin there. Concatenated into
+        # one Slint path it would instead continue from the previous node's
+        # end point and leave the viewbox (accessibility, package), so make
+        # every later node's leading moveto absolute.
+        if index > 0 and part.startswith("m"):
+            part = "M" + part[1:]
+        parts.append(part)
+    return " ".join(parts).replace('"', '\\"')
 
 
 def main() -> None:
@@ -171,10 +182,10 @@ def main() -> None:
     body = []
     for short, lucide in ICONS.items():
         cmds = icon_commands(icons_dir / f"{lucide}.svelte")
-        const = short.upper()
+        const = short.upper().replace("-", "_")
         lines.append(f'        "{short}" => {const},')
         body.append(f'pub const {const}: &str = "{cmds}";')
-    lines += ['        _ => "",', "    }", "}", ""]
+    lines += ["        _ => crate::extra_icons::commands(name),", "    }", "}", ""]
     lines += ["\n".join(body), ""]
 
     out = root / "src" / "icons.rs"
