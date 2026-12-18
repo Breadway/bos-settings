@@ -3,7 +3,7 @@ import { Sidebar, NavItem } from "sidebar.slint";
 import { HomePage, QuickTile, AttentionRow } from "home.slint";
 import { AppearancePage, MonitorOption, ThemeCard, WallpaperThumb } from "appearance.slint";
 import { AboutPage, AboutCheck } from "about.slint";
-import { SpecPage, SpecBlock, SpecRow } from "spec.slint";
+import { SpecPage, SpecBlock, SpecRow, UpdateStep } from "spec.slint";
 
 export struct SearchHit {
     label: string,
@@ -12,7 +12,7 @@ export struct SearchHit {
     target: string,
 }
 
-export { Theme, NavItem, QuickTile, AttentionRow, ThemeCard, WallpaperThumb, AboutCheck, SpecBlock, SpecRow }
+export { Theme, NavItem, QuickTile, AttentionRow, ThemeCard, WallpaperThumb, AboutCheck, SpecBlock, SpecRow, UpdateStep }
 
 export component AppWindow inherits Window {
     title: "BOS Settings";
@@ -27,6 +27,7 @@ export component AppWindow inherits Window {
     in-out property <string> page: "home";
     in-out property <string> page-status: "";
     in property <string> update-stage;
+    in property <[UpdateStep]> update-steps;
     in property <string> update-log;
     in property <bool> update-busy;
 
@@ -308,9 +309,10 @@ export component AppWindow inherits Window {
                                 title: root.page-title;
                                 lede: root.page-lede;
                                 status: root.page-status;
-                                operation-stage: page == "updates" || page == "firmware" || page == "channel" ? root.update-stage : "";
-                                operation-log: page == "updates" || page == "firmware" || page == "channel" ? root.update-log : "";
-                                actions-locked: (page == "updates" || page == "firmware" || page == "channel") && root.update-busy;
+                                operation-stage: page == "updates" || page == "firmware" || page == "channel" || page == "restore" ? root.update-stage : "";
+                                operation-steps: page == "updates" ? root.update-steps : [];
+                                operation-log: page == "updates" || page == "firmware" || page == "channel" || page == "restore" ? root.update-log : "";
+                                actions-locked: (page == "updates" || page == "firmware" || page == "channel" || page == "restore") && root.update-busy;
                                 blocks: root.page-blocks;
                                 focus-block: root.page-focus-block;
                                 focus-label: root.page-focus-label;

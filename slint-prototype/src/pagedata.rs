@@ -5278,6 +5278,9 @@ fn privacy_firewall(mut p: Page) -> Page {
     p
 }
 
+static DISCARD_QUEUE_PROMPT: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
 fn privacy_bugs(mut p: Page) -> Page {
     let bug = crate::breadbug::load();
     let mut reports = group("Bug reports");
@@ -5285,7 +5288,7 @@ fn privacy_bugs(mut p: Page) -> Page {
         // The shipping page shows a centred empty state above the group.
         let mut empty = Block {
             kind: "empty".into(),
-            icon: crate::icons::commands("shield").into(),
+            icon: crate::icons::commands("bug").into(),
             title: "breadbug is not installed".into(),
             hint: "Update bread from Updates to get the bug reporter.".into(),
             ..Block::default()
@@ -5310,11 +5313,7 @@ fn privacy_bugs(mut p: Page) -> Page {
             kind: "line".into(),
             id: "bug-open".into(),
             label: "Report a problem now".into(),
-            hint: if bug.installed {
-                "The same as pressing Super + Shift + B.".into()
-            } else {
-                "breadbug is not installed.".into()
-            },
+            hint: "The same as pressing Super + Shift + B.".into(),
             action: "Open the reporter".into(),
             enabled: bug.installed,
             ..Row::default()
@@ -5322,87 +5321,118 @@ fn privacy_bugs(mut p: Page) -> Page {
     ]);
     p = p.push(reports);
 
+    // Turning sending off with reports waiting asks first (BSET-133 logic,
+    // BSET-136): the toggle handler holds the save until the user chooses.
+    let queued = crate::breadbug::queued();
+    if DISCARD_QUEUE_PROMPT.load(std::sync::atomic::Ordering::Relaxed) && queued > 0 {
+        p = p.rows(
+            "Discard the waiting reports?",
+            vec![
+                button(
+                    "bug-discard-queue",
+                    &crate::breadbug::discard_queue_message(queued),
+                    "Discard them",
+                ),
+                button(
+                    "bug-keep-queue",
+                    "Keep them waiting until sending is turned back on.",
+                    "Keep them",
+                ),
+            ],
+        );
+    }
+
     let mut included = group("Apps included in reports");
-    included.hint = "Every app on this computer, unless it is listed here.".into();
-    included.rows = vec![Row {
-        kind: "input".into(),
-        id: "bug-excluded".into(),
-        label: "Never include these apps".into(),
-        hint: "Separate app ids with commas.".into(),
-        value: crate::breadbug::load().excluded.join(", "),
-        action: "Save".into(),
-        ..Row::default()
-    }];
+    let choices = crate::breadbug::app_choices(&bug.excluded);
+    if choices.is_empty() {
+        included
+            .rows
+            .push(row("hint", "Apps appear here once they are installed."));
+    }
+    for choice in &choices {
+        included.rows.push(toggle(
+            &format!("bug-app-{}", choice.id),
+            &choice.id,
+            if choice.installed {
+                ""
+            } else {
+                "Not installed"
+            },
+            !choice.excluded,
+        ));
+    }
+    included.rows.push(row(
+        "hint",
+        "An app you turn off here has nothing stored about it, and its existing data is deleted.",
+    ));
     p = p.push(included);
 
     let mut contains = group("What a report contains");
-    contains.rows = vec![
-        Row {
-            kind: "hint".into(),
-            id: "bug-contains".into(),
-            label: "The app's logs, your system version, and the settings that app reads. Never your files or passwords.".into(),
-            ..Row::default()
-        },
-        Row {
-            kind: "line".into(),
-            id: "bug-privacy".into(),
-            label: "Full privacy statement".into(),
-            hint: "What is collected, what is removed, and what happens after you send.".into(),
-            action: "Read it".into(),
-            ..Row::default()
-        },
-    ];
+    for paragraph in crate::breadbug::CONSENT_TEXT.split("\n\n") {
+        let text = paragraph.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !text.is_empty() {
+            contains.rows.push(row("hint", &text));
+        }
+    }
+    contains.rows.push(Row {
+        kind: "line".into(),
+        id: "bug-privacy".into(),
+        label: "Full privacy statement".into(),
+        hint: "What is collected, what is removed, and what happens after you send.".into(),
+        action: "Read it".into(),
+        ..Row::default()
+    });
     p = p.push(contains);
 
     let mut mine = group("Your reports");
     let reports = crate::breadbug::history();
     if reports.is_empty() {
-        mine.rows = vec![Row {
-            kind: "hint".into(),
-            id: "bug-none".into(),
-            label: "You haven't sent any reports.".into(),
-            ..Row::default()
-        }];
+        mine.rows = vec![row("hint", "No reports sent or saved yet.")];
     } else {
         mine.rows = reports
             .into_iter()
             .take(12)
             .map(|report| {
-                let mut detail: Vec<String> = vec![report.kind.clone()];
-                if !report.status.is_empty() {
-                    detail.push(report.status.clone());
-                }
-                if let Some(receipt) = &report.receipt {
-                    detail.push(receipt.chars().take(8).collect());
+                let mut detail: Vec<String> = vec![unix_stamp(report.when)];
+                if report.kind == "sent" && !report.status.is_empty() {
+                    let mut status = report.status.clone();
+                    if let Some(fixed) = &report.fixed_in {
+                        status.push_str(&format!(" in {fixed}"));
+                    }
+                    detail.push(status);
                 }
                 if let Some(path) = &report.path {
                     detail.push(path.clone());
                 }
                 let can_delete = report.kind == "sent" && report.receipt.is_some();
                 Row {
-                    kind: if can_delete {
-                        "line".into()
-                    } else {
-                        "value".into()
-                    },
+                    kind: "line".into(),
                     id: match &report.receipt {
                         Some(receipt) if can_delete => format!("bug-delete-{receipt}"),
                         _ => format!("bug-report-{}", report.when),
                     },
-                    label: report.app,
+                    label: format!(
+                        "{}: {}",
+                        report.app,
+                        if report.kind == "sent" {
+                            "sent"
+                        } else {
+                            "saved to a file"
+                        }
+                    ),
                     hint: detail.join(" · "),
-                    value: if can_delete {
-                        String::new()
-                    } else {
-                        unix_stamp(report.when)
-                    },
                     action: if can_delete {
                         "Delete from server".into()
                     } else {
                         String::new()
                     },
                     tag: if can_delete {
-                        "confirm".into()
+                        "confirm-explicit".into()
+                    } else {
+                        String::new()
+                    },
+                    detail: if can_delete {
+                        "Delete this report from the server? This cannot be undone.".into()
                     } else {
                         String::new()
                     },
@@ -5411,31 +5441,21 @@ fn privacy_bugs(mut p: Page) -> Page {
             })
             .collect();
     }
-    let queued = crate::breadbug::queued();
-    mine.rows.push(Row {
-        kind: "line".into(),
-        id: "bug-clear".into(),
-        label: "Waiting to send".into(),
-        hint: if queued == 0 {
-            "Nothing is waiting.".into()
-        } else {
-            format!("{queued} report(s) wait for a connection.")
-        },
-        action: "Clear".into(),
-        tag: "confirm".into(),
-        enabled: queued > 0,
-        ..Row::default()
-    });
     p = p.push(mine);
 
     let mut local = group("On this computer");
     local.rows = vec![
         Row {
-            kind: "input".into(),
-            id: "bug-store-cap".into(),
-            label: "Storage cap (MiB)".into(),
-            hint: "Older logs are dropped first. The default is 32 MiB.".into(),
-            value: (bug.store_cap_bytes >> 20).to_string(),
+            kind: "line".into(),
+            id: "bug-wipe".into(),
+            label: "Stored logs and crash information".into(),
+            hint: format!(
+                "{}. Kept only on this computer until you send a report.",
+                size(Some(crate::breadbug::store_bytes()))
+            ),
+            action: "Delete local data".into(),
+            tag: "confirm-explicit".into(),
+            detail: crate::breadbug::WIPE_CONFIRM_MESSAGE.into(),
             ..Row::default()
         },
         Row {
@@ -5450,13 +5470,26 @@ fn privacy_bugs(mut p: Page) -> Page {
             ..Row::default()
         },
         Row {
+            kind: "input".into(),
+            id: "bug-store-cap".into(),
+            label: "Storage cap (MiB)".into(),
+            hint: "Older logs are dropped first once the store reaches this size. The default is 32 MiB; deleting local data is the way to free space now.".into(),
+            value: (bug.store_cap_bytes >> 20).to_string(),
+            ..Row::default()
+        },
+        Row {
             kind: "line".into(),
-            id: "bug-wipe".into(),
-            label: "Delete what is stored here".into(),
-            hint: "Removes the captured logs and events. Reports already sent are not affected."
-                .into(),
-            action: "Delete".into(),
-            tag: "confirm".into(),
+            id: "bug-clear".into(),
+            label: "Waiting to be sent".into(),
+            hint: if queued == 0 {
+                "Nothing is waiting.".into()
+            } else {
+                format!("{queued} report(s) will be retried while sending is on.")
+            },
+            action: if queued > 0 { "Discard".into() } else { String::new() },
+            tag: "confirm-explicit".into(),
+            detail: "Discard the reports waiting to be sent?".into(),
+            enabled: queued > 0,
             ..Row::default()
         },
     ];
@@ -5667,14 +5700,17 @@ fn updates() -> Page {
     p = p.push(h);
 
     if UPDATE_CONFIRMATION.load(std::sync::atomic::Ordering::Relaxed) {
+        // The shipping confirmAction wording for the same gate.
+        let (_, live) = crate::backup::snapshot_available();
+        let message = if live {
+            "Snapshots aren't available in a live session. Continue updating without a system snapshot?"
+        } else {
+            "No root snapshot configuration was found. Continue updating without a system snapshot?"
+        };
         p = p.rows(
             "Update without a snapshot?",
             vec![
-                button(
-                    "update-without-snapshot",
-                    "No system snapshot is available",
-                    "Update anyway",
-                ),
+                button("update-without-snapshot", message, "Update anyway"),
                 button("cancel-update", "Leave the system unchanged", "Cancel"),
             ],
         );
@@ -6691,7 +6727,7 @@ fn snapshot_page() -> Page {
             kind: "line".into(),
             hint: format!("{} · #{number}", snapshot.date),
             tag: "confirm-explicit".into(),
-            detail: format!("Restore snapshot #{number}? Your computer restarts into this system snapshot. Your home files stay unchanged."),
+            detail: format!("Restore snapshot #{number}? Your computer restarts into the system as it was at snapshot #{number}. The current system is kept as a backup, so this can be undone. Your files in Home are not changed."),
             ..button(&format!("snap-restore:{number}"), if snapshot.description.is_empty() { "System snapshot" } else { &snapshot.description }, "Restore and restart")
         });
     }
@@ -8082,19 +8118,47 @@ fn unix_stamp(seconds: u64) -> String {
 }
 
 fn privacy_action(id: &str, action: &str) -> Result<(), String> {
+    use std::sync::atomic::Ordering::Relaxed;
     if action == "toggle" {
         let prefs = crate::breadbug::load();
-        return match id {
-            "bug-upload" => crate::breadbug::save(!prefs.upload, prefs.notify),
-            "bug-notify" => crate::breadbug::save(prefs.upload, !prefs.notify),
-            _ => Ok(()),
-        };
+        if id == "bug-upload" {
+            let next = !prefs.upload;
+            // On-to-off transition with reports queued: ask first and hold
+            // the save until the user chooses (BSET-133 logic, BSET-136).
+            if crate::breadbug::discard_prompt_needed(prefs.upload, next, crate::breadbug::queued())
+            {
+                DISCARD_QUEUE_PROMPT.store(true, Relaxed);
+                return Ok(());
+            }
+            DISCARD_QUEUE_PROMPT.store(false, Relaxed);
+            return crate::breadbug::save(next, prefs.notify);
+        }
+        if id == "bug-notify" {
+            return crate::breadbug::save(prefs.upload, !prefs.notify);
+        }
+        if let Some(app) = id.strip_prefix("bug-app-") {
+            let mut excluded = prefs.excluded.clone();
+            if excluded.iter().any(|entry| entry == app) {
+                excluded.retain(|entry| entry != app);
+            } else {
+                excluded.push(app.to_string());
+            }
+            return crate::breadbug::save_exclusions(&excluded);
+        }
+        return Ok(());
     }
-    if id == "bug-excluded" && action.starts_with("input:") {
-        let list = crate::breadbox::split_list(action.trim_start_matches("input:"));
-        return crate::breadbug::save_exclusions(&list);
+    if action == "action" && id == "bug-discard-queue" {
+        let notify = crate::breadbug::load().notify;
+        crate::breadbug::clear_queue();
+        DISCARD_QUEUE_PROMPT.store(false, Relaxed);
+        return crate::breadbug::save(false, notify);
     }
-    if action == "action" {
+    if action == "action" && id == "bug-keep-queue" {
+        let notify = crate::breadbug::load().notify;
+        DISCARD_QUEUE_PROMPT.store(false, Relaxed);
+        return crate::breadbug::save(false, notify);
+    }
+    if matches!(action, "action" | "confirmed") {
         if let Some(receipt) = id.strip_prefix("bug-delete-") {
             crate::breadbug::delete_report(receipt)?;
             return Ok(());
@@ -8109,11 +8173,12 @@ fn privacy_action(id: &str, action: &str) -> Result<(), String> {
             .map(|_| ())
             .map_err(|error| error.to_string());
     }
-    if action == "action" && id == "bug-clear" {
+    if matches!(action, "action" | "confirmed") && id == "bug-clear" {
         crate::breadbug::clear_queue();
+        DISCARD_QUEUE_PROMPT.store(false, Relaxed);
         return Ok(());
     }
-    if action == "action" && id == "bug-wipe" {
+    if matches!(action, "action" | "confirmed") && id == "bug-wipe" {
         return crate::breadbug::wipe_local();
     }
     if action == "action" && id == "bug-open" {
@@ -10749,7 +10814,10 @@ fn dispatch_action(page: &str, block: usize, row: usize, action: &str, current: 
             selected.is_some_and(|hero| hero.kind == "hero" && hero.action == "Update everything");
         if action == "action" && id == "cancel-update" {
             UPDATE_CONFIRMATION.store(false, Relaxed);
-            return load(page);
+            crate::updates::fail_first_step();
+            let mut reloaded = load(page);
+            reloaded.status = "Update cancelled.".into();
+            return reloaded;
         }
         if action == "action" && (start || id == "update-without-snapshot") {
             let confirmed =
@@ -11013,6 +11081,80 @@ mod action_tests {
     #[test]
     fn write_reports_a_missing_command() {
         assert!(super::write("bos-no-such-command", &[]).is_err());
+    }
+
+    #[test]
+    fn breadbug_queue_prompt_and_exclusion_toggles_round_trip() {
+        use std::sync::atomic::Ordering::Relaxed;
+        // Serialise env mutation: the fixture lives in HOME/XDG dirs.
+        static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!(
+            "bos-settings-slint-bug-dispatch-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let home = dir.join("home");
+        let config = home.join(".config");
+        let state = home.join(".local/state");
+        std::fs::create_dir_all(config.join("bread")).unwrap();
+        std::fs::create_dir_all(state.join("bread/breadbug/queue")).unwrap();
+        std::fs::write(
+            config.join("bread/breadbug.toml"),
+            "upload_enabled = true\nnotify_fixed = false\nexcluded_apps = [\"search\"]\n",
+        )
+        .unwrap();
+        for name in ["a.meta", "b.meta"] {
+            std::fs::write(state.join("bread/breadbug/queue").join(name), "").unwrap();
+        }
+        let saved: Vec<(&str, Option<std::ffi::OsString>)> =
+            ["HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME"]
+                .iter()
+                .map(|key| (*key, std::env::var_os(key)))
+                .collect();
+        std::env::set_var("HOME", &home);
+        std::env::set_var("XDG_CONFIG_HOME", &config);
+        std::env::set_var("XDG_STATE_HOME", &state);
+        let finish = |dir: &std::path::Path| {
+            for (key, value) in &saved {
+                match value {
+                    Some(value) => std::env::set_var(key, value),
+                    None => std::env::remove_var(key),
+                }
+            }
+            let _ = std::fs::remove_dir_all(dir);
+        };
+
+        // Turning sending off with a queue holds the save and asks first.
+        super::privacy_action("bug-upload", "toggle").unwrap();
+        assert!(super::DISCARD_QUEUE_PROMPT.load(Relaxed));
+        assert!(
+            crate::breadbug::load().upload,
+            "save held while prompt pending"
+        );
+        assert_eq!(crate::breadbug::queued(), 2);
+
+        // Keep them: sending goes off, the queue survives.
+        super::privacy_action("bug-keep-queue", "action").unwrap();
+        assert!(!super::DISCARD_QUEUE_PROMPT.load(Relaxed));
+        assert!(!crate::breadbug::load().upload);
+        assert_eq!(crate::breadbug::queued(), 2);
+
+        // Discard them: sending goes off and the queue is emptied.
+        crate::breadbug::save(true, false).unwrap();
+        super::privacy_action("bug-upload", "toggle").unwrap();
+        assert!(super::DISCARD_QUEUE_PROMPT.load(Relaxed));
+        super::privacy_action("bug-discard-queue", "action").unwrap();
+        assert!(!crate::breadbug::load().upload);
+        assert_eq!(crate::breadbug::queued(), 0);
+
+        // Per-app exclusion toggles add and remove ids in the saved list.
+        super::privacy_action("bug-app-clip", "toggle").unwrap();
+        assert_eq!(crate::breadbug::load().excluded, ["clip", "search"]);
+        super::privacy_action("bug-app-clip", "toggle").unwrap();
+        assert_eq!(crate::breadbug::load().excluded, ["search"]);
+
+        finish(&dir);
     }
 
     #[test]
