@@ -5,9 +5,10 @@ name: check
 # (matching the hestia host) and the Tauri system prerequisites
 # that are preinstalled on the hestia host. actions/checkout
 # replaces the pinned-helper bootstrap; steps run at the repo
-# root. lint-pins and dev-deps root at the repo root so both
-# manifests (src/Cargo.toml and slint-prototype/) are covered,
-# matching the BSET-147 Forgejo fix semantics.
+# root. lint-pins roots at the repo root so both manifests
+# (src/Cargo.toml and slint-prototype/) are covered, matching
+# BSET-147; dev-deps stays rooted at src because a root-level
+# patch config breaks the slint --locked parity build.
 on:
   push:
     branches: ['feature/**', 'fix/**', 'main']
@@ -51,6 +52,7 @@ jobs:
       - name: resolve dev dependencies to main
         run: |
           set -euo pipefail
+          cd src
           bash "${ECOSYSTEM_CI_DIR}/scripts/dev-deps.sh" --root .
           rm -rf "${ECOSYSTEM_CI_DIR}"
 
