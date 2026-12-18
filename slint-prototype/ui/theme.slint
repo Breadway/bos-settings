@@ -247,11 +247,12 @@ export component AccentSlider inherits Rectangle {
         }
     }
     Rectangle {
+        // 18px matches the measured WebKit native range thumb (BSET-135).
         x: (parent.width - self.width) * root.fraction;
         y: (parent.height - self.height) / 2;
-        width: 14px;
-        height: 14px;
-        border-radius: 7px;
+        width: 18px;
+        height: 18px;
+        border-radius: 9px;
         background: Theme.fg;
     }
     TouchArea {

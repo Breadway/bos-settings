@@ -59,7 +59,7 @@ pub const WINDOW: &str = "M 4.0 4.0 H 20.0 A 2.0 2.0 0 0 1 22.0 6.0 V 18.0 A 2.0
 pub const LOCK: &str = "M 5.0 11.0 H 19.0 A 2.0 2.0 0 0 1 21.0 13.0 V 20.0 A 2.0 2.0 0 0 1 19.0 22.0 H 5.0 A 2.0 2.0 0 0 1 3.0 20.0 V 13.0 A 2.0 2.0 0 0 1 5.0 11.0 Z M7 11V7a5 5 0 0 1 10 0v4";
 pub const BELL: &str = "M10.268 21a2 2 0 0 0 3.464 0 M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326";
 pub const GRID: &str = "M 4.0 3.0 H 9.0 A 1 1 0 0 1 10.0 4.0 V 9.0 A 1 1 0 0 1 9.0 10.0 H 4.0 A 1 1 0 0 1 3.0 9.0 V 4.0 A 1 1 0 0 1 4.0 3.0 Z M 15.0 3.0 H 20.0 A 1 1 0 0 1 21.0 4.0 V 9.0 A 1 1 0 0 1 20.0 10.0 H 15.0 A 1 1 0 0 1 14.0 9.0 V 4.0 A 1 1 0 0 1 15.0 3.0 Z M 15.0 14.0 H 20.0 A 1 1 0 0 1 21.0 15.0 V 20.0 A 1 1 0 0 1 20.0 21.0 H 15.0 A 1 1 0 0 1 14.0 20.0 V 15.0 A 1 1 0 0 1 15.0 14.0 Z M 4.0 14.0 H 9.0 A 1 1 0 0 1 10.0 15.0 V 20.0 A 1 1 0 0 1 9.0 21.0 H 4.0 A 1 1 0 0 1 3.0 20.0 V 15.0 A 1 1 0 0 1 4.0 14.0 Z";
-pub const PACKAGE: &str = "M11 21.73a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73z M12 22V12 M 3.29 7 L 12 12 L 20.71 7 m7.5 4.27 9 5.15";
+pub const PACKAGE: &str = "M11 21.73a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73z M12 22V12 M 3.29 7 L 12 12 L 20.71 7 M7.5 4.27 9 5.15";
 pub const POWER: &str = "M12 2v10 M18.4 6.6a9 9 0 1 1-12.77.04";
 pub const DOWNLOAD: &str = "M12 15V3 M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4 M7 10l5 5 5-5";
 pub const HISTORY: &str = "M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8 M3 3v5h5 M12 7v5l4 2";
@@ -68,7 +68,7 @@ pub const MEMORY: &str = "M12 12v-2 M12 18v-2 M16 12v-2 M16 18v-2 M2 11h1.5 M20 
 pub const SHIELD: &str = "M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z";
 pub const USERS: &str = "M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2 M16 3.128a4 4 0 0 1 0 7.744 M22 21v-2a4 4 0 0 0-3-3.87 M 5.0 7.0 A 4.0 4.0 0 1 1 13.0 7.0 A 4.0 4.0 0 1 1 5.0 7.0 Z";
 pub const GLOBE: &str = "M 2.0 12.0 A 10.0 10.0 0 1 1 22.0 12.0 A 10.0 10.0 0 1 1 2.0 12.0 Z M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20 M2 12h20";
-pub const A11Y: &str = "M 15.0 4.0 A 1 1 0 1 1 17.0 4.0 A 1 1 0 1 1 15.0 4.0 Z m18 19 1-7-6 1 m5 8 3-3 5.5 3-2.36 3.5 M4.24 14.5a5 5 0 0 0 6.88 6 M13.76 17.5a5 5 0 0 0-6.88-6";
+pub const A11Y: &str = "M 15.0 4.0 A 1 1 0 1 1 17.0 4.0 A 1 1 0 1 1 15.0 4.0 Z M18 19 1-7-6 1 M5 8 3-3 5.5 3-2.36 3.5 M4.24 14.5a5 5 0 0 0 6.88 6 M13.76 17.5a5 5 0 0 0-6.88-6";
 pub const INFO: &str =
     "M 2.0 12.0 A 10.0 10.0 0 1 1 22.0 12.0 A 10.0 10.0 0 1 1 2.0 12.0 Z M12 16v-4 M12 8h0.1";
 pub const SEARCH: &str =
@@ -76,3 +76,28 @@ pub const SEARCH: &str =
 pub const MOON: &str = "M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401";
 pub const ZAP: &str = "M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z";
 pub const PLANE: &str = "M17.8 19.2 16 11l3.5-3.5C21 6 21.5 4 21 3c-1-.5-3 0-4.5 1.5L13 8 4.8 6.2c-.5-.1-.9.1-1.1.5l-.3.5c-.2.5-.1 1 .3 1.3L9 12l-2 3H4l-1 1 3 2 2 3 1-1v-3l3-2 3.5 5.3c.3.4.8.5 1.3.3l.5-.2c.4-.3.6-.7.5-1.2z";
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn later_nodes_keep_absolute_movetos() {
+        // Lucide nodes are separate elements: a leading relative moveto in a
+        // later node is origin-relative there, so in the joined path it must
+        // be absolute or the strokes leave the 24x24 viewbox (BSET-135).
+        assert!(
+            super::commands("a11y").contains("M18 19"),
+            "{}",
+            super::commands("a11y")
+        );
+        assert!(
+            super::commands("a11y").contains("M5 8"),
+            "{}",
+            super::commands("a11y")
+        );
+        assert!(
+            super::commands("package").contains("M7.5 4.27"),
+            "{}",
+            super::commands("package")
+        );
+    }
+}

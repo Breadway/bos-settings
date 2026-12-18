@@ -6,6 +6,10 @@ local luminance, contrast and structure, so a moved or missing control still
 lowers the score while glyph antialiasing barely does.
 
     python3 slint-prototype/scripts/look_parity.py CAPTURE_DIR [--threshold 0.9]
+
+Every expected view at every expected width (default 1920, 960 and 860,
+matching parity-capture.sh and pixel-diff.py) must have both screenshots;
+a missing pair fails instead of silently dropping that size.
 """
 
 import argparse
@@ -65,7 +69,13 @@ def main() -> int:
     parser.add_argument("capture", type=pathlib.Path)
     parser.add_argument("--threshold", type=float, default=0.9)
     parser.add_argument("--views", type=pathlib.Path)
+    parser.add_argument(
+        "--widths",
+        default="1920,960,860",
+        help="expected capture widths, comma separated (default 1920,960,860)",
+    )
     args = parser.parse_args()
+    widths = [int(part) for part in args.widths.split(",") if part.strip()]
     refs, shots = args.capture / "svelte", args.capture / "slint"
     if args.views:
         views = sorted(set(args.views.read_text().split()))
@@ -82,18 +92,9 @@ def main() -> int:
         print("No screenshot pairs found.")
     scores = []
     for view in views:
-        pairs = sorted(
-            {
-                path.name
-                for directory in (refs, shots)
-                for path in directory.glob(f"{view}-*.png")
-                if path.stem.rsplit("-", 1)[0] == view
-            }
-        )
-        if not pairs:
-            print(f"{view:16} MISSING")
-            failed = True
-            continue
+        # The complete expected matrix: every width for this view, whether
+        # or not the files happen to be present on either side.
+        pairs = [f"{view}-{width}.png" for width in widths]
         view_scores = []
         for name in pairs:
             ref, shot = refs / name, shots / name

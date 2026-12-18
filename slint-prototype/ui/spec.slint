@@ -3,7 +3,7 @@
 // dev-card, hero-card and chips. The page data comes from src/pagedata.rs.
 
 import { Theme, PageTitle, Lede, GroupBox, SettingRow, PillButton, Toggle, AccentSlider, VectorIcon } from "theme.slint";
-import { ComboBox, TextEdit } from "std-widgets.slint";
+import { TextEdit } from "std-widgets.slint";
 
 export struct SpecRow {
     kind: string,
@@ -77,6 +77,89 @@ component SelectControl inherits Rectangle {
         tint: Theme.fg;
     }
     TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
+}
+
+// Dark replacement for the std-widgets ComboBox, whose stock look renders
+// light gray against the shipping SelectField's dark field (BSET-135).
+// Same geometry as SelectControl; the popup lists every option and reports
+// the picked index exactly like ComboBox's selected signal did.
+component ChoiceControl inherits Rectangle {
+    in property <[string]> options;
+    in property <int> selected: 0;
+    in property <bool> enabled: true;
+    callback picked(int);
+    height: 40px;
+    width: 200px;
+    border-radius: 10px;
+    background: Theme.bg;
+    opacity: enabled ? 1 : 0.5;
+    label := Text {
+        x: 11px;
+        y: (parent.height - self.height) / 2;
+        text: root.options.length > 0 ? root.options[Math.max(root.selected, 0)] : "";
+        font-family: Theme.body;
+        color: Theme.fg;
+        font-size: 13.5px;
+        vertical-alignment: center;
+        overflow: elide;
+        width: parent.width - 40px;
+    }
+    VectorIcon {
+        x: parent.width - 22px;
+        y: (parent.height - self.height) / 2;
+        icon-size: 12px;
+        commands: "M6 9 L12 15 L18 9";
+        tint: Theme.fg;
+    }
+    popup := PopupWindow {
+        x: 0px;
+        y: root.height + 4px;
+        width: root.width;
+        height: min(320px, root.options.length * 32px + 12px);
+        Rectangle {
+            width: 100%;
+            height: 100%;
+            border-radius: 10px;
+            background: Theme.bg-2;
+            border-width: 1px;
+            border-color: Theme.line;
+            Flickable {
+                width: 100%;
+                height: 100%;
+                content-height: root.options.length * 32px + 12px;
+                choices := VerticalLayout {
+                    height: root.options.length * 32px + 12px;
+                    padding: 6px;
+                    spacing: 2px;
+                    alignment: start;
+                    for option[index] in root.options: Rectangle {
+                        height: 30px;
+                        border-radius: 7px;
+                        background: index == root.selected ? Theme.accent-soft : transparent;
+                        Text {
+                            x: 10px;
+                            y: (parent.height - self.height) / 2;
+                            text: option;
+                            font-family: Theme.body;
+                            color: index == root.selected ? Theme.fg : Theme.muted;
+                            font-size: 13px;
+                            vertical-alignment: center;
+                        }
+                        TouchArea {
+                            clicked => {
+                                root.picked(index);
+                                popup.close();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    TouchArea {
+        enabled: root.enabled;
+        clicked => { popup.show(); }
+    }
 }
 
 component SegControl inherits Rectangle {
@@ -405,8 +488,9 @@ component HeroCard inherits Rectangle {
                     // The shipping hero renders its two actions in one
                     // order: the primary action, then the secondary.
                     if root.action != "": PillButton {
-                        width: root.action2 != "" ? 130px : self.preferred-width;
-                        multiline: root.action2 != "";
+                        // Natural width on one line, like the shipping hero
+                        // button; a fixed 130px wrapped its label (BSET-135).
+                        width: self.preferred-width;
                         icon: root.act-icon;
                         text: root.action;
                         primary: root.action-primary;
@@ -1077,7 +1161,7 @@ component SpecRowView inherits VerticalLayout {
         }
     }
 
-    if data.kind != "item" && data.kind != "bar" && data.kind != "line" && data.kind != "detail" && data.kind != "hint" && data.kind != "disclosure" && data.kind != "leftbutton" && data.kind != "chips" && data.kind != "tags" && data.kind != "provider" && data.kind != "place" && data.kind != "tagbutton" && data.kind != "user" && data.kind != "user-add" && data.kind != "hint" && data.kind != "empty" && data.kind != "volume" && data.kind != "multiline" && data.kind != "wifi-add": HorizontalLayout {
+    if data.kind != "item" && data.kind != "bar" && data.kind != "line" && data.kind != "detail" && data.kind != "hint" && data.kind != "error" && data.kind != "disclosure" && data.kind != "leftbutton" && data.kind != "chips" && data.kind != "tags" && data.kind != "provider" && data.kind != "place" && data.kind != "tagbutton" && data.kind != "user" && data.kind != "user-add" && data.kind != "empty" && data.kind != "volume" && data.kind != "multiline" && data.kind != "wifi-add": HorizontalLayout {
         width: 100%;
         padding-top: 11px;
         padding-bottom: 11px;
@@ -1135,12 +1219,11 @@ component SpecRowView inherits VerticalLayout {
                     enabled: data.enabled;
                     clicked => { root.act("select"); }
                 }
-                if data.kind == "choice": ComboBox {
-                    width: 200px;
-                    model: data.options;
-                    current-index: Math.max(data.selected, 0);
+                if data.kind == "choice": ChoiceControl {
+                    options: data.options;
+                    selected: Math.max(data.selected, 0);
                     enabled: data.enabled;
-                    selected => { root.act("seg:" + self.current-index); }
+                    picked(i) => { root.act("seg:" + i); }
                 }
                 if data.kind == "seg": SegControl {
                     options: data.options;
@@ -1386,6 +1469,25 @@ component SpecRowView inherits VerticalLayout {
         if data.icon != "": HorizontalLayout {
             alignment: center;
             VectorIcon { icon-size: 40px; commands: data.icon; tint: Theme.muted; }
+        }
+    }
+
+    // An error row is the shipping .msg.bad paragraph: same wrapping, in
+    // the red token instead of muted.
+    if data.kind == "error": VerticalLayout {
+        width: 100%;
+        padding-top: 8px;
+        padding-bottom: 10px;
+        padding-left: 2px;
+        padding-right: 2px;
+        Text {
+            text: data.label;
+            width: 100%;
+            font-family: Theme.body;
+            color: Theme.red;
+            font-size: 12.5px;
+            wrap: word-wrap;
+            horizontal-alignment: left;
         }
     }
 
