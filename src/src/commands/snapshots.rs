@@ -338,6 +338,30 @@ mod tests {
         );
     }
 
+    // The fake launcher/helper scripts are written to a temp dir and exec'd
+    // immediately, which can hit ETXTBSY (os error 26) when other test
+    // threads are spawning processes at the same time. Production pkexec is
+    // a long-lived system binary, so the retry lives in the test only.
+    async fn restore_with_etxtbsy_retry(
+        launcher: &str,
+        helper: &str,
+        number: &str,
+    ) -> Result<(), String> {
+        for attempt in 0..50 {
+            match restore_snapshot_with(launcher, helper, number).await {
+                Ok(()) => return Ok(()),
+                Err(e) if e.contains("Text file busy") || e.contains("(os error 26)") => {
+                    if attempt == 49 {
+                        return Err(e);
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        unreachable!()
+    }
+
     #[tokio::test]
     async fn restore_passes_the_snapshot_and_explicit_confirmation_to_helper() {
         let dir = std::env::temp_dir().join(format!(
@@ -372,7 +396,7 @@ mod tests {
             fs::set_permissions(path, permissions).unwrap();
         }
 
-        restore_snapshot_with(launcher.to_str().unwrap(), helper.to_str().unwrap(), "42")
+        restore_with_etxtbsy_retry(launcher.to_str().unwrap(), helper.to_str().unwrap(), "42")
             .await
             .unwrap();
 
