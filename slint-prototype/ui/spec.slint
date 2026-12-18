@@ -551,7 +551,7 @@ component SpecRowView inherits VerticalLayout {
     alignment: start;
 
     if root.attention: Rectangle { height: 3px; width: 100%; background: Theme.accent; }
-    if !root.first: Rectangle { height: 1px; width: 100%; background: Theme.line; }
+    if !root.first && data.kind != "shortcut-options": Rectangle { height: 1px; width: 100%; background: Theme.line; }
 
     if data.kind == "item": HorizontalLayout {
         width: 100%;
@@ -1168,7 +1168,197 @@ component SpecRowView inherits VerticalLayout {
         }
     }
 
-    if data.kind != "item" && data.kind != "bar" && data.kind != "line" && data.kind != "detail" && data.kind != "hint" && data.kind != "error" && data.kind != "disclosure" && data.kind != "leftbutton" && data.kind != "chips" && data.kind != "tags" && data.kind != "provider" && data.kind != "place" && data.kind != "tagbutton" && data.kind != "user" && data.kind != "user-add" && data.kind != "empty" && data.kind != "volume" && data.kind != "multiline" && data.kind != "wifi-add": HorizontalLayout {
+    // A shortcut bind's top row, matching the shipping Keybinds card: the
+    // action title flexes to fill the row, the combination renders as kbd
+    // chips inside the capture button, and Remove sits beside it. The
+    // editing fields live behind the Options disclosure row that follows.
+    if data.kind == "shortcut-key": HorizontalLayout {
+        width: 100%;
+        padding-top: 10px;
+        padding-bottom: 0px;
+        padding-left: 2px;
+        padding-right: 2px;
+        spacing: 8px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            Text {
+                text: data.label;
+                font-family: Theme.body;
+                color: Theme.fg;
+                font-size: 13.5px;
+                horizontal-alignment: left;
+                wrap: word-wrap;
+                vertical-alignment: center;
+            }
+        }
+        Rectangle {
+            height: 32px;
+            border-radius: 10px;
+            background: Theme.surface-2;
+            border-width: 1px;
+            border-color: key-capture.has-focus ? Theme.accent-line : Theme.line;
+            HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 10px;
+                spacing: 4px;
+                alignment: center;
+                if key-capture.has-focus: Text {
+                    text: "Press a key";
+                    font-family: Theme.body;
+                    color: Theme.fg;
+                    font-size: 12.5px;
+                    vertical-alignment: center;
+                }
+                if !key-capture.has-focus && data.options.length == 0: Text {
+                    text: "Set shortcut";
+                    font-family: Theme.body;
+                    color: Theme.muted;
+                    font-size: 12.5px;
+                    vertical-alignment: center;
+                }
+                if !key-capture.has-focus && data.options.length > 0: HorizontalLayout {
+                    spacing: 4px;
+                    alignment: center;
+                    for chip-label[chip-index] in data.options: HorizontalLayout {
+                        spacing: 4px;
+                        alignment: center;
+                        if chip-index > 0: Text {
+                            text: "+";
+                            font-family: Theme.body;
+                            color: Theme.muted;
+                            font-size: 11px;
+                            opacity: 0.4;
+                            vertical-alignment: center;
+                        }
+                        Rectangle {
+                            height: 20px;
+                            border-radius: 6px;
+                            background: Theme.bg;
+                            border-width: 1px;
+                            border-color: Theme.line;
+                            HorizontalLayout {
+                                padding-left: 7px;
+                                padding-right: 7px;
+                                alignment: center;
+                                Text {
+                                    text: chip-label;
+                                    font-family: Theme.body;
+                                    color: Theme.muted;
+                                    font-size: 11px;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            key-capture := FocusScope {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: parent.height;
+                key-pressed(event) => {
+                    if event.text == Key.Escape {
+                        self.clear-focus();
+                        return accept;
+                    }
+                    if event.text == Key.Shift || event.text == Key.Control || event.text == Key.Alt || event.text == Key.Meta || event.text == Key.ShiftR || event.text == Key.ControlR || event.text == Key.MetaR {
+                        return accept;
+                    }
+                    let name = event.text == Key.Return ? "Return" : event.text == Key.Tab ? "Tab" : event.text == Key.Space ? "Space" : event.text == Key.Backspace ? "BackSpace" : event.text == Key.Delete ? "Delete" : event.text;
+                    self.clear-focus();
+                    root.act("capture:" + (event.modifiers.meta ? "SUPER " : "") + (event.modifiers.control ? "CTRL " : "") + (event.modifiers.alt ? "ALT " : "") + (event.modifiers.shift ? "SHIFT " : "") + name);
+                    return accept;
+                }
+            }
+            TouchArea {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: parent.height;
+                clicked => { key-capture.focus(); }
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 0;
+            alignment: center;
+            Rectangle {
+                height: 28px;
+                border-radius: 8px;
+                background: transparent;
+                border-width: 1px;
+                border-color: Theme.red;
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    alignment: center;
+                    Text {
+                        text: "Remove";
+                        font-family: Theme.body;
+                        color: Theme.red;
+                        font-size: 12.5px;
+                        vertical-alignment: center;
+                    }
+                }
+                TouchArea {
+                    x: 0px;
+                    y: 0px;
+                    width: parent.width;
+                    height: parent.height;
+                    clicked => {
+                        root.confirmation-id = data.id;
+                        root.confirming-action = true;
+                    }
+                }
+            }
+        }
+    }
+
+    // The bind card's Options summary: the shipping <details> line at
+    // 11.5px with a 4px gap above it, inside the same card as the top row
+    // (no separator line, which the row above already drew).
+    if data.kind == "shortcut-options": Rectangle {
+        width: 100%;
+        HorizontalLayout {
+            width: 100%;
+            padding-top: 4px;
+            padding-bottom: 10px;
+            padding-left: 2px;
+            spacing: 8px;
+            alignment: start;
+            VerticalLayout {
+                horizontal-stretch: 0;
+                alignment: center;
+                Path {
+                    width: 7px;
+                    height: 9px;
+                    viewbox-width: 1;
+                    viewbox-height: 1;
+                    commands: "M 0 0 L 1 0.5 L 0 1 Z";
+                    fill: Theme.faint;
+                }
+            }
+            Text {
+                text: data.label;
+                font-family: Theme.body;
+                color: Theme.faint;
+                font-size: 11.5px;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+                horizontal-alignment: left;
+            }
+        }
+        if data.action != "": TouchArea {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: parent.height;
+            clicked => { root.act("action"); }
+        }
+    }
+
+    if data.kind != "item" && data.kind != "bar" && data.kind != "line" && data.kind != "detail" && data.kind != "hint" && data.kind != "error" && data.kind != "disclosure" && data.kind != "leftbutton" && data.kind != "chips" && data.kind != "tags" && data.kind != "provider" && data.kind != "place" && data.kind != "tagbutton" && data.kind != "user" && data.kind != "user-add" && data.kind != "empty" && data.kind != "volume" && data.kind != "multiline" && data.kind != "wifi-add" && data.kind != "shortcut-key" && data.kind != "shortcut-options": HorizontalLayout {
         width: 100%;
         padding-top: 11px;
         padding-bottom: 11px;
@@ -1517,42 +1707,49 @@ component SpecRowView inherits VerticalLayout {
         }
     }
 
-    if data.kind == "disclosure": HorizontalLayout {
+    if data.kind == "disclosure": Rectangle {
         width: 100%;
-        padding-top: 10px;
-        padding-bottom: 10px;
-        padding-left: 2px;
-        spacing: 8px;
-        alignment: start;
-        VerticalLayout {
-            horizontal-stretch: 0;
-            alignment: center;
-            Path {
-                width: 7px;
-                height: 9px;
-                viewbox-width: 1;
-                viewbox-height: 1;
-                commands: "M 0 0 L 1 0.5 L 0 1 Z";
-                fill: Theme.muted;
+        HorizontalLayout {
+            width: 100%;
+            padding-top: 10px;
+            padding-bottom: 10px;
+            padding-left: 2px;
+            spacing: 8px;
+            alignment: start;
+            VerticalLayout {
+                horizontal-stretch: 0;
+                alignment: center;
+                Path {
+                    width: 7px;
+                    height: 9px;
+                    viewbox-width: 1;
+                    viewbox-height: 1;
+                    commands: "M 0 0 L 1 0.5 L 0 1 Z";
+                    fill: Theme.muted;
+                }
+            }
+            Text {
+                text: data.label;
+                font-family: Theme.body;
+                color: Theme.muted;
+                font-size: 13px;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+                horizontal-alignment: left;
+            }
+            if data.value != "": Text {
+                text: data.value;
+                font-family: Theme.body;
+                color: Theme.muted;
+                font-size: 12px;
+                vertical-alignment: center;
             }
         }
-        Text {
-            text: data.label;
-            font-family: Theme.body;
-            color: Theme.muted;
-            font-size: 13px;
-            vertical-alignment: center;
-            horizontal-stretch: 1;
-            horizontal-alignment: left;
-        }
-        if data.value != "": Text {
-            text: data.value;
-            font-family: Theme.body;
-            color: Theme.muted;
-            font-size: 12px;
-            vertical-alignment: center;
-        }
         if data.action != "": TouchArea {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: parent.height;
             clicked => { root.act("action"); }
         }
     }
