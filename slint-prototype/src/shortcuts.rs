@@ -10,6 +10,24 @@ use crate::pagedata::{button, group, row, Block, Row};
 static QUERY: Mutex<String> = Mutex::new(String::new());
 static CATEGORY: Mutex<String> = Mutex::new(String::new());
 static CONFLICT: Mutex<Option<Conflict>> = Mutex::new(None);
+// Bind signatures whose Options disclosure is expanded. Collapsed is the
+// default, matching the shipping app's closed <details> per bind.
+static OPTIONS_OPEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+fn options_open(id: &str) -> bool {
+    OPTIONS_OPEN.lock().unwrap().iter().any(|open| open == id)
+}
+
+fn toggle_options(id: &str) -> bool {
+    let mut open = OPTIONS_OPEN.lock().unwrap();
+    if let Some(position) = open.iter().position(|entry| entry == id) {
+        open.remove(position);
+        false
+    } else {
+        open.push(id.to_string());
+        true
+    }
+}
 const ACTION_NAMES: &[&str] = &[
     "exec",
     "close",
@@ -89,6 +107,79 @@ fn label(bind: &Value) -> &str {
         .and_then(Value::as_str)
         .or_else(|| bind.get("action").and_then(Value::as_str))
         .unwrap_or("Shortcut")
+}
+
+// Display names for Hyprland bind tokens, ported from
+// frontend/src/lib/keyDisplay.ts. Stored combos keep the exact tokens;
+// only the chip labels use this table.
+const KEY_LABELS: &[(&str, &str)] = &[
+    ("SUPER", "Super"),
+    ("CTRL", "Ctrl"),
+    ("ALT", "Alt"),
+    ("SHIFT", "Shift"),
+    ("comma", ","),
+    ("slash", "/"),
+    ("period", "."),
+    ("semicolon", ";"),
+    ("apostrophe", "'"),
+    ("bracketleft", "["),
+    ("bracketright", "]"),
+    ("minus", "-"),
+    ("equal", "="),
+    ("grave", "`"),
+    ("backslash", "\\"),
+    ("plus", "+"),
+    ("RETURN", "Enter"),
+    ("SPACE", "Space"),
+    ("ESCAPE", "Esc"),
+    ("TAB", "Tab"),
+    ("BACKSPACE", "Backspace"),
+    ("DELETE", "Delete"),
+    ("left", "Left"),
+    ("right", "Right"),
+    ("up", "Up"),
+    ("down", "Down"),
+    ("mouse:272", "Left click"),
+    ("mouse:273", "Right click"),
+    ("mouse_down", "Scroll down"),
+    ("mouse_up", "Scroll up"),
+    ("XF86AudioRaiseVolume", "Vol +"),
+    ("XF86AudioLowerVolume", "Vol -"),
+    ("XF86AudioMute", "Mute"),
+    ("XF86AudioMicMute", "Mic mute"),
+    ("XF86MonBrightnessUp", "Bright +"),
+    ("XF86MonBrightnessDown", "Bright -"),
+    ("XF86AudioNext", "Next"),
+    ("XF86AudioPrev", "Prev"),
+    ("XF86AudioPlay", "Play"),
+    ("XF86Calculator", "Calculator"),
+    ("Print", "Print"),
+];
+
+fn key_label(token: &str) -> String {
+    let trimmed = token.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if let Some((_, label)) = KEY_LABELS.iter().find(|(key, _)| *key == trimmed) {
+        return (*label).to_string();
+    }
+    let lowered = trimmed.to_ascii_lowercase();
+    KEY_LABELS
+        .iter()
+        .find(|(key, _)| key.to_ascii_lowercase() == lowered)
+        .map(|(_, label)| (*label).to_string())
+        .unwrap_or_else(|| trimmed.to_string())
+}
+
+/// The chip labels for a combination: one per modifier plus the key, in
+/// stored order. A combo without a key shows only its modifiers.
+fn combo_labels(mods: &[String], key: &str) -> Vec<String> {
+    mods.iter()
+        .map(|token| key_label(token))
+        .chain(std::iter::once(key_label(key)))
+        .filter(|label| !label.is_empty())
+        .collect()
 }
 
 fn signature(bind: &Value, path: &str, position: usize) -> String {
@@ -242,6 +333,12 @@ fn remove(root: &mut Value, pointer: &str) -> Result<(), String> {
 }
 
 pub fn action(id: &str, action: &str) -> Result<(), String> {
+    if let Some(signature) = id.strip_prefix("shortcut-options:") {
+        if action == "action" {
+            toggle_options(signature);
+        }
+        return Ok(());
+    }
     if id == "shortcut-search" {
         if let Some(text) = action.strip_prefix("input:") {
             *QUERY.lock().unwrap() = text.to_lowercase();
@@ -251,10 +348,8 @@ pub fn action(id: &str, action: &str) -> Result<(), String> {
     let mut root = load()?;
     if id == "shortcut-category" {
         if let Some(index) = index(action) {
-            *CATEGORY.lock().unwrap() = categories(&root)
-                .get(index)
-                .cloned()
-                .ok_or("Invalid category")?;
+            *CATEGORY.lock().unwrap() =
+                filter_groups().get(index).cloned().ok_or("Invalid group")?;
         }
         return Ok(());
     }
@@ -277,7 +372,14 @@ pub fn action(id: &str, action: &str) -> Result<(), String> {
         apply_combo(&mut root, &conflict.target, &conflict.key, conflict.mods)?;
         remove(&mut root, &other)?;
     } else if id == "shortcut-default" {
-        if let Some(text) = action.strip_prefix("input:") {
+        if let Some(picked) = index(action) {
+            let current = mod_list(root.get("default_mods")).join(", ");
+            let token = main_mod_options(&current)
+                .get(picked)
+                .cloned()
+                .ok_or("Choose a main modifier key")?;
+            root["default_mods"] = json!(parse_mods(&token)?);
+        } else if let Some(text) = action.strip_prefix("input:") {
             root["default_mods"] = json!(parse_mods(text)?);
         } else {
             return Ok(());
@@ -347,6 +449,15 @@ pub fn action(id: &str, action: &str) -> Result<(), String> {
         }
         root.pointer_mut(list).and_then(Value::as_array_mut).ok_or("Invalid shortcut list")?
             .push(json!({ "action":"exec", "label":name, "key":key, "mods":mods, "category":"apps", "command":command }));
+    } else if let Some(signature) = id
+        .strip_prefix("shortcut-key:")
+        .filter(|_| action == "confirmed")
+    {
+        // The chip row carries the Remove confirmation (the shipping app
+        // puts Remove on the bind's top row), so a confirmed removal
+        // arrives on the shortcut-key id rather than a separate row.
+        let reference = pointer(&root, signature)?;
+        remove(&mut root, reference)?;
     } else if let Some(id) = id.strip_prefix("shortcut-key:") {
         let captured = action.strip_prefix("capture:");
         let raw = captured
@@ -629,21 +740,55 @@ fn action_options(bind: &Value, id: &str) -> Vec<Row> {
     rows
 }
 
-fn categories(root: &Value) -> Vec<String> {
-    let mut categories = std::collections::BTreeSet::new();
-    for (path, _) in groups(root) {
-        for bind in root
-            .pointer(&path)
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-        {
-            if let Some(category) = bind.get("category").and_then(Value::as_str) {
-                categories.insert(category.to_string());
-            }
+/// The Find a shortcut group filter, matching the shipping app's
+/// groupOf: media commands first, then exec binds, then everything else.
+/// The empty first entry is the all-groups choice.
+fn filter_groups() -> Vec<String> {
+    vec![
+        String::new(),
+        "Applications".into(),
+        "Windows".into(),
+        "Media".into(),
+    ]
+}
+
+fn group_of(bind: &Value) -> &'static str {
+    let command = bind.get("command").and_then(Value::as_str).unwrap_or("");
+    if ["wpctl", "playerctl", "brightnessctl"]
+        .iter()
+        .any(|tool| command.contains(tool))
+    {
+        "Media"
+    } else if bind.get("action").and_then(Value::as_str) == Some("exec") {
+        "Applications"
+    } else {
+        "Windows"
+    }
+}
+
+/// The main modifier choices, matching the shipping SelectField: the
+/// configured value first, then the fixed alternatives, deduplicated.
+fn main_mod_options(current: &str) -> Vec<String> {
+    let mut options: Vec<String> = Vec::new();
+    for token in [current, "SUPER", "ALT", "CTRL", "SUPER, SHIFT"] {
+        if !token.is_empty() && !options.iter().any(|option| option == token) {
+            options.push(token.to_string());
         }
     }
-    std::iter::once(String::new()).chain(categories).collect()
+    options
+}
+
+fn main_mod_labels(options: &[String]) -> Vec<String> {
+    options
+        .iter()
+        .map(|token| match token.as_str() {
+            "SUPER" => "Super".to_string(),
+            "ALT" => "Alt".to_string(),
+            "CTRL" => "Ctrl".to_string(),
+            "SUPER, SHIFT" => "Super + Shift".to_string(),
+            other => other.to_string(),
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -686,6 +831,103 @@ fn capture_maps_produced_characters_shifted_symbols_and_unicode() {
     // Function keys arrive as private-use characters from the toolkit.
     assert_eq!(captured_key_name("\u{f708}", false).unwrap(), "F5");
     assert!(captured_key_name("", false).is_err());
+}
+
+#[test]
+fn combo_labels_match_the_svelte_key_display_table() {
+    assert_eq!(
+        combo_labels(&["SUPER".into()], "B"),
+        vec!["Super".to_string(), "B".to_string()]
+    );
+    assert_eq!(
+        combo_labels(&["CTRL".into(), "SHIFT".into()], "comma"),
+        vec!["Ctrl".to_string(), "Shift".to_string(), ",".to_string()]
+    );
+    // Casing disagreements between capture and stored binds resolve to the
+    // same display label, and an empty key shows only the modifiers.
+    assert_eq!(combo_labels(&[], "return"), vec!["Enter".to_string()]);
+    assert_eq!(
+        combo_labels(&["SUPER".into()], ""),
+        vec!["Super".to_string()]
+    );
+    assert_eq!(
+        combo_labels(&[], "XF86AudioRaiseVolume"),
+        vec!["Vol +".to_string()]
+    );
+    assert_eq!(
+        combo_labels(&[], "mouse:272"),
+        vec!["Left click".to_string()]
+    );
+    assert!(combo_labels(&[], "").is_empty());
+}
+
+#[test]
+fn group_of_matches_the_svelte_find_filter() {
+    assert_eq!(
+        group_of(
+            &json!({"action": "exec", "command": "wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%+"})
+        ),
+        "Media"
+    );
+    assert_eq!(
+        group_of(&json!({"action": "exec", "command": "brightnessctl s 5%+"})),
+        "Media"
+    );
+    assert_eq!(
+        group_of(&json!({"action": "exec", "command": "kitty"})),
+        "Applications"
+    );
+    assert_eq!(group_of(&json!({"action": "close"})), "Windows");
+    assert_eq!(
+        filter_groups(),
+        vec![
+            String::new(),
+            "Applications".to_string(),
+            "Windows".to_string(),
+            "Media".to_string()
+        ]
+    );
+}
+
+#[test]
+fn main_mod_options_put_the_configured_value_first() {
+    assert_eq!(
+        main_mod_options("SUPER"),
+        vec![
+            "SUPER".to_string(),
+            "ALT".to_string(),
+            "CTRL".to_string(),
+            "SUPER, SHIFT".to_string()
+        ]
+    );
+    assert_eq!(
+        main_mod_options("SUPER, SHIFT")[0],
+        "SUPER, SHIFT".to_string()
+    );
+    assert_eq!(
+        main_mod_labels(&main_mod_options("SUPER")),
+        vec![
+            "Super".to_string(),
+            "Alt".to_string(),
+            "Ctrl".to_string(),
+            "Super + Shift".to_string()
+        ]
+    );
+    assert_eq!(
+        main_mod_options("")[0],
+        "SUPER".to_string(),
+        "an empty configured value drops out like the shipping select"
+    );
+}
+
+#[test]
+fn options_disclosure_toggles_per_bind_signature() {
+    let id = "/bindings/99999@options-toggle-test";
+    assert!(!options_open(id));
+    assert!(toggle_options(id));
+    assert!(options_open(id));
+    assert!(!toggle_options(id));
+    assert!(!options_open(id));
 }
 
 #[test]
@@ -759,70 +1001,45 @@ fn detecting_a_conflict_never_overwrites_the_original_binding() {
 }
 
 pub fn blocks() -> Vec<Block> {
-    let mut header = group("Shortcuts");
+    let mut find = group("Find a shortcut");
     let root = match load() {
         Ok(root) => root,
         Err(error) => {
-            header
-                .rows
+            find.rows
                 .push(row("hint", &format!("Couldn't read shortcuts: {error}")));
-            return vec![header];
+            return vec![find];
         }
     };
     let query = QUERY.lock().unwrap().clone();
     let category = CATEGORY.lock().unwrap().clone();
-    let categories = categories(&root);
-    header.rows.extend([
+    let filter = filter_groups();
+    find.rows.extend([
         Row {
             kind: "input".into(),
             value: query.clone(),
-            ..button("shortcut-search", "Search shortcuts", "Search")
+            ..button("shortcut-search", "Search shortcuts", "")
         },
         Row {
             kind: "choice".into(),
-            selected: categories
+            selected: filter
                 .iter()
                 .position(|choice| *choice == category)
                 .unwrap_or(0) as i32,
-            options: categories
+            options: filter
                 .into_iter()
-                .map(|category| {
-                    if category.is_empty() {
-                        "All categories".into()
+                .map(|group_name| {
+                    if group_name.is_empty() {
+                        "All shortcuts".into()
                     } else {
-                        category
+                        group_name
                     }
                 })
                 .collect(),
-            ..button("shortcut-category", "Category", "")
-        },
-        Row {
-            kind: "input".into(),
-            value: mod_list(root.get("default_mods")).join(" + "),
-            hint: "Used when a shortcut has no explicit modifiers.".into(),
-            ..button("shortcut-default", "Main modifier key", "Save")
+            ..button("shortcut-category", "Group", "")
         },
     ]);
-    if multi(&root) {
-        let options = layouts(&root);
-        if !options.is_empty() {
-            header.rows.push(Row {
-                kind: "choice".into(),
-                selected: options
-                    .iter()
-                    .position(|name| Some(name.as_str()) == root["active_layout"].as_str())
-                    .map_or(-1, |index| index as i32),
-                options,
-                ..button("shortcut-active", "Active layout", "")
-            });
-        }
-        header.rows.push(Row {
-            kind: "input".into(),
-            ..button("shortcut-layout-add", "New layout name", "Add layout")
-        });
-    }
     if let Some(conflict) = CONFLICT.lock().unwrap().as_ref() {
-        header.rows.extend([
+        find.rows.extend([
             Row {
                 kind: "line".into(),
                 tag: "confirm-explicit".into(),
@@ -843,7 +1060,48 @@ pub fn blocks() -> Vec<Block> {
             ),
         ]);
     }
-    let mut result = vec![header];
+    let mut result = vec![find];
+    // Defaults on the flat schema, Layout on named schemas: the shipping
+    // app keeps the main modifier choice in its own group under a hint.
+    let is_multi = multi(&root);
+    let mut defaults = group(if is_multi { "Layout" } else { "Defaults" });
+    defaults.hint = "Click a shortcut, then press the keys you want.".into();
+    if is_multi {
+        let options = layouts(&root);
+        if !options.is_empty() {
+            defaults.rows.push(Row {
+                kind: "choice".into(),
+                selected: options
+                    .iter()
+                    .position(|name| Some(name.as_str()) == root["active_layout"].as_str())
+                    .map_or(-1, |index| index as i32),
+                options,
+                ..button("shortcut-active", "Active layout", "")
+            });
+        }
+    }
+    let current_mods = mod_list(root.get("default_mods")).join(", ");
+    let mod_options = main_mod_options(&current_mods);
+    let mod_selected = mod_options
+        .iter()
+        .position(|option| *option == current_mods)
+        .unwrap_or(0) as i32;
+    defaults.rows.push(Row {
+        kind: "choice".into(),
+        selected: mod_selected,
+        options: main_mod_labels(&mod_options),
+        hint: "Used by every shortcut that doesn't name its own.".into(),
+        ..button("shortcut-default", "Main modifier key", "")
+    });
+    result.push(defaults);
+    if is_multi {
+        let mut add_layout = group("Add layout");
+        add_layout.rows.push(Row {
+            kind: "input".into(),
+            ..button("shortcut-layout-add", "New layout name", "Add layout")
+        });
+        result.push(add_layout);
+    }
     for (list, name) in groups(&root) {
         let mut group = group(&name);
         if let Some(layout) = name.strip_prefix("Layout: ") {
@@ -867,8 +1125,7 @@ pub fn blocks() -> Vec<Block> {
         {
             let key = bind.get("key").and_then(Value::as_str).unwrap_or_default();
             if !bind.to_string().to_lowercase().contains(&query)
-                || (!category.is_empty()
-                    && bind.get("category").and_then(Value::as_str) != Some(&category))
+                || (!category.is_empty() && group_of(bind) != category)
             {
                 continue;
             }
@@ -878,14 +1135,31 @@ pub fn blocks() -> Vec<Block> {
             };
             fields.remove("mods");
             fields.remove("key");
-            group.rows.extend([
-                Row {
-                    kind: "shortcut-key".into(),
-                    hint: "Capture a combination or enter a Hyprland key name.".into(),
-                    value: key.into(),
-                    ..button(&format!("shortcut-key:{id}"), label(bind), "Set key")
-                },
-                Row {
+            // The shipping bind card: the title and the key combination as
+            // chips on one top row, Remove beside them, then the editing
+            // fields behind a collapsed Options summary. A bind without
+            // explicit mods displays the default mods, because that is the
+            // combination that actually fires.
+            let effective_mods = if bind.get("mods").is_some() {
+                mod_list(bind.get("mods"))
+            } else {
+                mod_list(root.get("default_mods"))
+            };
+            group.rows.push(Row {
+                kind: "shortcut-key".into(),
+                detail: format!("Remove shortcut for {}?", label(bind)),
+                options: combo_labels(&effective_mods, key),
+                tag: "confirm-explicit".into(),
+                value: key.into(),
+                ..button(&format!("shortcut-key:{id}"), label(bind), "Remove")
+            });
+            group.rows.push(Row {
+                kind: "shortcut-options".into(),
+                action: "action".into(),
+                ..button(&format!("shortcut-options:{id}"), "Options", "")
+            });
+            if options_open(&id) {
+                group.rows.push(Row {
                     kind: "input".into(),
                     value: if bind.get("mods").is_some() {
                         mod_list(bind.get("mods")).join(" + ")
@@ -894,8 +1168,9 @@ pub fn blocks() -> Vec<Block> {
                     },
                     hint: "Default inherits the main modifier. Empty means no modifiers.".into(),
                     ..button(&format!("shortcut-mods:{id}"), "Modifiers", "Save")
-                },
-                Row {
+                });
+                group.rows.extend(action_options(bind, &id));
+                group.rows.push(Row {
                     kind: "multiline".into(),
                     value: serde_json::to_string_pretty(&fields).unwrap_or_default(),
                     tag: "shortcut".into(),
@@ -904,18 +1179,8 @@ pub fn blocks() -> Vec<Block> {
                         "Action and options",
                         "Save action",
                     )
-                },
-                Row {
-                    kind: "line".into(),
-                    tag: "confirm-explicit".into(),
-                    detail: format!("Remove shortcut for {}?", label(bind)),
-                    ..button(&format!("shortcut-remove:{id}"), "Shortcut", "Remove")
-                },
-            ]);
-            let position = group.rows.len() - 2;
-            group
-                .rows
-                .splice(position..position, action_options(bind, &id));
+                });
+            }
         }
         group.rows.push(Row {
             kind: "input".into(),
