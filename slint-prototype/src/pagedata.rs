@@ -7293,14 +7293,13 @@ fn memory() -> Page {
         "Named setups that fill in the settings below. You can still change anything afterwards."
             .into();
     start.rows = vec![Row {
-        kind: "seg".into(),
+        kind: "buttons".into(),
         id: "profile".into(),
         label: "Profile".into(),
         hint: "Monitor watches only. The other two act automatically with different caution."
             .into(),
         options: vec!["Monitor".into(), "Desktop".into(), "Headless server".into()],
         selected: memory_profile_index(&cfg),
-        tag: "plain".into(),
         ..Row::default()
     }];
     p = p.push(start);
@@ -7352,18 +7351,40 @@ fn memory() -> Page {
 
     let mut backends = group("Model backends");
     backends.hint = "Extra programs the daemon may ask to release memory. Each one only watches the workload scope you name.".into();
-    for provider in &cfg.providers {
+    for (index, provider) in cfg.providers.iter().enumerate() {
+        let reload_note = match provider.kind.as_str() {
+            "ollama" => " Release keeps the model unloaded until something asks for it; the next request pays a cold load.",
+            // The shipping app keys this table by the stored kind value
+            // and daemon configs store llama_cpp, not its llamacpp key,
+            // so that backend shows no note there; match that lookup.
+            "llamacpp" => " Unload drops the model; the router reloads it on the next request.",
+            "vllm" => " Sleep keeps weights staged and wakes faster than a cold load.",
+            "breadsearch" => " Unload drops the embedding session; the next search reloads it on demand.",
+            "hook" => " Release and reload mean whatever the hook program does.",
+            _ => "",
+        };
         backends.rows.push(Row {
             kind: "provider".into(),
             id: format!("provider:{}", provider.name),
-            label: provider.name.clone(),
-            hint: provider.url.clone(),
+            label: if provider.name.is_empty() {
+                format!("Backend {}", index + 1)
+            } else {
+                provider.name.clone()
+            },
+            hint: format!("{}{}", provider.url, reload_note),
             value: provider.url.clone(),
             detail: provider.scope.clone(),
             tag: provider.name.clone(),
             action: "Remove".into(),
             checked: provider.allow_automation,
-            options: vec![provider.kind.clone()],
+            options: vec![match provider.kind.as_str() {
+                "llama_cpp" | "llamacpp" => "llama.cpp".into(),
+                "ollama" => "Ollama".into(),
+                "vllm" => "vLLM".into(),
+                "breadsearch" => "Breadsearch".into(),
+                "hook" => "Custom hook".into(),
+                other => other.to_string(),
+            }],
             ..Row::default()
         });
     }
@@ -7722,10 +7743,16 @@ fn parse_i64(action: &str, min: i64, max: i64, unit: &str) -> Result<i64, String
 }
 
 fn desktop_action(id: &str, action: &str) -> Result<(), String> {
+    if action == "action" && id.starts_with("box-edit:") {
+        let open = disclosure_open(id, false);
+        disclosure_state().lock().unwrap().insert(id.into(), !open);
+        return Ok(());
+    }
     if action == "action"
         && matches!(
             id,
             "bar-shape"
+                | "box-more"
                 | "css"
                 | "shot-advanced"
                 | "notes-advanced"
@@ -7820,11 +7847,11 @@ fn desktop_action(id: &str, action: &str) -> Result<(), String> {
             "workspace-size" => style.workspace_font_size = number.round().clamp(8.0, 40.0) as u32,
             "inactive" => style.workspace_inactive_opacity = number.clamp(0.0, 1.0),
             "bar-radius" => style.bar_border_radius = number.round().clamp(0.0, 40.0) as u32,
-            "bar-padding" => style.bar_padding = number.round().clamp(0.0, 32.0) as u32,
+            "bar-padding" => style.bar_padding = number.round().clamp(0.0, 40.0) as u32,
             "stat-gap" => style.stat_gap = number.round().clamp(0.0, 40.0) as u32,
-            "tray-icon" => style.tray_icon_size = number.round().clamp(12.0, 40.0) as u32,
+            "tray-icon" => style.tray_icon_size = number.round().clamp(8.0, 32.0) as u32,
             "notif-radius" => {
-                style.notification_border_radius = number.round().clamp(0.0, 32.0) as u32
+                style.notification_border_radius = number.round().clamp(0.0, 24.0) as u32
             }
             _ => return Ok(()),
         }
@@ -7862,6 +7889,31 @@ fn desktop_action(id: &str, action: &str) -> Result<(), String> {
     }
     if id == "shot-now" && action == "action" {
         return crate::breadshot::region_to_clipboard();
+    }
+    if id == "shot-keyboard" && action == "action2" {
+        return crate::breadshot::region_to_clipboard();
+    }
+    if id == "shot-timeout" {
+        if let Some(picked) = action
+            .strip_prefix("seg:")
+            .and_then(|v| v.parse::<usize>().ok())
+        {
+            let mut cfg = crate::breadshot::load();
+            let mut timeouts = vec![2000, 3000, 5000, 10000];
+            if !timeouts.contains(&cfg.notif_timeout) {
+                timeouts.push(cfg.notif_timeout);
+            }
+            timeouts.sort_unstable();
+            let ms = timeouts
+                .get(picked)
+                .cloned()
+                .ok_or("Choose a notification duration")?;
+            cfg.notif_timeout = ms;
+            return crate::breadshot::save(&cfg);
+        }
+    }
+    if id == "box-service" && action == "action2" {
+        return crate::service::open_logs("breadbox-sync.service");
     }
     if id == "help-login" && action == "toggle" {
         let rows = autostart_rows();
@@ -8088,6 +8140,29 @@ fn service_active(unit: &str) -> bool {
         .output()
         .map(|out| out.status.success())
         .unwrap_or(false)
+}
+
+/// The shipping ServiceControl summary line: running state plus whether
+/// the unit starts at login. Enabled is read from the wants symlink as
+/// well as systemctl, so it stays correct where the user bus is absent.
+fn service_summary(unit: &str) -> String {
+    let active = service_active(unit);
+    let config = crate::config::config_dir();
+    let enabled = ["default.target.wants", "multi-user.target.wants"]
+        .iter()
+        .any(|dir| config.join(format!("systemd/user/{dir}/{unit}")).exists())
+        || crate::service::status(unit)
+            .map(|s| s.enabled)
+            .unwrap_or(false);
+    format!(
+        "{} \u{00b7} {}",
+        if active { "Running" } else { "Stopped" },
+        if enabled {
+            "starts at login"
+        } else {
+            "doesn't start at login"
+        }
+    )
 }
 
 fn systemctl_user(verb: &str, unit: &str) -> Result<(), String> {
@@ -9319,7 +9394,7 @@ fn desktop() -> Page {
         Row {
             kind: "slider".into(),
             id: "bar-radius".into(),
-            label: "Bar corner radius".into(),
+            label: "Corner rounding".into(),
             value: format!("{} px", bar_style.bar_border_radius),
             amount: bar_style.bar_border_radius as f32,
             min: 0.0,
@@ -9329,17 +9404,17 @@ fn desktop() -> Page {
         Row {
             kind: "slider".into(),
             id: "bar-padding".into(),
-            label: "Bar padding".into(),
+            label: "Inner padding".into(),
             value: format!("{} px", bar_style.bar_padding),
             amount: bar_style.bar_padding as f32,
             min: 0.0,
-            max: 32.0,
+            max: 40.0,
             ..Row::default()
         },
         Row {
             kind: "slider".into(),
             id: "stat-gap".into(),
-            label: "Space between status items".into(),
+            label: "Gap between status items".into(),
             value: format!("{} px", bar_style.stat_gap),
             amount: bar_style.stat_gap as f32,
             min: 0.0,
@@ -9349,21 +9424,21 @@ fn desktop() -> Page {
         Row {
             kind: "slider".into(),
             id: "tray-icon".into(),
-            label: "Status icon size".into(),
+            label: "Tray icon size".into(),
             value: format!("{} px", bar_style.tray_icon_size),
             amount: bar_style.tray_icon_size as f32,
-            min: 12.0,
-            max: 40.0,
+            min: 8.0,
+            max: 32.0,
             ..Row::default()
         },
         Row {
             kind: "slider".into(),
             id: "notif-radius".into(),
-            label: "Notification corner radius".into(),
+            label: "Notification corner rounding".into(),
             value: format!("{} px", bar_style.notification_border_radius),
             amount: bar_style.notification_border_radius as f32,
             min: 0.0,
-            max: 32.0,
+            max: 24.0,
             ..Row::default()
         },
     ];
@@ -9387,32 +9462,38 @@ fn desktop() -> Page {
 
     let contexts = crate::breadbox::load();
     let mut launcher = group("Launcher");
-    launcher.hint =
-        "Apps and categories the launcher lists first. Separate them with commas.".into();
-    if contexts.is_empty() {
-        launcher.rows.push(Row {
-            kind: "input".into(),
-            id: "box:default".into(),
-            label: "Shown first".into(),
-            hint: "Nothing yet".into(),
-            value: String::new(),
-            action: "Save".into(),
-            ..Row::default()
-        });
-    }
-    for ctx in &contexts {
-        launcher.rows.push(Row {
-            kind: "input".into(),
-            id: format!("box:{}", ctx.name),
+    launcher.hint = "Apps and categories the launcher lists first.".into();
+    let shown_first = |ctx: &crate::breadbox::Context| -> Row {
+        Row {
+            kind: "line".into(),
+            id: format!("box-edit:{}", ctx.name),
             label: if ctx.name == "default" {
                 "Shown first".into()
             } else {
                 format!("Shown first in {}", ctx.name)
             },
-            value: ctx.priority.join(", "),
-            action: "Save".into(),
+            hint: if ctx.priority.is_empty() {
+                "Nothing yet".into()
+            } else {
+                ctx.priority.join(", ")
+            },
+            action: "Edit".into(),
             ..Row::default()
-        });
+        }
+    };
+    if contexts.is_empty() {
+        launcher.rows.push(shown_first(&crate::breadbox::Context {
+            name: "default".into(),
+            priority: Vec::new(),
+        }));
+    }
+    for ctx in &contexts {
+        launcher.rows.push(shown_first(ctx));
+    }
+    for ctx in &contexts {
+        if !disclosure_open(&format!("box-edit:{}", ctx.name), false) {
+            continue;
+        }
         if ctx.name != "default" {
             launcher.rows.push(Row {
                 kind: "input".into(),
@@ -9422,6 +9503,17 @@ fn desktop() -> Page {
                 action: "Save".into(),
                 ..Row::default()
             });
+        }
+        launcher.rows.push(Row {
+            kind: "input".into(),
+            id: format!("box:{}", ctx.name),
+            label: "Apps and categories".into(),
+            hint: "App names or categories, in order, separated by commas.".into(),
+            value: ctx.priority.join(", "),
+            action: "Save".into(),
+            ..Row::default()
+        });
+        if ctx.name != "default" {
             launcher.rows.push(Row {
                 kind: "line".into(),
                 id: format!("box-remove:{}", ctx.name),
@@ -9431,46 +9523,70 @@ fn desktop() -> Page {
             });
         }
     }
-    launcher.rows.push(Row {
-        kind: "leftbutton".into(),
-        id: "box-add".into(),
-        action: "Add another list".into(),
-        ..Row::default()
-    });
-    launcher.rows.push(Row {
-        kind: "line".into(),
-        id: "box-service".into(),
-        label: "Launcher app list sync".into(),
-        hint: if service_active("breadbox-sync.service") {
-            "Running.".into()
-        } else {
-            "Stopped.".into()
-        },
-        action: if service_active("breadbox-sync.service") {
-            "Stop".into()
-        } else {
-            "Start".into()
-        },
-        ..Row::default()
-    });
-    launcher.rows.extend([
-        button("box-restart", "Launcher app list sync", "Restart"),
-        button("box-logs", "Launcher app list sync", "Logs"),
-    ]);
+    if contexts.is_empty() && disclosure_open("box-edit:default", false) {
+        launcher.rows.push(Row {
+            kind: "input".into(),
+            id: "box:default".into(),
+            label: "Apps and categories".into(),
+            hint: "App names or categories, in order, separated by commas.".into(),
+            value: String::new(),
+            action: "Save".into(),
+            ..Row::default()
+        });
+    }
+    launcher.rows.push(disclosure_row("box-more", "More"));
+    if disclosure_open("box-more", false) {
+        launcher.rows.push(Row {
+            kind: "line".into(),
+            id: "box-add".into(),
+            label: "Another list".into(),
+            hint: "A separate list for a launcher context, if your setup switches between them."
+                .into(),
+            action: "Add".into(),
+            ..Row::default()
+        });
+        let sync_active = service_active("breadbox-sync.service");
+        launcher.rows.push(Row {
+            kind: "line".into(),
+            id: "box-service".into(),
+            label: "Launcher app list sync".into(),
+            hint: service_summary("breadbox-sync.service"),
+            action: if sync_active {
+                "Stop".into()
+            } else {
+                "Start".into()
+            },
+            value: "Logs".into(),
+            ..Row::default()
+        });
+        if sync_active {
+            launcher
+                .rows
+                .push(button("box-restart", "Launcher app list sync", "Restart"));
+        }
+        launcher.rows.push(row(
+            "hint",
+            "Changes here save straight away. Restart it to pick them up.",
+        ));
+    }
     p = p.push(launcher);
 
     let mut shots = group("Screenshots");
     let shot = crate::breadshot::load();
+    let binds = crate::breadshot::binds();
     shots.rows = vec![
         Row {
-            kind: "input".into(),
-            id: "shot-dir".into(),
+            kind: "line".into(),
+            id: "shot-browse".into(),
             label: "Save to".into(),
-            value: shot.save_dir.clone(),
-            action: "Save".into(),
+            hint: if shot.save_dir.is_empty() {
+                "~/Pictures/Screenshots".into()
+            } else {
+                shot.save_dir.clone()
+            },
+            action: "Change".into(),
             ..Row::default()
         },
-        button("shot-browse", "Screenshot folder", "Browse"),
         toggle(
             "shot-notify",
             "Show a notification",
@@ -9484,14 +9600,49 @@ fn desktop() -> Page {
             shot.freeze,
         ),
         Row {
-            kind: "input".into(),
-            id: "shot-timeout".into(),
-            label: "Notification stays for (ms)".into(),
-            value: shot.notif_timeout.to_string(),
-            action: "Save".into(),
+            kind: "line".into(),
+            id: "shot-keyboard".into(),
+            label: "Shortcuts".into(),
+            hint: if binds.is_empty() {
+                "Change them in Keyboard.".into()
+            } else {
+                format!("{} set up. Change them in Keyboard.", binds.len())
+            },
+            action: "open:keyboard".into(),
+            value: "Take one now".into(),
             ..Row::default()
         },
-        Row {
+    ];
+    desktop_disclosure(&mut shots.rows, 4, "shot-advanced", "Advanced");
+    if disclosure_open("shot-advanced", false) {
+        if !shot.silent {
+            let mut timeouts = vec![2000, 3000, 5000, 10000];
+            if !timeouts.contains(&shot.notif_timeout) {
+                timeouts.push(shot.notif_timeout);
+            }
+            timeouts.sort_unstable();
+            shots.rows.push(Row {
+                kind: "choice".into(),
+                id: "shot-timeout".into(),
+                label: "Notification stays for".into(),
+                options: timeouts
+                    .iter()
+                    .map(|ms| {
+                        if *ms % 1000 == 0 {
+                            format!("{} seconds", *ms / 1000)
+                        } else {
+                            format!("{} seconds", *ms as f64 / 1000.0)
+                        }
+                    })
+                    .collect(),
+                selected: timeouts
+                    .iter()
+                    .position(|ms| *ms == shot.notif_timeout)
+                    .unwrap_or(0) as i32,
+                ..Row::default()
+            });
+        }
+        shots.rows.push(Row {
             kind: "input".into(),
             id: "shot-format".into(),
             label: "File name".into(),
@@ -9501,36 +9652,16 @@ fn desktop() -> Page {
             value: shot.date_format.clone(),
             action: "Save".into(),
             ..Row::default()
-        },
-        Row {
-            kind: "line".into(),
-            id: "shot-now".into(),
-            label: "Take a screenshot".into(),
-            hint: "Select a region and copy it to the clipboard.".into(),
-            action: "Take one".into(),
-            ..Row::default()
-        },
-    ];
-    // Keep the screenshot and Keyboard entry points visible above Advanced.
-    let take = shots.rows.pop().unwrap();
-    shots.rows.insert(4, take);
-    shots.rows.insert(
-        5,
-        button(
-            "shot-keyboard",
-            "Edit screenshot shortcuts in Keyboard",
-            "open:keyboard",
-        ),
-    );
-    desktop_disclosure(&mut shots.rows, 6, "shot-advanced", "Advanced");
-    for (shortcut, command) in crate::breadshot::binds() {
-        shots.rows.push(Row {
-            kind: "value".into(),
-            id: format!("shot-bind:{shortcut}"),
-            label: shortcut,
-            value: command,
-            ..Row::default()
         });
+        for (shortcut, command) in &binds {
+            shots.rows.push(Row {
+                kind: "value".into(),
+                id: format!("shot-bind:{shortcut}"),
+                label: shortcut.clone(),
+                value: command.clone(),
+                ..Row::default()
+            });
+        }
     }
     p = p.push(shots);
 
@@ -9548,11 +9679,7 @@ fn desktop() -> Page {
             kind: "line".into(),
             id: "clip-service".into(),
             label: "Keep clipboard history".into(),
-            hint: if service_active("breadclipd.service") {
-                "Running.".into()
-            } else {
-                "Stopped. Start it to keep what you copy.".into()
-            },
+            hint: service_summary("breadclipd.service"),
             action: if service_active("breadclipd.service") {
                 "Stop".into()
             } else {
