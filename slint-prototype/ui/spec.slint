@@ -1,0 +1,1709 @@
+// Generic renderer for pages built from the shipping app's shared pieces:
+// ViewScaffold, Group, Row, Switch, SelectField, SliderField, ui-item,
+// dev-card, hero-card and chips. The page data comes from src/pagedata.rs.
+
+import { Theme, PageTitle, Lede, GroupBox, SettingRow, PillButton, Toggle, AccentSlider, VectorIcon } from "theme.slint";
+import { ComboBox, TextEdit } from "std-widgets.slint";
+
+export struct SpecRow {
+    kind: string,
+    id: string,
+    label: string,
+    hint: string,
+    value: string,
+    detail: string,
+    icon: string,
+    action: string,
+    tag: string,
+    avatar: string,
+    badges: [string],
+    chip-icons: [string],
+    checked: bool,
+    primary: bool,
+    enabled: bool,
+    amount: float,
+    min: float,
+    max: float,
+    options: [string],
+    selected: int,
+}
+
+export struct SpecBlock {
+    kind: string,
+    title: string,
+    hint: string,
+    icon: string,
+    value: string,
+    action: string,
+    tag: string,
+    on: bool,
+    primary: bool,
+    amount: float,
+    chart: string,
+    chart-area: string,
+    arc: string,
+    action-icon: string,
+    chip-icons: [string],
+    rows: [SpecRow],
+    chips: [string],
+    chip: int,
+}
+
+// Native <select> look with the shipping field's auto width:
+// min-width 22ch, padding 6px 10px, radius 10, background --bg, no border.
+component SelectControl inherits Rectangle {
+    in property <string> text;
+    in property <bool> enabled: true;
+    callback clicked();
+    height: 40px;
+    width: max(128px, label.preferred-width + 58px);
+    border-radius: 10px;
+    background: Theme.bg;
+    opacity: enabled ? 1 : 0.5;
+    label := Text {
+        x: 11px;
+        y: (parent.height - self.height) / 2;
+        text: root.text;
+        font-family: Theme.body;
+        color: Theme.fg;
+        font-size: 13.5px;
+        vertical-alignment: center;
+    }
+    VectorIcon {
+        x: parent.width - 22px;
+        y: (parent.height - self.height) / 2;
+        icon-size: 12px;
+        commands: "M6 9 L12 15 L18 9";
+        tint: Theme.fg;
+    }
+    TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
+}
+
+component SegControl inherits Rectangle {
+    in property <[string]> options;
+    in property <int> selected: 0;
+    in property <bool> accent: true;
+    callback picked(int);
+    height: 32px;
+    border-radius: 10px;
+    background: Theme.surface-2;
+    HorizontalLayout {
+        padding: 3px;
+        spacing: 2px;
+        for option[index] in root.options: Rectangle {
+            border-radius: 8px;
+            background: index == root.selected ? (root.accent ? Theme.accent-soft : Theme.surface) : transparent;
+            border-width: index == root.selected && root.accent ? 1px : 0px;
+            border-color: Theme.accent-line;
+            HorizontalLayout {
+                padding-left: 11px;
+                padding-right: 11px;
+                alignment: center;
+                Text {
+                    text: option;
+                    font-family: Theme.body;
+                    font-size: 12.5px;
+                    color: index == root.selected ? Theme.fg : Theme.muted;
+                    vertical-alignment: center;
+                }
+            }
+            TouchArea { clicked => { root.picked(index); } }
+        }
+    }
+}
+
+component CheckBox inherits Rectangle {
+    in property <bool> checked;
+    callback toggled(bool);
+    width: 20px;
+    height: 20px;
+    border-radius: 5px;
+    background: root.checked ? #2f6fb3 : Theme.surface-2;
+    border-width: 1px;
+    border-color: root.checked ? transparent : Theme.line;
+    if root.checked: VerticalLayout {
+        alignment: center;
+        HorizontalLayout {
+            alignment: center;
+            VectorIcon { icon-size: 14px; commands: "M20 6 L9 17 L4 12"; tint: #ffffff; }
+        }
+    }
+    TouchArea { clicked => { root.toggled(!root.checked); } }
+}
+
+component InputBox inherits Rectangle {
+    in-out property <string> text;
+    in property <string> placeholder;
+    in property <bool> secret: false;
+    in property <length> box-width: 150px;
+    callback accepted(string);
+    callback edited(string);
+    height: 34px;
+    width: box-width;
+    border-radius: 9px;
+    background: Theme.bg;
+    border-width: 1px;
+    border-color: Theme.line;
+    TextInput {
+        x: 10px;
+        y: 0;
+        width: parent.width - 20px;
+        height: 100%;
+        text <=> root.text;
+        input-type: root.secret ? InputType.password : InputType.text;
+        font-family: Theme.body;
+        color: Theme.fg;
+        font-size: 13px;
+        vertical-alignment: center;
+        single-line: true;
+        accepted => { root.accepted(root.text); }
+        edited => { root.edited(root.text); }
+    }
+    if root.text == "" && root.placeholder != "": Text {
+        x: 11px;
+        y: 0;
+        height: 100%;
+        text: root.placeholder;
+        font-family: Theme.body;
+        color: Theme.faint;
+        font-size: 13px;
+        vertical-alignment: center;
+    }
+}
+
+component IconTile inherits Rectangle {
+    in property <string> icon;
+    in property <length> tile-size: 34px;
+    in property <length> tile-radius: 10px;
+    in property <length> glyph-size: 18px;
+    width: tile-size;
+    height: tile-size;
+    border-radius: tile-radius;
+    background: Theme.surface-2;
+    VerticalLayout {
+        alignment: center;
+        HorizontalLayout {
+            alignment: center;
+            VectorIcon { icon-size: glyph-size; commands: root.icon; tint: Theme.accent; }
+        }
+    }
+}
+
+// One device card from frontend/src/lib/views/Sound.svelte's `.dev-card.pick`:
+// a 34px icon tile, the short name and where it lives, in a responsive grid.
+component PickCard inherits Rectangle {
+    in property <SpecRow> data;
+    callback picked();
+    min-height: 58px;
+    border-radius: Theme.radius;
+    background: Theme.surface;
+    border-width: 1px;
+    border-color: data.checked ? Theme.accent : Theme.line;
+    HorizontalLayout {
+        padding: 12px;
+        spacing: 10px;
+        alignment: start;
+        VerticalLayout {
+            horizontal-stretch: 0;
+            alignment: center;
+            IconTile { icon: data.icon; tile-size: 34px; tile-radius: 10px; glyph-size: 17px; }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 1px;
+            Text {
+                text: data.label;
+                font-family: Theme.body;
+                color: Theme.fg;
+                font-size: 13.5px;
+                horizontal-alignment: left;
+                wrap: word-wrap;
+            }
+            Text {
+                text: data.hint;
+                font-family: Theme.body;
+                color: Theme.muted;
+                font-size: 12px;
+                horizontal-alignment: left;
+                wrap: word-wrap;
+            }
+        }
+    }
+    TouchArea { clicked => { root.picked(); } }
+}
+
+component Chip inherits Rectangle {
+    in property <string> text;
+    in property <string> icon: "";
+    in property <bool> on: false;
+    callback clicked();
+    height: 30px;
+    border-radius: 99px;
+    background: on ? Theme.accent-soft : transparent;
+    border-width: 1px;
+    border-color: on ? Theme.accent-line : Theme.line;
+    HorizontalLayout {
+        padding-left: 11px;
+        padding-right: 11px;
+        spacing: 6px;
+        alignment: center;
+        if root.icon != "": VectorIcon {
+            icon-size: 14px;
+            commands: root.icon;
+            tint: Theme.fg;
+        }
+        Text {
+            text: root.text;
+            font-family: Theme.body;
+            color: Theme.fg;
+            font-size: 12.5px;
+            vertical-alignment: center;
+        }
+    }
+    TouchArea { clicked => { root.clicked(); } }
+}
+
+component HeroCard inherits Rectangle {
+    in property <string> icon;
+    in property <string> title;
+    in property <string> sub;
+    in property <string> action;
+    in property <string> action2;
+    in property <bool> action-primary: false;
+    in property <bool> toggle-visible: false;
+    in property <bool> on: false;
+    in property <float> ring: -1;
+    in property <string> chart: "";
+    in property <string> chart-area: "";
+    in property <string> arc: "";
+    in property <string> act-icon: "";
+    callback action-clicked();
+    callback action2-clicked();
+    callback toggled(bool);
+    border-radius: Theme.radius;
+    background: Theme.surface;
+    border-width: 1px;
+    border-color: Theme.line;
+    HorizontalLayout {
+        padding: root.ring >= 0 ? 19px : 18px;
+        spacing: 16px;
+        VerticalLayout {
+            horizontal-stretch: 0;
+            alignment: center;
+            if root.ring >= 0: Rectangle {
+                width: 62px;
+                height: 62px;
+                border-radius: 31px;
+                background: Theme.surface-2;
+                Path {
+                    x: 0;
+                    y: 0;
+                    width: 62px;
+                    height: 62px;
+                    viewbox-width: 62;
+                    viewbox-height: 62;
+                    commands: "M 31 2 A 29 29 0 1 1 31 60 A 29 29 0 1 1 31 2";
+                    fill: transparent;
+                    stroke: #e9ecef1f;
+                    stroke-width: 4px;
+                }
+                if root.arc != "": Path {
+                    x: 0;
+                    y: 0;
+                    width: 62px;
+                    height: 62px;
+                    viewbox-width: 62;
+                    viewbox-height: 62;
+                    commands: root.arc;
+                    fill: transparent;
+                    stroke: Theme.accent;
+                    stroke-width: 4px;
+                }
+                Text {
+                    text: round(root.ring) + "%";
+                    font-family: Theme.body;
+                    color: Theme.fg;
+                    font-size: 13px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+            if root.ring < 0 && root.icon != "": Rectangle {
+                width: 54px;
+                height: 54px;
+                border-radius: 16px;
+                background: Theme.accent-soft;
+                VerticalLayout {
+                    alignment: center;
+                    HorizontalLayout {
+                        alignment: center;
+                        VectorIcon { icon-size: 26px; commands: root.icon; tint: Theme.accent; }
+                    }
+                }
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 3px;
+            Text {
+                text: root.title;
+                font-family: Theme.body;
+                color: Theme.fg;
+                font-size: 18px;
+                font-weight: 500;
+                horizontal-alignment: left;
+                wrap: word-wrap;
+            }
+            Text {
+                text: root.sub;
+                font-family: Theme.body;
+                color: Theme.muted;
+                font-size: 12.5px;
+                horizontal-alignment: left;
+                wrap: word-wrap;
+            }
+        }
+        if root.chart != "": Rectangle {
+            horizontal-stretch: 0;
+            width: 220px;
+            height: 52px;
+            Path {
+                x: 0;
+                y: 0;
+                width: 220px;
+                height: 52px;
+                viewbox-width: 200;
+                viewbox-height: 48;
+                commands: root.chart-area;
+                fill: Theme.accent-soft;
+                stroke: transparent;
+            }
+            Path {
+                x: 0;
+                y: 0;
+                width: 220px;
+                height: 52px;
+                viewbox-width: 200;
+                viewbox-height: 48;
+                commands: root.chart;
+                fill: transparent;
+                stroke: Theme.accent;
+                stroke-width: 1.6px;
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 0;
+            alignment: center;
+            HorizontalLayout {
+                spacing: 10px;
+                alignment: end;
+                VerticalLayout {
+                    alignment: end;
+                    spacing: 8px;
+                    // The shipping hero renders its two actions in one
+                    // order: the primary action, then the secondary.
+                    if root.action != "": PillButton {
+                        width: root.action2 != "" ? 130px : self.preferred-width;
+                        multiline: root.action2 != "";
+                        icon: root.act-icon;
+                        text: root.action;
+                        primary: root.action-primary;
+                        clicked => { root.action-clicked(); }
+                    }
+                    if root.toggle-visible: Toggle {
+                        checked: root.on;
+                        toggled(v) => { root.toggled(v); }
+                    }
+                    if root.action2 != "": PillButton {
+                        text: root.action2;
+                        small: true;
+                        clicked => { root.action2-clicked(); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+component AvatarTile inherits Rectangle {
+    in property <string> text;
+    width: 40px;
+    height: 40px;
+    border-radius: 20px;
+    background: @linear-gradient(135deg, Theme.accent, #6f5fd0);
+    Text {
+        text: root.text;
+        font-family: Theme.body;
+        color: #ffffff;
+        font-size: 16px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+// One row inside a group. Row.svelte lays the label out on the left and the
+// control on the right; the root is a layout so the row reports its height.
+component SpecRowView inherits VerticalLayout {
+    in property <SpecRow> data;
+    in property <bool> first: false;
+    // Set when settings search focused this exact row (BSET-137).
+    in property <bool> attention: false;
+    callback act(string);
+    property <bool> editing-account: false;
+    property <bool> confirming-removal: false;
+    property <bool> confirming-action: false;
+    property <string> confirmation-id;
+    width: 100%;
+    spacing: 0px;
+    alignment: start;
+
+    if root.attention: Rectangle { height: 3px; width: 100%; background: Theme.accent; }
+    if !root.first: Rectangle { height: 1px; width: 100%; background: Theme.line; }
+
+    if data.kind == "item": HorizontalLayout {
+        width: 100%;
+        padding-top: 10px;
+        padding-bottom: 10px;
+        padding-left: 2px;
+        padding-right: 2px;
+        spacing: 12px;
+        VerticalLayout {
+            horizontal-stretch: 0;
+            alignment: center;
+            if data.avatar != "": AvatarTile { text: data.avatar; }
+            if data.avatar == "": IconTile { icon: data.icon; }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 1px;
+            Rectangle {
+                height: 17px;
+                Text {
+                    y: -1px;
+                    width: 100%;
+                    text: data.label;
+                    font-family: Theme.body;
+                    color: Theme.fg;
+                    font-size: 13.5px;
+                    horizontal-alignment: left;
+                    wrap: word-wrap;
+                }
+            }
+            if data.hint != "": Rectangle {
+                height: 15px;
+                Text {
+                    width: 100%;
+                    text: data.hint;
+                    font-family: Theme.body;
+                    color: Theme.muted;
+                    font-size: 12px;
+                    horizontal-alignment: left;
+                    wrap: word-wrap;
+                }
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 0;
+            alignment: center;
+            HorizontalLayout {
+                spacing: 6px;
+                alignment: end;
+                if data.action != "": PillButton {
+                    text: data.action.starts-with("open:") ? "Open" : data.action;
+                    primary: data.primary;
+                    small: true;
+                    ghost: !data.primary;
+                    clicked => { root.act(data.tag.starts-with("open:") ? data.tag : "action"); }
+                }
+                if data.kind == "check": CheckBox {
+                    checked: data.checked;
+                    toggled(v) => { root.act("toggle"); }
+                }
+                if data.tag == "toggle": Toggle {
+                    checked: data.checked;
+                    enabled: data.enabled;
+                    toggled(v) => { root.act("toggle"); }
+                }
+            }
+        }
+    }
+
+    if data.kind == "user": HorizontalLayout {
+        width: 100%;
+        padding-top: 11px;
+        padding-bottom: 11px;
+        padding-left: 16px;
+        padding-right: 16px;
+        spacing: 12px;
+        VerticalLayout {
+            horizontal-stretch: 0;
+            alignment: center;
+            AvatarTile { text: data.avatar; }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 1px;
+            Rectangle {
+                height: 19px;
+                Text {
+                    y: -1px;
+                    width: 100%;
+                    text: data.label;
+                    font-family: Theme.body;
+                    color: Theme.fg;
+                    font-size: 13.5px;
+                    horizontal-alignment: left;
+                }
+            }
+            Rectangle {
+                height: 17px;
+                Text {
+                    y: -2px;
+                    width: 100%;
+                    text: data.hint;
+                    font-family: Theme.body;
+                    color: Theme.muted;
+                    font-size: 12px;
+                    horizontal-alignment: left;
+                }
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 0;
+            alignment: center;
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: end;
+                PillButton {
+                    text: data.action.starts-with("open:") ? "Open" : data.action;
+                    clicked => { root.editing-account = !root.editing-account; }
+                }
+                if data.tag == "Remove": PillButton {
+                    text: "Remove";
+                    ghost: true;
+                    clicked => { root.confirming-removal = !root.confirming-removal; }
+                }
+            }
+        }
+    }
+
+    if data.kind == "user-add": HorizontalLayout {
+        alignment: start;
+        padding: 12px;
+        PillButton {
+            text: "Add a person";
+            clicked => { root.editing-account = !root.editing-account; }
+        }
+    }
+    if root.editing-account: VerticalLayout {
+        private property <string> account-name;
+        private property <string> account-user;
+        padding: 12px;
+        spacing: 8px;
+        if data.kind == "user-add": InputBox {
+            placeholder: "Full name (optional)";
+            edited(text) => { account-name = text; }
+        }
+        if data.kind == "user-add": InputBox {
+            placeholder: "Username";
+            edited(text) => { account-user = text; }
+        }
+        password := InputBox { placeholder: "Password"; secret: true; }
+        confirmation := InputBox { placeholder: "Confirm password"; secret: true; }
+        HorizontalLayout {
+            alignment: start;
+            spacing: 8px;
+            PillButton {
+                text: "Cancel";
+                clicked => { root.editing-account = false; }
+            }
+            PillButton {
+                text: data.kind == "user-add" ? "Add account" : "Change password";
+                enabled: password.text != "" && password.text == confirmation.text
+                    && (data.kind != "user-add" || account-user != "");
+                clicked => {
+                    if data.kind == "user-add" {
+                        root.act("add:" + account-user + "\n" + account-name + "\n" + password.text);
+                    } else {
+                        root.act("password:" + password.text);
+                    }
+                    root.editing-account = false;
+                }
+            }
+        }
+    }
+    if root.confirming-removal: HorizontalLayout {
+        alignment: start;
+        padding: 12px;
+        spacing: 8px;
+        Text { text: "Delete the account and its home directory?"; color: Theme.fg; }
+        PillButton {
+            text: "Cancel";
+            clicked => { root.confirming-removal = false; }
+        }
+        PillButton {
+            text: "Remove account";
+            clicked => { root.confirming-removal = false; root.act("remove"); }
+        }
+    }
+
+    if data.kind == "line" || data.kind == "detail": HorizontalLayout {
+        width: 100%;
+        padding-top: 11px;
+        padding-bottom: 11px;
+        padding-left: 2px;
+        padding-right: 2px;
+        spacing: 10px;
+        if data.tag == "signal": HorizontalLayout {
+            spacing: 2px;
+            alignment: start;
+            horizontal-stretch: 0;
+            for bar[index] in 4: Rectangle {
+                width: 3px;
+                height: 15px;
+                Rectangle {
+                    width: 3px;
+                    height: (4 + index * 3) * 1px;
+                    y: parent.height - self.height;
+                    border-radius: 1px;
+                    background: data.amount >= index * 25 ? Theme.accent : Theme.line;
+                }
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 1px;
+            Text {
+                text: data.label;
+                font-family: Theme.body;
+                color: Theme.fg;
+                font-size: 13.5px;
+                horizontal-alignment: left;
+                wrap: word-wrap;
+            }
+            if data.hint != "": Text {
+                text: data.hint;
+                font-family: Theme.body;
+                color: Theme.muted;
+                font-size: 12px;
+                horizontal-alignment: left;
+                wrap: word-wrap;
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 0;
+            alignment: center;
+            HorizontalLayout {
+                spacing: 6px;
+                alignment: end;
+                if data.action != "": PillButton {
+                    text: data.action.starts-with("open:") ? "Open" : data.action;
+                    small: true;
+                    ghost: !data.primary;
+                    primary: data.primary;
+                    enabled: data.enabled;
+                    clicked => {
+                        if data.tag == "confirm" || data.tag == "confirm-aur" || data.tag == "confirm-explicit" {
+                            root.confirmation-id = data.id;
+                            root.confirming-action = true;
+                        }
+                        else { root.act("action"); }
+                    }
+                }
+                if data.value != "": PillButton {
+                    text: data.value;
+                    small: true;
+                    ghost: !data.primary;
+                    primary: false;
+                    clicked => { root.act("action2"); }
+                }
+                if data.tag == "toggle": Toggle {
+                    checked: data.checked;
+                    enabled: data.enabled;
+                    toggled(v) => { root.act("toggle"); }
+                }
+            }
+        }
+    }
+
+    if root.confirming-action && data.id == root.confirmation-id && data.enabled: VerticalLayout {
+        padding: 12px;
+        spacing: 6px;
+        Text {
+            text: data.tag == "confirm-aur"
+                ? "AUR packages contain community build scripts. Continue to interactive PKGBUILD review?"
+                : data.detail != "" ? data.detail : "Continue with this action? It cannot be undone here.";
+            color: Theme.fg;
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            alignment: start;
+            spacing: 8px;
+            PillButton { text: "Cancel"; clicked => { root.confirming-action = false; } }
+            PillButton {
+                text: data.tag == "confirm-explicit" ? data.action : "Continue";
+                clicked => {
+                    root.confirming-action = false;
+                    root.act(data.tag == "confirm-explicit" ? "confirmed" : "action");
+                }
+            }
+        }
+    }
+
+    if data.kind == "chips": HorizontalLayout {
+        width: 100%;
+        padding-top: 8px;
+        padding-bottom: 6px;
+        padding-left: 2px;
+        spacing: 6px;
+        alignment: start;
+        for option[option-index] in data.options: Chip {
+            text: option;
+            on: option-index == data.selected;
+            clicked => { root.act("chip:" + option-index); }
+        }
+    }
+
+    if data.kind == "tags": VerticalLayout {
+        width: 100%;
+        padding-top: 11px;
+        padding-bottom: 11px;
+        padding-left: 2px;
+        padding-right: 2px;
+        spacing: 0px;
+        alignment: start;
+        Text {
+            text: data.label;
+            font-family: Theme.body;
+            color: Theme.fg;
+            font-size: 13.5px;
+            horizontal-alignment: left;
+        }
+        Rectangle { height: 8px; }
+        HorizontalLayout {
+            width: 100%;
+            height: 34px;
+            spacing: 6px;
+            alignment: start;
+            for option[index] in data.options: Rectangle {
+                height: 30px;
+                border-radius: 99px;
+                background: Theme.surface-2;
+                border-width: 1px;
+                border-color: Theme.line;
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 8px;
+                    spacing: 5px;
+                    alignment: center;
+                    Text {
+                        text: option;
+                        font-family: Theme.body;
+                        color: Theme.fg;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        VectorIcon { icon-size: 10px; commands: "M18 6 L6 18 M6 6 L18 18"; tint: Theme.muted; }
+                    }
+                }
+                TouchArea {
+                    x: 0;
+                    y: 0;
+                    width: 100%;
+                    height: 100%;
+                    clicked => { root.act("tag-remove:" + index); }
+                }
+            }
+            Rectangle {
+                horizontal-stretch: 1;
+                height: 34px;
+                InputBox {
+                    width: parent.width;
+                    box-width: 0px;
+                    placeholder: "Type and press Enter…";
+                    accepted(text) => { root.act("tag-add:" + text); }
+                }
+            }
+        }
+    }
+
+    if data.kind == "provider": HorizontalLayout {
+        width: 100%;
+        padding-top: 18px;
+        padding-bottom: 18px;
+        padding-left: 2px;
+        padding-right: 108px;
+        spacing: 12px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 1px;
+            Text {
+                text: data.label;
+                font-family: Theme.body;
+                color: Theme.fg;
+                font-size: 13.5px;
+            }
+            Text {
+                text: data.hint;
+                font-family: Theme.body;
+                color: Theme.muted;
+                font-size: 12px;
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 0;
+            width: 300px;
+            alignment: center;
+            spacing: 22px;
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: center;
+                Text {
+                    text: "Name";
+                    font-family: Theme.body;
+                    color: Theme.muted;
+                    font-size: 12px;
+                    width: 131px;
+                    horizontal-alignment: right;
+                    vertical-alignment: center;
+                }
+                InputBox {
+                    text: data.tag != "" ? data.tag : data.label;
+                    box-width: 161px;
+                    accepted(text) => { root.act("provider-name:" + text); }
+                }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: center;
+                Text {
+                    text: "Address";
+                    font-family: Theme.body;
+                    color: Theme.muted;
+                    font-size: 12px;
+                    width: 131px;
+                    horizontal-alignment: right;
+                    vertical-alignment: center;
+                }
+                InputBox {
+                    text: data.value;
+                    box-width: 161px;
+                    accepted(text) => { root.act("provider-url:" + text); }
+                }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: center;
+                Text {
+                    text: "Workload scope";
+                    font-family: Theme.body;
+                    color: Theme.muted;
+                    font-size: 12px;
+                    width: 131px;
+                    horizontal-alignment: right;
+                    vertical-alignment: center;
+                }
+                InputBox {
+                    text: data.detail;
+                    box-width: 161px;
+                    accepted(text) => { root.act("provider-scope:" + text); }
+                }
+            }
+            HorizontalLayout {
+                width: 100%;
+                spacing: 0px;
+                alignment: start;
+                SelectControl {
+                    width: 108px;
+                    height: 34px;
+                    text: data.options.length > 0 ? data.options[0] : "";
+                    clicked => { root.act("provider-kind"); }
+                }
+                Rectangle { width: 24px; height: 1px; }
+                CheckBox {
+                    checked: data.checked;
+                    toggled(v) => { root.act("provider-automation"); }
+                }
+                Rectangle { width: 8px; height: 1px; }
+                Text {
+                    text: "May act";
+                    font-family: Theme.body;
+                    color: Theme.fg;
+                    font-size: 12.5px;
+                    vertical-alignment: center;
+                }
+                Rectangle { width: 12px; height: 1px; }
+                PillButton {
+                    text: data.action.starts-with("open:") ? "Open" : data.action;
+                    small: true;
+                    ghost: true;
+                    clicked => { root.act("action"); }
+                }
+            }
+        }
+    }
+
+    if data.kind == "place": HorizontalLayout {
+        width: 100%;
+        padding-top: 11px;
+        padding-bottom: 11px;
+        padding-left: 2px;
+        padding-right: 2px;
+        spacing: 10px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 1px;
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+                Text {
+                    text: data.label;
+                    font-family: Theme.body;
+                    color: Theme.fg;
+                    font-size: 13.5px;
+                    vertical-alignment: center;
+                }
+                for badge[index] in data.badges: Rectangle {
+                    height: 18px;
+                    border-radius: 5px;
+                    background: Theme.surface-2;
+                    HorizontalLayout {
+                        padding-left: 6px;
+                        padding-right: 6px;
+                        alignment: center;
+                        Text {
+                            text: badge;
+                            font-family: Theme.body;
+                            color: Theme.muted;
+                            font-size: 10.5px;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+            Text {
+                text: data.hint;
+                font-family: Theme.body;
+                color: Theme.muted;
+                font-size: 12px;
+                wrap: word-wrap;
+                horizontal-alignment: left;
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 0;
+            alignment: center;
+            PillButton {
+                text: data.action.starts-with("open:") ? "Open" : data.action;
+                small: true;
+                ghost: true;
+                clicked => { root.act("action"); }
+            }
+        }
+    }
+
+    if data.kind == "tagbutton": HorizontalLayout {
+        width: 100%;
+        padding-top: 8px;
+        padding-bottom: 8px;
+        padding-left: 2px;
+        alignment: start;
+        Rectangle {
+            height: 30px;
+            border-radius: 99px;
+            background: Theme.surface-2;
+            border-width: 1px;
+            border-color: Theme.line;
+            HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 12px;
+                alignment: center;
+                Text {
+                    text: data.label;
+                    font-family: Theme.body;
+                    color: Theme.muted;
+                    font-size: 12.5px;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+
+    if data.kind == "bar": VerticalLayout {
+        width: 100%;
+        padding-top: 9px;
+        padding-bottom: 9px;
+        spacing: 7px;
+        alignment: start;
+        HorizontalLayout {
+            spacing: 10px;
+            Text {
+                text: data.label;
+                font-family: Theme.body;
+                color: Theme.fg;
+                font-size: 13.5px;
+                horizontal-stretch: 1;
+                horizontal-alignment: left;
+            }
+            Text {
+                text: data.value;
+                font-family: Theme.body;
+                color: Theme.muted;
+                font-size: 12px;
+                vertical-alignment: center;
+            }
+        }
+        Rectangle {
+            height: 8px;
+            border-radius: 99px;
+            background: Theme.surface-2;
+            Rectangle {
+                x: 0;
+                y: 0;
+                width: parent.width * root.data.amount;
+                height: 100%;
+                border-radius: 99px;
+                background: Theme.accent;
+            }
+        }
+    }
+
+    if data.kind != "item" && data.kind != "bar" && data.kind != "line" && data.kind != "detail" && data.kind != "hint" && data.kind != "disclosure" && data.kind != "leftbutton" && data.kind != "chips" && data.kind != "tags" && data.kind != "provider" && data.kind != "place" && data.kind != "tagbutton" && data.kind != "user" && data.kind != "user-add" && data.kind != "hint" && data.kind != "empty" && data.kind != "volume" && data.kind != "multiline" && data.kind != "wifi-add": HorizontalLayout {
+        width: 100%;
+        padding-top: 11px;
+        padding-bottom: 11px;
+        padding-left: 2px;
+        padding-right: 2px;
+        spacing: 14px;
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            padding-left: 1px;
+            spacing: 2px;
+            Rectangle {
+                height: 17px;
+                Text {
+                    x: 1px;
+                    y: -1px;
+                    width: 100%;
+                    text: data.label;
+                    font-family: Theme.body;
+                    color: Theme.fg;
+                    font-size: 13.5px;
+                    horizontal-alignment: left;
+                    wrap: word-wrap;
+                }
+            }
+            if data.hint != "": Rectangle {
+                height: 15px;
+                Text {
+                    y: -1px;
+                    width: 100%;
+                    text: data.hint;
+                    font-family: Theme.body;
+                    color: Theme.muted;
+                    font-size: 12px;
+                    horizontal-alignment: left;
+                    wrap: word-wrap;
+                }
+            }
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 0;
+            alignment: center;
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: end;
+                if data.kind == "toggle": Toggle {
+                    checked: data.checked;
+                    enabled: data.enabled;
+                    toggled(v) => { root.act("toggle"); }
+                }
+                if data.kind == "select": SelectControl {
+                    text: data.value;
+                    enabled: data.enabled;
+                    clicked => { root.act("select"); }
+                }
+                if data.kind == "choice": ComboBox {
+                    width: 200px;
+                    model: data.options;
+                    current-index: Math.max(data.selected, 0);
+                    enabled: data.enabled;
+                    selected => { root.act("seg:" + self.current-index); }
+                }
+                if data.kind == "seg": SegControl {
+                    options: data.options;
+                    selected: data.selected;
+                    accent: data.tag != "plain";
+                    picked(i) => { root.act("seg:" + i); }
+                }
+                if data.kind == "check": CheckBox {
+                    checked: data.checked;
+                    toggled(v) => { root.act("toggle"); }
+                }
+                if data.kind == "slider": AccentSlider {
+                    width: 180px;
+                    minimum: data.min;
+                    maximum: data.max;
+                    value: data.amount;
+                    changed(v) => { root.act("slider:" + v); }
+                }
+                if data.kind == "slider" || data.kind == "value": Text {
+                    text: data.value;
+                    font-family: Theme.body;
+                    color: data.kind == "value" ? Theme.fg : Theme.muted;
+                    font-size: data.kind == "value" ? 13.5px : 12px;
+                    width: data.kind == "slider" ? 34px : self.preferred-width;
+                    horizontal-alignment: right;
+                    vertical-alignment: center;
+                }
+                if data.kind == "text": Text {
+                    text: data.value;
+                    font-family: Theme.body;
+                    color: Theme.fg;
+                    font-size: 13.5px;
+                    horizontal-alignment: right;
+                    vertical-alignment: center;
+                }
+                if data.kind == "button": PillButton {
+                    text: data.action.starts-with("open:") ? "Open" : data.action;
+                    small: true;
+                    ghost: !data.primary;
+                    primary: data.primary;
+                    enabled: data.enabled;
+                    clicked => { root.act("action"); }
+                }
+                if data.kind == "tag": Rectangle {
+                    height: 18px;
+                    border-radius: 5px;
+                    background: Theme.surface-2;
+                    HorizontalLayout {
+                        padding-left: 6px;
+                        padding-right: 6px;
+                        alignment: center;
+                        Text {
+                            text: data.value;
+                            font-family: Theme.body;
+                            color: Theme.muted;
+                            font-size: 10.5px;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+                if data.kind == "input" || data.kind == "shortcut-key": HorizontalLayout {
+                    spacing: 6px;
+                    field := InputBox {
+                        text: data.value;
+                        secret: data.id == "password" || data.id.ends-with("-password");
+                        box-width: 200px;
+                        accepted(text) => { root.act("input:" + text); }
+                    }
+                    if data.action != "": PillButton {
+                        text: data.action;
+                        small: true;
+                        clicked => { root.act("input:" + field.text); }
+                    }
+                    if data.kind == "shortcut-key": HorizontalLayout {
+                        capture := FocusScope {
+                            width: 0px;
+                            height: 0px;
+                            key-pressed(event) => {
+                                if event.text == Key.Escape {
+                                    self.clear-focus();
+                                    return accept;
+                                }
+                                if event.text == Key.Shift || event.text == Key.Control || event.text == Key.Alt || event.text == Key.Meta || event.text == Key.ShiftR || event.text == Key.ControlR || event.text == Key.MetaR {
+                                    return accept;
+                                }
+                                let name = event.text == Key.Return ? "Return" : event.text == Key.Tab ? "Tab" : event.text == Key.Space ? "Space" : event.text == Key.Backspace ? "BackSpace" : event.text == Key.Delete ? "Delete" : event.text;
+                                self.clear-focus();
+                                root.act("capture:" + (event.modifiers.meta ? "SUPER " : "") + (event.modifiers.control ? "CTRL " : "") + (event.modifiers.alt ? "ALT " : "") + (event.modifiers.shift ? "SHIFT " : "") + name);
+                                return accept;
+                            }
+                        }
+                        PillButton {
+                            text: capture.has-focus ? "Press keys…" : "Capture";
+                            small: true;
+                            clicked => { capture.focus(); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if data.kind == "wifi-add": VerticalLayout {
+        spacing: 8px;
+        padding: 8px;
+        ssid := InputBox { placeholder: "Network name"; box-width: 240px; }
+        pass := InputBox { placeholder: "Password (optional)"; secret: true; box-width: 240px; }
+        HorizontalLayout {
+            alignment: start;
+            spacing: 8px;
+            Text { text: "Hidden network"; color: Theme.fg; vertical-alignment: center; }
+            hidden := Toggle { toggled(value) => { self.checked = value; } }
+        }
+        HorizontalLayout {
+            alignment: start;
+            spacing: 8px;
+            PillButton { text: "Cancel"; small: true; clicked => { root.act("cancel"); } }
+            PillButton {
+                text: "Add";
+                small: true;
+                primary: true;
+                enabled: ssid.text != "";
+                clicked => { root.act("join:" + (hidden.checked ? "true" : "false") + "\n" + ssid.text + "\n" + pass.text); }
+            }
+        }
+    }
+
+    if data.kind == "multiline": VerticalLayout {
+        spacing: 8px;
+        padding: 4px;
+        private property <bool> editing-options: data.tag != "shortcut";
+        editor := TextEdit { text: data.value; height: editing-options ? 200px : 0px; visible: editing-options; }
+        HorizontalLayout {
+            alignment: start;
+            PillButton {
+                text: editing-options ? data.action : "Edit action and options";
+                small: true;
+                clicked => {
+                    if editing-options { root.act("input:" + editor.text); }
+                    else { editing-options = true; }
+                }
+            }
+        }
+    }
+
+    if data.kind == "leftbutton": HorizontalLayout {
+        width: 100%;
+        padding-top: 4px;
+        padding-bottom: 10px;
+        padding-left: 2px;
+        alignment: start;
+        PillButton {
+            text: data.action.starts-with("open:") ? "Open" : data.action;
+            icon: data.icon;
+            small: true;
+            primary: data.primary;
+            ghost: !data.primary;
+            clicked => { root.act("action"); }
+        }
+    }
+
+    // frontend/src/lib/components/EmptyState.svelte: a centred icon, a bold
+    // title and a wrapped hint, 28px of padding.
+    // The shipping volume line: an icon-only mute button, the range and the
+    // percentage, with the app's name above it in the Apps group.
+    if data.kind == "volume": HorizontalLayout {
+        width: 100%;
+        padding-top: 6px;
+        padding-bottom: 12px;
+        spacing: 10px;
+        if data.label != "": VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 1px;
+            Text {
+                text: data.label;
+                font-family: Theme.body;
+                color: Theme.fg;
+                font-size: 13.5px;
+                horizontal-alignment: left;
+            }
+            if data.hint != "": Text {
+                text: data.hint;
+                font-family: Theme.body;
+                color: Theme.muted;
+                font-size: 12px;
+                horizontal-alignment: left;
+                overflow: elide;
+            }
+        }
+        HorizontalLayout {
+            horizontal-stretch: data.label != "" ? 2 : 1;
+            spacing: 10px;
+            alignment: center;
+            PillButton {
+                icon: data.id.starts-with("stream:") ? "" : data.icon;
+                text: data.id.starts-with("stream:") ? data.action : "";
+                small: true;
+                ghost: true;
+                clicked => { root.act("action"); }
+            }
+            AccentSlider {
+                horizontal-stretch: 1;
+                value: data.amount;
+                minimum: data.min;
+                maximum: data.max;
+                changed(v) => { root.act("slider:" + round(v)); }
+            }
+            Text {
+                text: data.value;
+                min-width: 48px;
+                font-family: Theme.body;
+                color: Theme.muted;
+                font-size: 12px;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+            }
+        }
+    }
+
+    if data.kind == "empty": VerticalLayout {
+        padding-top: 28px;
+        padding-bottom: 28px;
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: 6px;
+        Text {
+            text: data.label;
+            font-family: Theme.body;
+            font-weight: 700;
+            color: Theme.muted;
+            font-size: 13.5px;
+            horizontal-alignment: center;
+        }
+        Text {
+            text: data.hint;
+            font-family: Theme.body;
+            color: Theme.muted;
+            font-size: 12px;
+            wrap: word-wrap;
+            horizontal-alignment: center;
+        }
+        if data.icon != "": HorizontalLayout {
+            alignment: center;
+            VectorIcon { icon-size: 40px; commands: data.icon; tint: Theme.muted; }
+        }
+    }
+
+    // A hint row is a paragraph, not a control: it wraps instead of being
+    // clipped to one line.
+    if data.kind == "hint": VerticalLayout {
+        width: 100%;
+        padding-top: 8px;
+        padding-bottom: 10px;
+        padding-left: 2px;
+        padding-right: 2px;
+        Text {
+            text: data.label;
+            width: 100%;
+            font-family: Theme.body;
+            color: Theme.muted;
+            font-size: 12.5px;
+            wrap: word-wrap;
+            horizontal-alignment: left;
+        }
+    }
+
+    if data.kind == "disclosure": HorizontalLayout {
+        width: 100%;
+        padding-top: 10px;
+        padding-bottom: 10px;
+        padding-left: 2px;
+        spacing: 8px;
+        alignment: start;
+        VerticalLayout {
+            horizontal-stretch: 0;
+            alignment: center;
+            Path {
+                width: 7px;
+                height: 9px;
+                viewbox-width: 1;
+                viewbox-height: 1;
+                commands: "M 0 0 L 1 0.5 L 0 1 Z";
+                fill: Theme.muted;
+            }
+        }
+        Text {
+            text: data.label;
+            font-family: Theme.body;
+            color: Theme.muted;
+            font-size: 13px;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            horizontal-alignment: left;
+        }
+        if data.value != "": Text {
+            text: data.value;
+            font-family: Theme.body;
+            color: Theme.muted;
+            font-size: 12px;
+            vertical-alignment: center;
+        }
+        if data.action != "": TouchArea {
+            clicked => { root.act("action"); }
+        }
+    }
+}
+
+component DevCard inherits Rectangle {
+    in property <SpecRow> data;
+    callback row-action(string);
+    height: 116px;
+    border-radius: Theme.radius;
+    background: Theme.surface;
+    border-width: 1px;
+    border-color: data.checked ? Theme.accent-line : Theme.line;
+    VerticalLayout {
+        padding: 14px;
+        spacing: 10px;
+        alignment: start;
+        HorizontalLayout {
+            spacing: 10px;
+            alignment: start;
+            VerticalLayout {
+                horizontal-stretch: 0;
+                alignment: start;
+                IconTile { icon: data.icon; tile-size: 36px; tile-radius: 11px; }
+            }
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 1px;
+                Text {
+                    text: data.label;
+                    font-family: Theme.body;
+                    color: Theme.fg;
+                    font-size: 13.5px;
+                    horizontal-alignment: left;
+                    wrap: word-wrap;
+                }
+                Text {
+                    text: data.hint;
+                    font-family: Theme.body;
+                    color: Theme.muted;
+                    font-size: 12px;
+                    horizontal-alignment: left;
+                    wrap: word-wrap;
+                }
+            }
+        }
+        VerticalLayout { vertical-stretch: 1; }
+        HorizontalLayout {
+            spacing: 6px;
+            alignment: start;
+            if data.action != "": PillButton {
+                text: data.action.starts-with("open:") ? "Open" : data.action;
+                small: true;
+                primary: data.primary;
+                ghost: !data.primary;
+                clicked => { root.row-action("action"); }
+            }
+            if data.value != "": PillButton {
+                text: data.value;
+                small: true;
+                ghost: true;
+                clicked => { root.row-action("action2"); }
+            }
+        }
+    }
+}
+
+export component SpecPage inherits VerticalLayout {
+    in property <string> crumb;
+    in property <string> title;
+    in property <string> lede;
+    in property <string> status;
+    in property <string> operation-stage;
+    in property <string> operation-log;
+    in property <bool> actions-locked;
+    private property <bool> log-open: true;
+    in property <[SpecBlock]> blocks;
+    in property <bool> header: true;
+    // Settings search destination inside this page (BSET-137): the block
+    // to scroll to and the row label to mark. -1 and empty mean no focus.
+    in property <int> focus-block: -1;
+    in property <string> focus-label: "";
+    callback act(int, int, string);
+    callback block-act(int, string);
+    callback chip(int, int);
+    spacing: 0px;
+    alignment: start;
+
+    page-header := VerticalLayout {
+        visible: root.header;
+        height: root.header ? page-header.preferred-height : 0px;
+        spacing: 0px;
+        alignment: start;
+        HorizontalLayout {
+            spacing: 6px;
+            alignment: start;
+            Text { text: root.crumb; font-family: Theme.body; color: Theme.faint; font-size: 12px; }
+            Text { text: "›"; font-family: Theme.body; color: Theme.faint; font-size: 12px; }
+            Text { text: root.title; font-family: Theme.body; color: Theme.muted; font-size: 12px; }
+        }
+        Rectangle { height: 8px; }
+        PageTitle { text: root.title; }
+        if root.lede != "": Rectangle { height: 6px; }
+        if root.lede != "": Lede { text: root.lede; }
+        if root.status != "": Rectangle { height: 8px; }
+        if root.status != "": Text {
+            text: root.status;
+            font-family: Theme.body;
+            color: Theme.red;
+            font-size: 12px;
+            wrap: word-wrap;
+        }
+        Rectangle { height: 18px; }
+    }
+
+    VerticalLayout {
+        spacing: 14px;
+        alignment: start;
+        if root.operation-stage != "" || root.operation-log != "": GroupBox {
+            title: "PROGRESS";
+            if root.operation-stage != "": Lede { text: root.operation-stage; }
+            if root.operation-log != "": HorizontalLayout {
+                alignment: start;
+                PillButton {
+                    text: root.log-open ? "Hide log" : "Show log";
+                    small: true;
+                    clicked => { root.log-open = !root.log-open; }
+                }
+            }
+            if root.log-open && root.operation-log != "": TextEdit {
+                read-only: true;
+                height: 170px;
+                text: root.operation-log;
+                wrap: word-wrap;
+            }
+        }
+        for block[index] in root.blocks: VerticalLayout {
+            spacing: 0px;
+            alignment: start;
+            width: 100%;
+
+            if block.kind == "group": GroupBox {
+                title: block.title;
+                hint: block.hint;
+                attention: index == root.focus-block;
+                for row[row-index] in block.rows: SpecRowView {
+                    data: row;
+                    first: row-index == 0;
+                    attention: root.focus-label != "" && row.label == root.focus-label;
+                    act(a) => { if !root.actions-locked { root.act(index, row-index, a); } }
+                }
+            }
+
+            if block.kind == "hero": HeroCard {
+                icon: block.icon;
+                title: block.title;
+                sub: block.hint;
+                action: block.action;
+                action2: block.value;
+                action-primary: block.primary;
+                action-clicked => { if !root.actions-locked { root.block-act(index, "action"); } }
+                action2-clicked => { if !root.actions-locked { root.block-act(index, "again"); } }
+                toggle-visible: block.tag == "toggle";
+                on: block.on;
+                ring: block.amount;
+                chart: block.chart;
+                chart-area: block.chart-area;
+                arc: block.arc;
+                act-icon: block.action-icon;
+                toggled(v) => { root.block-act(index, "toggle"); }
+            }
+
+            if block.kind == "chips": HorizontalLayout {
+                spacing: 6px;
+                alignment: start;
+                for chip[chip-index] in block.chips: Chip {
+                    text: chip;
+                    icon: chip-index < block.chip-icons.length ? block.chip-icons[chip-index] : "";
+                    on: chip-index == block.chip;
+                    clicked => { root.chip(index, chip-index); }
+                }
+            }
+
+            if block.kind == "devgrid": GridLayout {
+                spacing: 10px;
+                property <int> cols: max(1, Math.floor((root.width / 1px + 10) / 230));
+                property <length> card-width: (root.width - (cols - 1) * 10px) / cols;
+                for row[row-index] in block.rows: DevCard {
+                    data: row;
+                    row: Math.floor(row-index / cols);
+                    col: Math.mod(row-index, cols);
+                    width: card-width;
+                    row-action(a) => { root.act(index, row-index, a); }
+                }
+            }
+
+            if block.kind == "picks": GroupBox {
+                title: block.title;
+                hint: block.hint;
+                attention: index == root.focus-block;
+                grid := GridLayout {
+                    spacing: 8px;
+                    // The group's inner width: the page width minus 16px of
+                    // padding on each side. Reading self.width here would make
+                    // the layout depend on itself.
+                    property <length> inner: max(0px, root.width - 32px);
+                    property <int> cols: max(1, Math.floor((inner / 1px + 8) / 190));
+                    property <length> card-width: (inner - (cols - 1) * 8px) / cols;
+                    // A wrapper per row: `if` drops the card entirely for
+                    // rows that are not devices, and an empty wrapper has no
+                    // height, so it does not stretch the grid.
+                    for row[row-index] in block.rows: VerticalLayout {
+                        if row.kind == "pick": PickCard {
+                            data: row;
+                            width: grid.card-width;
+                            picked => { root.act(index, row-index, "action"); }
+                        }
+                    }
+                }
+                for row[row-index] in block.rows: SpecRowView {
+                    visible: row.kind != "pick";
+                    data: row;
+                    attention: root.focus-label != "" && row.label == root.focus-label;
+                    act(a) => { root.act(index, row-index, a); }
+                }
+            }
+
+            if block.kind == "note": Text {
+                text: block.value;
+                font-family: Theme.body;
+                color: Theme.muted;
+                font-size: 12.5px;
+                wrap: word-wrap;
+                horizontal-alignment: left;
+            }
+
+            if block.kind == "empty": VerticalLayout {
+                alignment: center;
+                spacing: 6px;
+                padding-top: 28px;
+                padding-bottom: 28px;
+                VectorIcon { icon-size: 40px; commands: block.icon; tint: Theme.muted; }
+                Text {
+                    text: block.title;
+                    font-family: Theme.body;
+                    color: Theme.muted;
+                    font-size: 13.5px;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                }
+                Text {
+                    text: block.hint;
+                    font-family: Theme.body;
+                    color: Theme.muted;
+                    font-size: 12px;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                    width: min(parent.width, 400px);
+                }
+            }
+        }
+    }
+}

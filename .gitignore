@@ -1,5 +1,6 @@
 # Rust build artifacts
 /target/
+slint-prototype/target/
 **/*.pdb
 
 # Editor / IDE
@@ -44,3 +45,6 @@ graphify-out/
 .cargo/
 .dev-deps/
 dev-deps.lock.txt
+
+# Python bytecode from parity tooling
+__pycache__/
