@@ -1,5 +1,7 @@
 mod breadbug;
 mod commands;
+#[cfg(test)]
+mod frontend_error_store_test;
 mod page;
 mod screenshot;
 
