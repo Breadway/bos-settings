@@ -163,16 +163,17 @@ export component Sidebar inherits Rectangle {
                                 Rectangle {
                                     border-radius: 9px;
                                     background: Theme.accent;
-                                    height: 16px;
+                                    height: 18px;
+                                    min-width: 18px;
                                     horizontal-stretch: 0;
                                     HorizontalLayout {
-                                        padding-left: 4px;
-                                        padding-right: 4px;
+                                        padding-left: 5px;
+                                        padding-right: 5px;
                                         alignment: center;
                                         Text {
                                             text: item.badge;
                                             font-family: Theme.body;
-                                            font-size: 9px;
+                                            font-size: 10px;
                                             font-weight: 600;
                                             color: Theme.on-accent;
                                             vertical-alignment: center;
@@ -212,9 +213,10 @@ export component Sidebar inherits Rectangle {
                         if root.rail && item.badge != "" && item.badge != "NEW": Rectangle {
                             x: parent.width - self.width - 2px;
                             y: 2px;
-                            // Explicit width: a self.width binding would be
-                            // solved before the layout sizes this overlay.
-                            width: 16px;
+                            // Grow with the count like the shipping badge
+                            // (min-width 14px, 3px padding): a fixed 16px
+                            // clipped "317" to "31".
+                            width: max(14px, badge-label.preferred-width + 6px);
                             height: 14px;
                             border-radius: 7px;
                             background: Theme.accent;
@@ -222,7 +224,7 @@ export component Sidebar inherits Rectangle {
                                 padding-left: 3px;
                                 padding-right: 3px;
                                 alignment: center;
-                                Text {
+                                badge-label := Text {
                                     text: item.badge;
                                     font-family: Theme.body;
                                     font-size: 8px;

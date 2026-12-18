@@ -5557,17 +5557,55 @@ fn updates() -> Page {
         .iter()
         .any(|update| update.name == "linux" || update.name.starts_with("linux-"));
     let failed = pacman_error.is_some() || bakery_error.is_some();
+    // Mirror Updates.svelte's summary: parts, snapshot note, kernel, then
+    // the firmware sentence, with the shipping failed-parts headline.
+    let (snapshots_configured, snapshots_live) = crate::backup::snapshot_available();
+    let snapshot_note = if snapshots_live {
+        " · snapshots aren't available in a live session"
+    } else if !snapshots_configured {
+        ""
+    } else {
+        " · a safety snapshot is taken first"
+    };
+    let firmware_sentence = if firmware.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " {} firmware {} can be checked on the Firmware page.",
+            firmware.len(),
+            if firmware.len() == 1 {
+                "device"
+            } else {
+                "devices"
+            }
+        )
+    };
     let mut h = if total == 0 && failed {
+        let mut failed_parts = Vec::new();
+        if pacman_error.is_some() {
+            failed_parts.push("system packages");
+        }
+        if bakery_error.is_some() {
+            failed_parts.push("bread apps");
+        }
+        let parts = failed_parts.join(" and ");
         hero(
             "Couldn't check for updates",
-            "Check your connection and try again. Details are below.",
+            &format!(
+                "BOS couldn't check {parts}. Check your connection and try again. Details are below."
+            ),
         )
     } else if total == 0 && !firmware.is_empty() {
         hero(
             "No package updates",
             &format!(
-                "{} firmware devices can be checked on the Firmware page.",
-                firmware.len()
+                "{} firmware {} can be checked on the Firmware page.",
+                firmware.len(),
+                if firmware.len() == 1 {
+                    "device"
+                } else {
+                    "devices"
+                }
             ),
         )
     } else if total == 0 {
@@ -5579,7 +5617,7 @@ fn updates() -> Page {
                 if total == 1 { "update" } else { "updates" }
             ),
             &format!(
-                "{}{}{}",
+                "{}{}{}.{}",
                 if pacman.is_empty() {
                     String::new()
                 } else {
@@ -5603,11 +5641,15 @@ fn updates() -> Page {
                         if bakery.len() == 1 { "app" } else { "apps" }
                     )
                 },
-                if kernel {
-                    " · includes a new kernel, restart after"
-                } else {
-                    ""
-                }
+                format!(
+                    "{snapshot_note}{}",
+                    if kernel {
+                        " · includes a new kernel, restart after"
+                    } else {
+                        ""
+                    }
+                ),
+                firmware_sentence
             ),
         )
     };
@@ -5649,7 +5691,7 @@ fn updates() -> Page {
     }
     if let Some(error) = &pacman_error {
         what.rows.push(Row {
-            kind: "hint".into(),
+            kind: "error".into(),
             id: "pacman-error".into(),
             label: format!("Couldn't check system updates: {error}"),
             ..Row::default()
@@ -5657,18 +5699,15 @@ fn updates() -> Page {
     }
     if let Some(error) = &bakery_error {
         what.rows.push(Row {
-            kind: "hint".into(),
+            kind: "error".into(),
             id: "bakery-error".into(),
             label: format!("Couldn't check bread app updates: {error}"),
             ..Row::default()
         });
     }
-    if let Err(error) = &firmware_result {
-        what.rows.push(row(
-            "hint",
-            &format!("Couldn't check firmware devices: {error}"),
-        ));
-    }
+    // No firmware error row: the shipping status treats a failed firmware
+    // check as an empty list, and fwupdmgr's raw JSON error (which is what
+    // firmware_result carries here) must not be dumped into the page.
     let disclosure = |id: &str, label: String, open: bool| Row {
         kind: "disclosure".into(),
         id: id.into(),
@@ -5770,34 +5809,128 @@ fn updates() -> Page {
             id: "rollback".into(),
             label: "Go back to before the update".into(),
             hint: match crate::backup::snapshot_available() {
-                (_, true) => "Snapshots aren't available in a live session.",
-                (false, _) => "Snapshots aren't set up on this system yet.",
-                _ => "Pick a snapshot in Backup & restore, or restart and choose it from the boot menu.",
+                (_, true) => "Snapshots aren't available in a live session; they start after you install BOS.",
+                (false, _) => "Snapshots aren't set up on this system yet, so an update can't be rolled back from one.",
+                _ => "Every update takes a snapshot first. Restart and pick it from the boot menu, or choose it in Backup & restore.",
             }.into(),
             action: "open:restore".into(),
             ..Row::default()
         }],
     );
-    p = p.rows(
-        "Update settings",
-        vec![
-            button("link-firmware", "Firmware", "open:firmware"),
-            button("link-channel", "Update channel", "open:channel"),
-        ],
-    );
-    // Automations lives here (the shipping app reaches it from its Desktop
-    // hub), so the link that opens it must exist somewhere reachable.
-    p = p.rows(
-        "More",
-        vec![Row {
-            kind: "line".into(),
-            id: "link-bread".into(),
-            label: "All automation settings".into(),
-            hint: "Adapters, modules and daemon control.".into(),
-            action: "open:bread".into(),
+
+    // The shipping Updates hub stacks its Firmware and Channel sections
+    // under Updates (Hub.svelte renders every tab section), so stack them
+    // here too instead of linking away to standalone pages.
+    let mut fw = group("Device firmware");
+    fw.hint =
+        "Updates for the computer itself: the BIOS, camera, dock and other parts that support it."
+            .into();
+    let regular: Vec<&crate::updates::Firmware> = firmware
+        .iter()
+        .filter(|device| !device.security_database)
+        .collect();
+    let databases: Vec<&crate::updates::Firmware> = firmware
+        .iter()
+        .filter(|device| device.security_database)
+        .collect();
+    if regular.is_empty() {
+        fw.rows.push(Row {
+            kind: "hint".into(),
+            id: "upd-fw-none".into(),
+            label: "No parts of this computer can update their firmware from here.".into(),
             ..Row::default()
-        }],
-    );
+        });
+    }
+    for device in &regular {
+        fw.rows.push(Row {
+            kind: "line".into(),
+            id: format!("upd-fw-{}", device.name),
+            label: device.name.clone(),
+            hint: format!("Version {}", device.version),
+            ..Row::default()
+        });
+    }
+    if !databases.is_empty() {
+        let open = disclosure_open("upd-fwdb", false);
+        fw.rows.push(disclosure(
+            "upd-fwdb",
+            format!("Secure Boot certificate lists ({})", databases.len()),
+            open,
+        ));
+        if open {
+            fw.rows.push(Row {
+                kind: "hint".into(),
+                id: "upd-fwdb-hint".into(),
+                label: "Lists of trusted and revoked boot software. They update together with the firmware.".into(),
+                ..Row::default()
+            });
+            for device in &databases {
+                fw.rows.push(Row {
+                    kind: "line".into(),
+                    id: format!("upd-fwdb-{}", device.name),
+                    label: device.name.clone(),
+                    hint: format!("Version {}", device.version),
+                    ..Row::default()
+                });
+            }
+        }
+    }
+    fw.rows.push(Row {
+        kind: "leftbutton".into(),
+        id: "upd-fw-check".into(),
+        action: "Check for firmware updates".into(),
+        ..Row::default()
+    });
+    if !firmware.is_empty() {
+        fw.rows.push(Row {
+            kind: "leftbutton".into(),
+            id: "upd-fw-install".into(),
+            action: "Install firmware updates".into(),
+            primary: true,
+            ..Row::default()
+        });
+    }
+    p = p.push(fw);
+
+    let mut channel_block = group("Bread apps channel");
+    channel_block.hint =
+        "How new the bread apps you get are. Nothing changes until you update.".into();
+    match crate::updates::track() {
+        Ok(current) => {
+            let selected = match current.as_str() {
+                "stable" => 0,
+                "beta" => 1,
+                "dev" => 2,
+                _ => -1,
+            };
+            channel_block.rows.push(Row {
+                kind: "seg".into(),
+                id: "upd-channel".into(),
+                label: "Channel".into(),
+                options: vec!["Stable".into(), "Beta".into(), "Development".into()],
+                selected,
+                ..Row::default()
+            });
+            channel_block.rows.push(row(
+                "hint",
+                match current.as_str() {
+                    "beta" => "Releases being tested before they become stable.",
+                    "dev" => "Every change as soon as it is made. Newest, and sometimes broken.",
+                    _ => "Finished releases. The safest choice.",
+                },
+            ));
+        }
+        Err(error) => {
+            channel_block.rows.push(row("hint", &error));
+        }
+    }
+    channel_block.rows.push(Row {
+        kind: "leftbutton".into(),
+        id: "upd-channel-update".into(),
+        action: "Update bread apps now".into(),
+        ..Row::default()
+    });
+    p = p.push(channel_block);
     p
 }
 
@@ -5816,6 +5949,24 @@ fn disclosure_open(id: &str, default: bool) -> bool {
 }
 
 fn updates_action(id: &str, action: &str) -> Result<(), String> {
+    // Stacked Firmware and Channel sections on this page (BSET-135): their
+    // ids also start with upd-, so handle them before the disclosure toggle.
+    if id == "upd-fw-check" && action == "action" {
+        return crate::updates::firmware_refresh();
+    }
+    if id == "upd-fw-install" && action == "action" {
+        return crate::updates::update("firmware", "");
+    }
+    if id == "upd-channel" && action.starts_with("seg:") {
+        let index = action
+            .trim_start_matches("seg:")
+            .parse::<usize>()
+            .unwrap_or(0);
+        return crate::updates::set_track(["stable", "beta", "dev"][index.min(2)]);
+    }
+    if id == "upd-channel-update" && action == "action" {
+        return crate::updates::update("bakery", "");
+    }
     if action == "action" && id.starts_with("upd-") && id != "upd-one-firmware" {
         if id == "upd-one-pacman" {
             return crate::updates::update("pacman", "");
@@ -8704,12 +8855,10 @@ fn firmware() -> Page {
         .filter(|device| device.security_database)
         .collect();
     let mut block = group("Device firmware");
-    if let Err(error) = &result {
-        block.rows.push(row(
-            "hint",
-            &format!("Couldn't check firmware devices: {error}"),
-        ));
-    } else if regular.is_empty() {
+    // The shipping get_updatable_firmware returns an empty list on any
+    // failure, so a failed check reads as "no parts" here too; fwupdmgr's
+    // raw JSON error must not be dumped into the page (BSET-135).
+    if regular.is_empty() {
         block.rows.push(Row {
             kind: "hint".into(),
             id: "firmware-none".into(),

@@ -56,9 +56,14 @@ pub struct Firmware {
     pub security_database: bool,
 }
 
-fn text(program: &str, args: &[&str]) -> Option<(bool, String)> {
-    let out = Command::new(program).args(args).output().ok()?;
-    Some((
+/// A spawn failure keeps the OS error, matching the shipping commands
+/// ("couldn't run bakery: No such file or directory (os error 2)").
+fn text_checked(program: &str, args: &[&str]) -> Result<(bool, String), String> {
+    let out = Command::new(program)
+        .args(args)
+        .output()
+        .map_err(|error| format!("couldn't run {program}: {error}"))?;
+    Ok((
         out.status.success(),
         format!(
             "{}{}",
@@ -69,7 +74,7 @@ fn text(program: &str, args: &[&str]) -> Option<(bool, String)> {
 }
 
 pub fn pacman_updates() -> Result<Vec<Pending>, String> {
-    let (ok, body) = text("pacman", &["-Qu"]).ok_or_else(|| "couldn't run pacman".to_string())?;
+    let (ok, body) = text_checked("pacman", &["-Qu"])?;
     if !ok && !body.trim().is_empty() {
         return Err(body.trim().to_string());
     }
@@ -93,8 +98,7 @@ pub fn pacman_updates() -> Result<Vec<Pending>, String> {
 }
 
 pub fn bakery_updates() -> Result<Vec<Pending>, String> {
-    let (ok, body) = text("bakery", &["--dry-run", "update", "--all"])
-        .ok_or_else(|| "couldn't run bakery".to_string())?;
+    let (ok, body) = text_checked("bakery", &["--dry-run", "update", "--all"])?;
     if !ok {
         return Err(body.trim().to_string());
     }
@@ -340,8 +344,7 @@ pub fn firmware_refresh() -> Result<(), String> {
 }
 
 pub fn track() -> Result<String, String> {
-    let (ok, body) =
-        text("bakery", &["track", "show"]).ok_or_else(|| "couldn't run bakery".to_string())?;
+    let (ok, body) = text_checked("bakery", &["track", "show"])?;
     if !ok {
         return Err(body.trim().to_string());
     }
@@ -368,8 +371,7 @@ pub fn set_track(track: &str) -> Result<(), String> {
     if !["stable", "beta", "dev"].contains(&track) {
         return Err("unknown track".into());
     }
-    let (ok, body) = text("bakery", &["track", "set", track])
-        .ok_or_else(|| "couldn't run bakery".to_string())?;
+    let (ok, body) = text_checked("bakery", &["track", "set", track])?;
     if ok {
         Ok(())
     } else {
