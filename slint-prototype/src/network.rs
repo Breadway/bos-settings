@@ -272,6 +272,15 @@ pub fn forget_network(ssid: &str) -> Result<(), String> {
 }
 
 pub fn rename_network(old: &str, new: &str) -> Result<(), String> {
+    rename_network_at(&networks_path(), old, new)
+}
+
+/// Rename one saved network in place: only the ssid value changes, so the
+/// stored password and any keys this editor does not model stay attached to
+/// the entry. A name that is already saved is refused before anything is
+/// written. The file is rewritten through the secure 0600 writer, never
+/// through a freshly built table that would drop fields.
+fn rename_network_at(path: &std::path::Path, old: &str, new: &str) -> Result<(), String> {
     let new = new.trim();
     if new == old {
         return Ok(());
@@ -279,8 +288,7 @@ pub fn rename_network(old: &str, new: &str) -> Result<(), String> {
     if new.is_empty() || new.contains(['\n', '\r', '\0']) {
         return Err("Enter a network name".into());
     }
-    let path = networks_path();
-    let original = std::fs::read_to_string(&path).map_err(|error| error.to_string())?;
+    let original = std::fs::read_to_string(path).map_err(|error| error.to_string())?;
     let mut doc = original
         .parse::<toml_edit::DocumentMut>()
         .map_err(|error| error.to_string())?;
@@ -299,7 +307,7 @@ pub fn rename_network(old: &str, new: &str) -> Result<(), String> {
         .find(|network| network.get("ssid").and_then(|item| item.as_str()) == Some(old))
         .ok_or("That network is no longer saved")?;
     network.insert("ssid", toml_edit::value(new));
-    crate::util::write_secure(&path, &doc.to_string())
+    crate::util::write_secure(path, &doc.to_string())
 }
 
 pub fn scan() -> Vec<Wifi> {
@@ -1079,6 +1087,42 @@ mod tests {
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("password = \"new-pass\""), "{text}");
         assert!(!text.contains("old"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn renaming_a_network_keeps_its_password_and_extra_keys() {
+        let (dir, path) = temp_networks("rename");
+        std::fs::write(
+            &path,
+            "[[networks]]\nssid = \"Home\"\npassword = \"fixture-only\"\n\nhidden = true\nautoconnect = false\n\n[[networks]]\nssid = \"Cabin\"\n",
+        )
+        .unwrap();
+        rename_network_at(&path, "Home", "Home 5G").unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("ssid = \"Home 5G\""), "ssid is renamed");
+        assert!(!text.contains("ssid = \"Home\""), "old ssid is gone");
+        assert!(text.contains("password ="), "password key is kept");
+        assert!(text.contains("autoconnect = false"), "extra key is kept");
+        assert!(text.contains("hidden = true"), "managed key is kept");
+        assert!(
+            text.contains("ssid = \"Cabin\""),
+            "other network is untouched"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "networks.toml must be 0600, got {mode:o}");
+        }
+        // Collision: refusing the rename must leave the file byte-identical.
+        let before = std::fs::read_to_string(&path).unwrap();
+        let error = rename_network_at(&path, "Cabin", "Home 5G").unwrap_err();
+        assert!(
+            error.contains("already saved"),
+            "collision is refused: {error}"
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
