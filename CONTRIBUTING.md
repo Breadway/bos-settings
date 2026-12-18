@@ -63,33 +63,35 @@ release it's a candidate for).
 ## Local development
 
 `bos-settings` is a Tauri app: the Svelte frontend lives in `frontend/`,
-the Rust backend in `src/src/` (the checkout root is conventionally named
-`src`, and the backend's own crate is also called `src`, not `src-tauri`).
-The frontend must be built before the Rust build; `tauri.conf.json`'s
-`beforeBuildCommand` hook only fires under `cargo tauri build`, not plain
-`cargo build`, so CI runs it explicitly:
+the Tauri crate (its `Cargo.toml`, `tauri.conf.json` and build script)
+lives in `src/`, and the Rust sources live in `src/src/`. Paths look
+doubled only when the checkout root itself is conventionally named
+`src`. The frontend must be built before the Rust build;
+`tauri.conf.json`'s `beforeBuildCommand` hook only fires under
+`cargo tauri build`, not plain `cargo build`, so CI runs it explicitly:
 
 ```sh
 cd frontend && npm ci && npm run build
-cd ../src/src && cargo build --release --locked
+cd ../src && cargo build --release --locked
 cargo test --release --locked
 ```
 
-Cargo.toml (`src/src/Cargo.toml`) pins every `git.breadway.dev` dependency
+Cargo.toml (`src/Cargo.toml`) pins every `git.breadway.dev` dependency
 (bread-theme, bread-utils) to a release tag; the commands above build
 against exactly those tagged versions, same as a stable/beta release
 would. To instead build against those dependencies' own `main` (what
 `dev-release.yml` and `check.yml` do, and what you need to exercise a
 cross-repo change before either side is tagged), run bread-ecosystem's
-shared script from `src/src`:
+shared script from the crate dir (`src`, where the commands above leave
+you):
 
 ```sh
 /path/to/bread-ecosystem/scripts/dev-deps.sh --root .
 cargo build --release   # no --locked: the patched deps resolve to main
 ```
 
-This clones each dependency repo's `main` as a true sibling of `src/src`
-(or wherever `DEV_DEPS_DIR` points, if set), writes a generated,
+This clones each dependency repo's `main` as a true sibling of the
+crate dir (or wherever `DEV_DEPS_DIR` points, if set), writes a generated,
 gitignored `.cargo/config.toml`, and updates `Cargo.lock` to match. Discard
 both (`git checkout -- Cargo.lock` and remove `.cargo/config.toml`) when
 you're done. See bread-ecosystem's `docs/release-channels.md`
