@@ -344,6 +344,36 @@ mod tests {
     }
 
     #[test]
+    fn settings_round_trip_through_the_config_keys() {
+        // Save then read back through the same getters get_breadbug_settings
+        // uses, then serialize and parse again (the load_doc side), and
+        // save a second time with different values (BSET-133).
+        let mut doc: toml_edit::DocumentMut = "[store]\nmax_apps = 5\n".parse().unwrap();
+        let chosen = vec!["clip".to_string(), "search".to_string()];
+        apply_settings(&mut doc, true, false, &chosen, 8 << 20);
+        assert_eq!(get_bool(&doc, &["upload_enabled"]), Some(true));
+        assert_eq!(get_bool(&doc, &["notify_fixed"]), Some(false));
+        let excluded = clean_exclusions(&get_str_list(&doc, &["excluded_apps"])).unwrap();
+        assert_eq!(excluded, ["clip", "search"]);
+        assert_eq!(stored_cap(&doc), Some(8 << 20));
+        let text = doc.to_string();
+        let reparsed: toml_edit::DocumentMut = text.parse().unwrap();
+        assert_eq!(get_bool(&reparsed, &["upload_enabled"]), Some(true));
+        assert_eq!(stored_cap(&reparsed), Some(8 << 20));
+        assert!(
+            text.contains("max_apps = 5"),
+            "unrelated store bound survives"
+        );
+
+        let mut second: toml_edit::DocumentMut = text.parse().unwrap();
+        apply_settings(&mut second, false, true, &[], 4 << 20);
+        assert_eq!(get_bool(&second, &["upload_enabled"]), Some(false));
+        assert_eq!(get_bool(&second, &["notify_fixed"]), Some(true));
+        assert!(get_str_list(&second, &["excluded_apps"]).is_empty());
+        assert_eq!(stored_cap(&second), Some(4 << 20));
+    }
+
+    #[test]
     fn store_cap_is_bounded() {
         assert_eq!(clean_store_cap(8 << 20).unwrap(), 8 << 20);
         assert_eq!(clean_store_cap(STORE_CAP_MIN).unwrap(), STORE_CAP_MIN);
