@@ -1,3 +1,4 @@
+mod breadbug;
 mod commands;
 mod page;
 mod screenshot;
@@ -6,6 +7,11 @@ use tauri::{Emitter, Manager};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    breadbug::enable(
+        "settings",
+        breadbug::options(env!("CARGO_PKG_VERSION")),
+        "BOS_SETTINGS_TEST_PANIC_AFTER_TICKS",
+    );
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--scheduled-backup") {
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -129,6 +135,7 @@ pub fn run() {
             commands::breadbug::breadbug_wipe_local,
             commands::breadbug::open_breadbug,
             commands::breadbug::open_breadbug_privacy,
+            commands::breadbug::report_frontend_error,
             commands::breadpad::get_breadpad_config,
             commands::breadpad::save_breadpad_config,
             commands::breadsearch::get_breadsearch_config,
@@ -285,13 +292,15 @@ pub fn run() {
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
-        .run(|app, event| {
+        .run(|app, event| match event {
+            tauri::RunEvent::MainEventsCleared => breadbug::tick(),
             // A display change nobody confirmed is undone before the process
             // goes away, however the window was closed.
-            if let tauri::RunEvent::Exit = event {
+            tauri::RunEvent::Exit => {
                 if let Some(guard) = app.try_state::<commands::display_guard::DisplayGuard>() {
                     guard.revert_on_exit();
                 }
             }
+            _ => {}
         });
 }

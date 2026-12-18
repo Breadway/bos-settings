@@ -12,6 +12,7 @@
 	import SectionError from "$lib/components/SectionError.svelte";
 	import { go, nav, NAVIGATE_KEY, type Navigate } from "$lib/nav.svelte";
 	import { initTheme } from "$lib/theme";
+	import { installFrontendErrorReporting, reportFrontendError } from "$lib/frontendErrors";
 	import { VIEWS } from "$lib/views/registry";
 	import "$lib/styles/app.css";
 
@@ -22,6 +23,7 @@
 	setContext<Navigate>(NAVIGATE_KEY, go);
 
 	onMount(() => {
+		const stopErrorReporting = installFrontendErrorReporting();
 		initTheme();
 		// `--page <id>` on this launch, if any: read once, before first
 		// paint decides which view to render, so there's no flash of Home.
@@ -53,6 +55,7 @@
 			unlistenNavigate.then((f) => f());
 			window.removeEventListener("keydown", onKey);
 			window.removeEventListener("beforeunload", onUnload);
+			stopErrorReporting();
 		};
 	});
 
@@ -89,7 +92,7 @@
 		<main class="content" bind:this={contentEl} inert={drafts.saving}>
 			{#key nav.page}
 				{#if ActiveView}
-					<svelte:boundary onerror={(e) => console.error("page failed", e)}>
+					<svelte:boundary onerror={(e) => { console.error("page failed", e); reportFrontendError(e instanceof Error ? e.message : String(e), "svelte-boundary"); }}>
 						<ActiveView />
 						{#snippet failed(error, reset)}
 							<div class="page-error"><SectionError {error} {reset} /></div>
