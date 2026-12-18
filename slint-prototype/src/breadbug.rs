@@ -26,6 +26,13 @@ pub fn state_dir() -> PathBuf {
     state_base().join("bread").join("breadbug")
 }
 
+/// The on-disk bugstore root, mirroring bread-bug's `config::store_root`:
+/// the store is a sibling of the breadbug state dir under `bread/`, at
+/// `<state>/bread/bugstore`, not nested inside the state dir itself.
+pub fn store_root() -> PathBuf {
+    state_base().join("bread").join("bugstore")
+}
+
 pub struct Settings {
     pub installed: bool,
     pub upload: bool,
@@ -111,7 +118,11 @@ fn parse_installed_apps(text: &str) -> Vec<String> {
 }
 
 fn stored_app_ids() -> Vec<String> {
-    let mut apps: Vec<String> = std::fs::read_dir(state_dir().join("bugstore").join("apps"))
+    stored_app_ids_at(&store_root())
+}
+
+fn stored_app_ids_at(root: &std::path::Path) -> Vec<String> {
+    let mut apps: Vec<String> = std::fs::read_dir(root.join("apps"))
         .map(|entries| {
             entries
                 .flatten()
@@ -372,6 +383,43 @@ mod tests {
     }
 
     #[test]
+    fn shipping_store_layout_is_the_one_read_counted_and_wiped() {
+        // The store root is a sibling of the breadbug state dir under
+        // bread/, matching bread-bug's config::store_root (BSET-136).
+        assert_eq!(store_root().parent(), state_dir().parent());
+        assert_eq!(
+            store_root().file_name().unwrap().to_str().unwrap(),
+            "bugstore"
+        );
+
+        let base = std::env::temp_dir().join(format!(
+            "bos-settings-slint-bugstore-{}-ship",
+            std::process::id()
+        ));
+        let shipping = base.join("bread").join("bugstore");
+        let wrong = base.join("bread").join("breadbug").join("bugstore");
+        std::fs::create_dir_all(shipping.join("apps").join("clip")).unwrap();
+        std::fs::write(shipping.join("apps").join("clip").join("log"), "12345").unwrap();
+        std::fs::create_dir_all(wrong.join("apps").join("wrongapp")).unwrap();
+        std::fs::write(
+            wrong.join("apps").join("wrongapp").join("log"),
+            "x".repeat(100),
+        )
+        .unwrap();
+
+        // Only the shipping-layout app is listed and counted; the old
+        // nested location is not treated as stored apps.
+        assert_eq!(stored_app_ids_at(&shipping), ["clip"]);
+        assert_eq!(store_bytes_at(&shipping), 5);
+
+        // Wipe operates on the shipping root and removes its apps dir.
+        wipe_local_at(&shipping).unwrap();
+        assert!(!shipping.join("apps").exists());
+        assert!(wrong.join("apps").join("wrongapp").exists());
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
     fn exclusions_are_valid_sorted_and_deduplicated() {
         let list = clean_exclusions(&["search".into(), "clip".into(), "clip".into()]).unwrap();
         assert_eq!(list, ["clip", "search"]);
@@ -532,6 +580,10 @@ pub fn delete_report(receipt: &str) -> Result<String, String> {
 }
 
 pub fn store_bytes() -> u64 {
+    store_bytes_at(&store_root())
+}
+
+fn store_bytes_at(root: &std::path::Path) -> u64 {
     fn walk(dir: &std::path::Path) -> u64 {
         std::fs::read_dir(dir)
             .map(|entries| {
@@ -549,7 +601,7 @@ pub fn store_bytes() -> u64 {
             })
             .unwrap_or(0)
     }
-    walk(&state_dir().join("bugstore"))
+    walk(root)
 }
 
 pub fn queued() -> usize {
@@ -577,7 +629,11 @@ pub fn clear_queue() -> usize {
 }
 
 pub fn wipe_local() -> Result<(), String> {
-    let apps = state_dir().join("bugstore/apps");
+    wipe_local_at(&store_root())
+}
+
+fn wipe_local_at(root: &std::path::Path) -> Result<(), String> {
+    let apps = root.join("apps");
     match std::fs::remove_dir_all(&apps) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
