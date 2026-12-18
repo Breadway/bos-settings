@@ -554,10 +554,20 @@ fn main() -> anyhow::Result<()> {
                     return;
                 };
                 let page = window.get_page().to_string();
-                if is_update_page(&page) {
+                if is_progress_page(&page) {
                     if let Some(progress) = updates::progress_since(update_revision) {
                         update_revision = progress.revision;
                         window.set_update_stage(progress.stage.into());
+                        window.set_update_steps(slint::ModelRc::new(slint::VecModel::from(
+                            progress
+                                .steps
+                                .iter()
+                                .map(|(label, state)| crate::UpdateStep {
+                                    label: label.clone().into(),
+                                    state: state.clone().into(),
+                                })
+                                .collect::<Vec<_>>(),
+                        )));
                         window.set_update_log(
                             progress
                                 .log
@@ -649,25 +659,15 @@ fn main() -> anyhow::Result<()> {
             .row_data(block as usize)
             .and_then(|block| block.rows.row_data(row as usize))
             .map(|row| row.id.to_string());
-        let updating = is_update_page(&page)
-            && expected_id.as_deref().is_some_and(|id| {
-                id.starts_with("upd:bakery:")
-                    || matches!(
-                        id,
-                        "upd-one-pacman"
-                            | "upd-one-bakery"
-                            | "update-without-snapshot"
-                            | "firmware-check"
-                            | "firmware-install"
-                            | "channel"
-                            | "channel-update"
-                    )
-            });
-        if is_update_page(&page) && window.get_update_busy() {
+        let stage_line = expected_id
+            .as_deref()
+            .and_then(|id| operation_stage(&page, id));
+        let updating = stage_line.is_some();
+        if is_progress_page(&page) && window.get_update_busy() {
             return;
         }
-        if updating {
-            begin_update(&window, "Working…");
+        if let Some(stage_line) = stage_line {
+            begin_update(&window, stage_line);
         }
         let weak = window.as_weak();
         let writes = row_writes.clone();
@@ -845,6 +845,45 @@ fn main() -> anyhow::Result<()> {
 
 fn is_update_page(page: &str) -> bool {
     matches!(page, "updates" | "firmware" | "channel")
+}
+
+/// Pages whose long operations stream into the shared progress log
+/// (BSET-136): the update pages plus Backup & restore, whose restic runs
+/// stream through the same progress state. Unlike is_update_page this does
+/// not drive the "Checking for updates" loading placeholder.
+fn is_progress_page(page: &str) -> bool {
+    is_update_page(page) || page == "restore"
+}
+
+/// The stage line shown while a long operation runs, by page and row id.
+fn operation_stage(page: &str, id: &str) -> Option<&'static str> {
+    if is_update_page(page) {
+        let known = id.starts_with("upd:bakery:")
+            || matches!(
+                id,
+                "upd-one-pacman"
+                    | "upd-one-bakery"
+                    | "update-without-snapshot"
+                    | "firmware-check"
+                    | "firmware-install"
+                    | "channel"
+                    | "channel-update"
+            );
+        return known.then_some("Working…");
+    }
+    if page == "restore" {
+        return Some(match id {
+            "backup-install" => "Installing restic…",
+            "backup-now" => "Backing up…",
+            "restic-preview" => "Previewing restore…",
+            "snap-create" => "Taking a snapshot…",
+            id if id.starts_with("restic-restore:") => "Restoring…",
+            id if id.starts_with("snap-restore:") => "Restoring snapshot…",
+            id if id.starts_with("snap-delete:") => "Deleting snapshot…",
+            _ => return None,
+        });
+    }
+    None
 }
 
 fn begin_update(window: &AppWindow, stage: &str) {

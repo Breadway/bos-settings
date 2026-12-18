@@ -15,13 +15,15 @@ pub fn config_path() -> PathBuf {
     config_dir().join("bread").join("breadbug.toml")
 }
 
-pub fn state_dir() -> PathBuf {
+fn state_base() -> PathBuf {
     std::env::var_os("XDG_STATE_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/state")))
         .unwrap_or_else(|| PathBuf::from(".local/state"))
-        .join("bread")
-        .join("breadbug")
+}
+
+pub fn state_dir() -> PathBuf {
+    state_base().join("bread").join("breadbug")
 }
 
 pub struct Settings {
@@ -34,6 +36,129 @@ pub struct Settings {
 
 pub const PRIVACY_URL: &str = "https://bos.breadway.dev/#reports";
 pub const DEFAULT_STORE_CAP: u64 = 32 << 20;
+
+/// The consent notice, mirrored from bread-bug's consent.rs (the shipping
+/// settings page renders the same text from there). Keep the two in step:
+/// the notice states the same three promises in both places.
+pub const CONSENT_TEXT: &str = "\
+Reporting a problem
+
+A report contains your app's recent log lines, crash frames, event names and
+basic system facts such as OS, kernel, GPU driver and bread versions. Personal
+values such as your name, home folder, hostname, IP addresses, emails and
+tokens are replaced before anything is stored or shown. You can read the whole
+report before deciding.
+
+Nothing is sent unless you choose Send, and sending is off by default. You can
+save the report to a file instead.";
+
+/// Prompt text for the transition-only discard-or-keep question, mirroring
+/// frontend/src/lib/bugReports.ts (BSET-133/BSET-136).
+pub fn discard_queue_message(queued: usize) -> String {
+    format!("{queued} report(s) are waiting to be sent. Sending is now off. Discarding deletes them; keeping them holds them until you turn sending back on.")
+}
+
+/// Whether turning sending off must ask about the waiting queue: only on
+/// the on-to-off transition, never on later saves while already off.
+pub fn discard_prompt_needed(
+    previous_upload_enabled: bool,
+    upload_enabled: bool,
+    queued: usize,
+) -> bool {
+    previous_upload_enabled && !upload_enabled && queued > 0
+}
+
+/// Local wipe confirmation, mirroring WIPE_CONFIRM_MESSAGE in
+/// frontend/src/lib/bugReports.ts: deleted local data cannot be recovered.
+pub const WIPE_CONFIRM_MESSAGE: &str =
+    "Delete all the logs and crash information breadbug has stored on this computer? This cannot be undone.";
+
+/// Registered sibling app ids, mirrored from bread-shared's KNOWN_APPS
+/// (the list bread-bug's installed-app mapping checks against).
+const KNOWN_APPS: &[&str] = &[
+    "clip", "pad", "bar", "box", "lock", "mon", "paper", "search", "shot", "arr", "crumbs", "help",
+    "bakery", "cast", "cloud", "ram",
+];
+
+const DAEMON_APP: &str = "breadd";
+
+/// The app id a bakery package provides, mirroring bread-bug's
+/// app_for_package: `bread` provides the breadd daemon, `breadbar` is app
+/// `bar`, and anything not a known app does not report through breadd.
+fn app_for_package(pkg: &str) -> Option<String> {
+    if pkg == "bread" {
+        return Some(DAEMON_APP.to_string());
+    }
+    let id = pkg.strip_prefix("bread").unwrap_or(pkg);
+    KNOWN_APPS.contains(&id).then(|| id.to_string())
+}
+
+/// Parse bakery's installed.json package names into app ids.
+fn parse_installed_apps(text: &str) -> Vec<String> {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(text) else {
+        return Vec::new();
+    };
+    let Some(packages) = value.get("packages").and_then(|v| v.as_object()) else {
+        return Vec::new();
+    };
+    let mut apps: Vec<String> = packages
+        .keys()
+        .filter_map(|name| app_for_package(name))
+        .collect();
+    apps.sort();
+    apps.dedup();
+    apps
+}
+
+fn stored_app_ids() -> Vec<String> {
+    let mut apps: Vec<String> = std::fs::read_dir(state_dir().join("bugstore").join("apps"))
+        .map(|entries| {
+            entries
+                .flatten()
+                .filter(|entry| entry.path().is_dir())
+                .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                .filter(|id| valid_app_id(id))
+                .collect()
+        })
+        .unwrap_or_default();
+    apps.sort();
+    apps
+}
+
+pub struct AppChoice {
+    pub id: String,
+    pub installed: bool,
+    pub excluded: bool,
+}
+
+/// Apps that can be excluded: everything installed plus anything already
+/// excluded or holding stored data, so an exclusion can always be undone.
+/// Pure merge over the three sources, mirroring the shipping app_choices.
+fn choices_from(installed: &[String], stored: &[String], excluded: &[String]) -> Vec<AppChoice> {
+    let mut ids: Vec<String> = installed
+        .iter()
+        .chain(stored.iter())
+        .chain(excluded.iter())
+        .filter(|id| valid_app_id(id))
+        .cloned()
+        .collect();
+    ids.sort();
+    ids.dedup();
+    ids.into_iter()
+        .map(|id| AppChoice {
+            installed: installed.contains(&id),
+            excluded: excluded.contains(&id),
+            id,
+        })
+        .collect()
+}
+
+pub fn app_choices(excluded: &[String]) -> Vec<AppChoice> {
+    let state_text = std::fs::read_to_string(state_base().join("bakery").join("installed.json"))
+        .unwrap_or_default();
+    let installed = parse_installed_apps(&state_text);
+    choices_from(&installed, &stored_app_ids(), excluded)
+}
 
 pub fn clean_store_cap(bytes: u64) -> Result<u64, String> {
     if (1 << 20..=1 << 30).contains(&bytes) {
@@ -195,6 +320,58 @@ mod tests {
     }
 
     #[test]
+    fn discard_prompt_fires_only_on_the_on_to_off_transition() {
+        assert!(super::discard_prompt_needed(true, false, 2));
+        assert!(!super::discard_prompt_needed(false, false, 2));
+        assert!(!super::discard_prompt_needed(true, false, 0));
+        assert!(!super::discard_prompt_needed(true, true, 2));
+        assert!(!super::discard_prompt_needed(false, true, 2));
+        assert_eq!(
+            super::discard_queue_message(2),
+            "2 report(s) are waiting to be sent. Sending is now off. Discarding deletes them; keeping them holds them until you turn sending back on."
+        );
+        assert!(super::WIPE_CONFIRM_MESSAGE.contains("cannot be undone"));
+        for needle in [
+            "Nothing is sent unless you choose Send",
+            "off by default",
+            "read the whole",
+        ] {
+            assert!(super::CONSENT_TEXT.contains(needle), "{needle}");
+        }
+    }
+
+    #[test]
+    fn installed_apps_map_packages_to_app_ids() {
+        let text = r#"{"track":"dev","packages":{
+            "breadbar":{"version":"1"},
+            "bread":{"version":"1"},
+            "bakery":{"version":"1"},
+            "bread-theme":{"version":"1"},
+            "unrelated":{"version":"1"}
+        }}"#;
+        assert_eq!(
+            super::parse_installed_apps(text),
+            ["bakery", "bar", "breadd"]
+        );
+        assert!(super::parse_installed_apps("not json").is_empty());
+        assert!(super::parse_installed_apps("{}").is_empty());
+    }
+
+    #[test]
+    fn choices_merge_installed_stored_and_excluded() {
+        let choices = super::choices_from(
+            &["bar".into()],
+            &["clip".into(), "bar".into()],
+            &["search".into(), "Bad Id".into()],
+        );
+        let ids: Vec<&str> = choices.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(ids, ["bar", "clip", "search"]);
+        assert!(choices[0].installed && !choices[0].excluded);
+        assert!(!choices[1].installed && !choices[1].excluded);
+        assert!(!choices[2].installed && choices[2].excluded);
+    }
+
+    #[test]
     fn exclusions_are_valid_sorted_and_deduplicated() {
         let list = clean_exclusions(&["search".into(), "clip".into(), "clip".into()]).unwrap();
         assert_eq!(list, ["clip", "search"]);
@@ -212,6 +389,7 @@ pub struct Report {
     pub kind: String,
     pub app: String,
     pub status: String,
+    pub fixed_in: Option<String>,
     pub path: Option<String>,
     pub receipt: Option<String>,
 }
@@ -238,6 +416,10 @@ pub fn history() -> Vec<Report> {
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .into(),
+            fixed_in: value
+                .get("fixed_in")
+                .and_then(|value| value.as_str())
+                .map(str::to_string),
             path: value
                 .get("path")
                 .and_then(|v| v.as_str())

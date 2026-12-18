@@ -1,7 +1,8 @@
 //! File backups through restic, plus snapper snapshots.
 
+use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 #[derive(Clone, Debug, Default)]
 pub struct Config {
@@ -184,25 +185,60 @@ pub fn restic_snapshots() -> Result<Vec<ResticSnapshot>, String> {
         .unwrap_or_default())
 }
 
+/// Drain one output stream to the shared progress log line by line (like
+/// the update runner), collecting the full text for the caller.
+fn stream_lines(reader: impl Read) -> String {
+    let mut text = String::new();
+    let mut bytes: Vec<u8> = Vec::new();
+    let mut record = |bytes: &mut Vec<u8>, text: &mut String| {
+        let line = crate::util::strip_ansi(&String::from_utf8_lossy(bytes));
+        text.push_str(&line);
+        text.push('\n');
+        if !line.trim().is_empty() {
+            crate::updates::log_line(line);
+        }
+        bytes.clear();
+    };
+    for byte in BufReader::new(reader).bytes().map_while(Result::ok) {
+        match byte {
+            b'\r' | b'\n' => record(&mut bytes, &mut text),
+            byte if bytes.len() < 4096 => bytes.push(byte),
+            _ => {}
+        }
+    }
+    record(&mut bytes, &mut text);
+    text
+}
+
 fn run_restic(action: &str, args: &[String], config: &Config) -> Result<String, String> {
-    let output = Command::new("restic")
+    // Streamed like updates (BSET-136): the restore page shows the lines
+    // as restic produces them instead of one final failure string. Both
+    // streams drain concurrently so a full pipe cannot stall the child.
+    let mut child = Command::new("restic")
         .args(["--repo", &config.repo])
         .args(args)
         .env("RESTIC_PASSWORD", &config.password)
-        .stdin(std::process::Stdio::null())
-        .output()
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .map_err(|error| format!("couldn't start {action}: {error}"))?;
-    if output.status.success() {
-        Ok(format!(
-            "{}{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        ))
+    let stdout = child.stdout.take().unwrap();
+    let stderr = child.stderr.take().unwrap();
+    let (status, stdout, stderr) = std::thread::scope(|scope| {
+        let out_thread = scope.spawn(|| stream_lines(stdout));
+        let err_thread = scope.spawn(|| stream_lines(stderr));
+        (
+            child.wait(),
+            out_thread.join().unwrap(),
+            err_thread.join().unwrap(),
+        )
+    });
+    let status = status.map_err(|error| error.to_string())?;
+    if status.success() {
+        Ok(format!("{stdout}{stderr}"))
     } else {
-        Err(format!(
-            "{action} failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ))
+        Err(format!("{action} failed: {}", stderr.trim()))
     }
 }
 
@@ -544,6 +580,12 @@ pub fn reboot() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn streamed_lines_are_collected_in_order() {
+        let text = stream_lines(std::io::Cursor::new(b"one\ntwo\rthree".to_vec()));
+        assert!(text.starts_with("one\ntwo\nthree"), "{text:?}");
+    }
 
     #[test]
     fn repo_validation_is_strict() {

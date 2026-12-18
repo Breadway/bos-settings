@@ -28,6 +28,13 @@ export struct SpecRow {
     selected: int,
 }
 
+// One update-everything step (the shipping app's updateRun.steps): a label
+// and a waiting/running/done/failed state.
+export struct UpdateStep {
+    label: string,
+    state: string,
+}
+
 export struct SpecBlock {
     kind: string,
     title: string,
@@ -1517,6 +1524,7 @@ export component SpecPage inherits VerticalLayout {
     in property <string> lede;
     in property <string> status;
     in property <string> operation-stage;
+    in property <[UpdateStep]> operation-steps;
     in property <string> operation-log;
     in property <bool> actions-locked;
     private property <bool> log-open: true;
@@ -1562,8 +1570,31 @@ export component SpecPage inherits VerticalLayout {
     VerticalLayout {
         spacing: 14px;
         alignment: start;
-        if root.operation-stage != "" || root.operation-log != "": GroupBox {
+        if root.operation-stage != "" || root.operation-steps.length > 0 || root.operation-log != "": GroupBox {
             title: "PROGRESS";
+            if root.operation-steps.length > 0: VerticalLayout {
+                spacing: 8px;
+                alignment: start;
+                for step in root.operation-steps: HorizontalLayout {
+                    spacing: 10px;
+                    alignment: start;
+                    Rectangle {
+                        width: 10px;
+                        height: 10px;
+                        border-radius: 5px;
+                        border-width: 2px;
+                        border-color: step.state == "failed" ? Theme.red : (step.state == "waiting" ? Theme.line : Theme.accent);
+                        background: step.state == "done" ? Theme.accent : (step.state == "failed" ? Theme.red : transparent);
+                    }
+                    Text {
+                        text: step.label;
+                        font-family: Theme.body;
+                        color: step.state == "failed" ? Theme.red : (step.state == "waiting" ? Theme.muted : Theme.fg);
+                        font-size: 13px;
+                        vertical-alignment: center;
+                    }
+                }
+            }
             if root.operation-stage != "": Lede { text: root.operation-stage; }
             if root.operation-log != "": HorizontalLayout {
                 alignment: start;
@@ -1685,7 +1716,10 @@ export component SpecPage inherits VerticalLayout {
                 spacing: 6px;
                 padding-top: 28px;
                 padding-bottom: 28px;
-                VectorIcon { icon-size: 40px; commands: block.icon; tint: Theme.muted; }
+                HorizontalLayout {
+                    alignment: center;
+                    VectorIcon { icon-size: 40px; commands: block.icon; tint: Theme.muted; }
+                }
                 Text {
                     text: block.title;
                     font-family: Theme.body;

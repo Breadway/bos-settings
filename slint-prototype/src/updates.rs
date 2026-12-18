@@ -8,6 +8,9 @@ use std::sync::{LazyLock, Mutex};
 pub struct Progress {
     pub stage: String,
     pub log: std::collections::VecDeque<String>,
+    /// Per-job steps for update-everything, mirroring the shipping app's
+    /// updateRun.steps: ("label", "waiting" | "running" | "done" | "failed").
+    pub steps: Vec<(String, String)>,
     pub revision: u64,
 }
 
@@ -21,8 +24,35 @@ pub fn progress_since(revision: u64) -> Option<Progress> {
 pub fn clear_progress(stage: &str) {
     let mut progress = PROGRESS.lock().unwrap();
     progress.log.clear();
+    progress.steps.clear();
     progress.stage = stage.into();
     progress.revision += 1;
+}
+
+/// Append one streamed output line to the shared progress log. Used by the
+/// restic runner so restore operations stream like updates do (BSET-136).
+pub(crate) fn log_line(line: String) {
+    append(line);
+}
+
+pub(crate) fn set_steps(steps: Vec<(String, String)>) {
+    let mut progress = PROGRESS.lock().unwrap();
+    progress.steps = steps;
+    progress.revision += 1;
+}
+
+pub(crate) fn mark_step(index: usize, state: &str) {
+    let mut progress = PROGRESS.lock().unwrap();
+    if let Some(step) = progress.steps.get_mut(index) {
+        step.1 = state.to_string();
+        progress.revision += 1;
+    }
+}
+
+/// The snapshot step failed: the user cancelled the snapshot-less confirm,
+/// matching the shipping app marking its first step failed (BSET-136).
+pub(crate) fn fail_first_step() {
+    mark_step(0, "failed");
 }
 
 pub fn stage(stage: &str) {
@@ -287,17 +317,62 @@ pub enum UpdateAll {
     Complete,
 }
 
+/// The update-everything step list, mirroring Updates.svelte: the snapshot
+/// step first (labelled by whether snapshots can be taken here), then one
+/// step per job, all waiting.
+pub(crate) fn update_all_steps() -> Vec<(String, String)> {
+    let (configured, live) = crate::backup::snapshot_available();
+    let snapshot_label = if live || !configured {
+        "Checking for a safety snapshot"
+    } else {
+        "Taking a safety snapshot"
+    };
+    vec![
+        (snapshot_label.to_string(), "running".to_string()),
+        ("System packages".to_string(), "waiting".to_string()),
+        ("Bread apps".to_string(), "waiting".to_string()),
+        ("Firmware".to_string(), "waiting".to_string()),
+    ]
+}
+
 pub fn update_all(allow_without_snapshot: bool) -> Result<UpdateAll, String> {
+    set_steps(update_all_steps());
     stage("Checking for a safety snapshot…");
-    if !allow_without_snapshot && crate::backup::create_update_snapshot()?.is_none() {
+    let snapshot = if allow_without_snapshot {
+        append("Continuing without a system snapshot".into());
+        None
+    } else {
+        match crate::backup::create_update_snapshot() {
+            Ok(snapshot) => snapshot,
+            Err(error) => {
+                mark_step(0, "failed");
+                return Err(error);
+            }
+        }
+    };
+    if snapshot.is_some() {
+        append(format!(
+            "Created system snapshot {}",
+            snapshot.as_deref().unwrap()
+        ));
+    }
+    if !allow_without_snapshot && snapshot.is_none() {
         return Ok(UpdateAll::NeedsConfirmation);
     }
-    for kind in ["pacman", "bakery", "firmware"] {
-        if kind == "firmware" && !crate::util::command_exists("fwupdmgr") {
+    mark_step(0, "done");
+    for (offset, kind) in ["pacman", "bakery", "firmware"].iter().enumerate() {
+        let index = offset + 1;
+        mark_step(index, "running");
+        if *kind == "firmware" && !crate::util::command_exists("fwupdmgr") {
             append("Firmware skipped: fwupdmgr is not installed.".into());
+            mark_step(index, "done");
             continue;
         }
-        run_update(kind, "").map_err(|error| format!("{kind}: {error}"))?;
+        if let Err(error) = run_update(kind, "") {
+            mark_step(index, "failed");
+            return Err(format!("{kind}: {error}"));
+        }
+        mark_step(index, "done");
     }
     Ok(UpdateAll::Complete)
 }
@@ -418,6 +493,23 @@ mod tests {
         assert_eq!(args, ["update", "-y"]);
         assert!(plan_update("bakery", "--noconfirm").is_err());
         assert!(plan_update("nonsense", "").is_err());
+    }
+
+    #[test]
+    fn update_all_steps_mirror_the_shipping_step_list() {
+        let steps = update_all_steps();
+        assert_eq!(steps.len(), 4);
+        assert!(
+            steps[0].0 == "Taking a safety snapshot"
+                || steps[0].0 == "Checking for a safety snapshot",
+            "{}",
+            steps[0].0
+        );
+        assert_eq!(steps[0].1, "running");
+        assert_eq!(steps[1].0, "System packages");
+        assert_eq!(steps[2].0, "Bread apps");
+        assert_eq!(steps[3].0, "Firmware");
+        assert!(steps[1..].iter().all(|step| step.1 == "waiting"));
     }
 
     #[test]
