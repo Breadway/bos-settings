@@ -267,6 +267,13 @@ pub fn slint_destination(page: &str, tab: &str) -> String {
     match (page, tab) {
         ("displays", "nightlight") => return "nightlight".into(),
         ("keyboard" | "input", "ime") => return "ime".into(),
+        // Svelte splitTabs sends input/accessibility to the standalone
+        // accessibility page; without this arm it fell through to the
+        // keyboard page (BSET-137 rework).
+        ("input", "accessibility") => return "a11y".into(),
+        // The daemon settings live on their own Slint page, not in the
+        // desktop page Automations section.
+        ("desktop", "bread") => return "bread".into(),
         ("about", "datetime") => return "datetime".into(),
         ("apps", "printing") => return "printers".into(),
         ("apps", "optional") => return "getapps".into(),
@@ -530,6 +537,13 @@ mod tests {
     fn destinations_resolve_hub_aliases_to_their_own_pages() {
         assert_eq!(slint_destination("input", "keybinds"), "keyboard");
         assert_eq!(slint_destination("input", "ime"), "ime");
+        // Regression (BSET-137 rework): the Svelte splitTabs entry for
+        // input/accessibility resolves to the a11y page, not keyboard.
+        assert_eq!(slint_destination("input", "accessibility"), "a11y");
+        assert_eq!(slint_destination("accessibility", ""), "a11y");
+        // Daemon settings have their own Slint page.
+        assert_eq!(slint_destination("desktop", "bread"), "bread");
+        assert_eq!(slint_destination("bread", ""), "bread");
         assert_eq!(slint_destination("keyboard", "layout"), "keyboard");
         assert_eq!(slint_destination("displays", "nightlight"), "nightlight");
         assert_eq!(slint_destination("displays", "hyprland"), "displays");
@@ -568,6 +582,17 @@ mod tests {
         let hits = search("bug reports crash", 12);
         let bugs = hit(&hits, "Bug reports");
         assert_eq!(bugs.page, "privacy");
+
+        // The (input, accessibility) index entry must land on a11y. Its
+        // page-level twin is the dedup survivor, as in Svelte.
+        let hits = search("accessibility", 12);
+        let accessibility = hit(&hits, "Accessibility");
+        assert_eq!(accessibility.page, "a11y");
+
+        // Daemon settings entries land on the bread page.
+        let hits = search("socket path", 12);
+        let socket = hit(&hits, "Socket path");
+        assert_eq!(socket.page, "bread");
     }
 
     #[test]

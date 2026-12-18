@@ -133,7 +133,13 @@ export component AppWindow inherits Window {
     // Global search keys (BSET-137): Ctrl+K toggles the palette from
     // anywhere, and while it is open Escape, arrows, and Return act on
     // the selection when the palette input itself does not have focus.
-    FocusScope {
+    // It takes focus at startup and whenever the palette closes, so
+    // Ctrl+K works before the user clicks anything and can reopen the
+    // palette after Escape, backdrop click, or a chosen result.
+    app-keys := FocusScope {
+        init => {
+            self.focus();
+        }
         key-pressed(event) => {
             if (event.modifiers.control && (event.text == "k" || event.text == "K" || event.text == "\u{000b}")) {
                 root.search-open = !root.search-open;
@@ -141,11 +147,14 @@ export component AppWindow inherits Window {
                     root.search-query = "";
                     root.search-changed("");
                     search-input.focus();
+                } else {
+                    app-keys.focus();
                 }
                 return accept;
             }
             if (root.search-open && event.text == Key.Escape) {
                 root.search-open = false;
+                app-keys.focus();
                 return accept;
             }
             if (root.search-open && event.text == Key.DownArrow) {
@@ -158,6 +167,7 @@ export component AppWindow inherits Window {
             }
             if (root.search-open && event.text == Key.Return) {
                 root.search-choose(root.search-selected);
+                app-keys.focus();
                 return accept;
             }
             return reject;
@@ -330,14 +340,17 @@ export component AppWindow inherits Window {
         height: root.height;
         background: #00000066;
         TouchArea {
-            clicked => { root.search-open = false; }
+            clicked => {
+                root.search-open = false;
+                app-keys.focus();
+            }
         }
     }
     Rectangle {
         visible: root.search-open;
-        x: root.sidebar-width + max(16px, (root.content-width - 600px) / 2);
+        x: max(root.sidebar-width + 16px, (root.width - 600px) / 2);
         y: 64px;
-        width: min(600px, root.content-width - 32px);
+        width: min(600px, root.width - root.sidebar-width - 32px);
         height: 470px;
         background: Theme.surface;
         border-width: 1px;
@@ -355,6 +368,7 @@ export component AppWindow inherits Window {
                 search-input := TextInput {
                     text <=> root.search-query;
                     horizontal-stretch: 1;
+                    height: 28px;
                     font-family: Theme.body;
                     font-size: 15px;
                     color: Theme.fg;
@@ -362,10 +376,12 @@ export component AppWindow inherits Window {
                     key-pressed(event) => {
                         if (event.modifiers.control && (event.text == "k" || event.text == "K" || event.text == "\u{000b}")) {
                             root.search-open = false;
+                            app-keys.focus();
                             return accept;
                         }
                         if (event.text == Key.Escape) {
                             root.search-open = false;
+                            app-keys.focus();
                             return accept;
                         }
                         if (event.text == Key.DownArrow) {
@@ -378,6 +394,7 @@ export component AppWindow inherits Window {
                         }
                         if (event.text == Key.Return) {
                             root.search-choose(root.search-selected);
+                            app-keys.focus();
                             return accept;
                         }
                         return reject;
@@ -433,7 +450,10 @@ export component AppWindow inherits Window {
                     }
                 }
                 TouchArea {
-                    clicked => { root.search-choose(idx); }
+                    clicked => {
+                        root.search-choose(idx);
+                        app-keys.focus();
+                    }
                 }
             }
             Text {
