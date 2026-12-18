@@ -215,8 +215,12 @@ export component Sidebar inherits Rectangle {
                             y: 2px;
                             // Grow with the count like the shipping badge
                             // (min-width 14px, 3px padding): a fixed 16px
-                            // clipped "317" to "31".
-                            width: max(14px, badge-label.preferred-width + 6px);
+                            // clipped "317" to "31". Sized from the digit
+                            // count instead of the label preferred width:
+                            // binding width to an in-layout preferred-width
+                            // collapses the pill to nothing in the binary.
+                            min-width: 14px;
+                            width: max(14px, item.badge.character-count * 5px + 6px);
                             height: 14px;
                             border-radius: 7px;
                             background: Theme.accent;
