@@ -1,0 +1,74 @@
+name: check
+
+# GitHub-hosted edition of the Forgejo check (INFRA-327): same
+# commands on ubuntu-latest, with the pinned Rust 1.96.0 toolchain
+# (matching the hestia host) and the Tauri system prerequisites
+# that are preinstalled on the hestia host. actions/checkout
+# replaces the pinned-helper bootstrap; steps run at the repo
+# root. The Tauri crate manifest lives at src/Cargo.toml, so
+# lint-pins and dev-deps root at src (see BSET-147, which fixes
+# the same roots in the Forgejo workflow).
+on:
+  push:
+    branches: ['feature/**', 'fix/**', 'main']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tauri build prerequisites
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libwebkit2gtk-4.1-dev libgtk-3-dev \
+            libayatana-appindicator3-dev librsvg2-dev libssl-dev pkg-config
+
+      - uses: dtolnay/rust-toolchain@1.96.0
+        with:
+          components: clippy, rustfmt
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: stub frontendDist
+        run: mkdir -p frontend/build
+
+      - name: clone bread-ecosystem (main)
+        run: |
+          set -euo pipefail
+          ECOSYSTEM_CI_DIR="$(mktemp -d /tmp/bread-ecosystem-check-XXXXXX)"
+          git clone --branch main https://git.breadway.dev/Breadway/bread-ecosystem.git "${ECOSYSTEM_CI_DIR}"
+          echo "ECOSYSTEM_CI_DIR=${ECOSYSTEM_CI_DIR}" >> "$GITHUB_ENV"
+
+      - name: lint git.breadway.dev dependency pins
+        run: bash "${ECOSYSTEM_CI_DIR}/scripts/lint-pins.sh" --root src
+
+      - name: resolve dev dependencies to main
+        run: |
+          set -euo pipefail
+          cd src
+          bash "${ECOSYSTEM_CI_DIR}/scripts/dev-deps.sh" --root .
+          rm -rf "${ECOSYSTEM_CI_DIR}"
+
+      - name: fmt
+        run: cd src && cargo fmt --all -- --check
+
+      - name: clippy
+        run: cd src && cargo clippy --all-targets -- -D warnings
+
+      - name: test
+        run: cd src && cargo test
+
+      - name: slint prototype build
+        run: cargo build --manifest-path slint-prototype/Cargo.toml
+
+      - name: slint prototype test
+        run: cargo test --manifest-path slint-prototype/Cargo.toml
+
+      - name: slint prototype parity gate
+        run: python3 scripts/parity_check.py
