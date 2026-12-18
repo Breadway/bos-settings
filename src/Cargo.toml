@@ -46,3 +46,9 @@ anyhow = "1"
 [dev-dependencies]
 # Execute generated compositor config against a stub without a system Lua or GUI.
 mlua = { version = "0.9.9", features = ["lua54", "vendored"] }
+
+# Keep line tables in release builds so breadbug can resolve crash frames to
+# file and line. The shipped binaries are stripped after the symbols are
+# published (see ci/publish-symbols.sh), so users do not download them.
+[profile.release]
+debug = "line-tables-only"
