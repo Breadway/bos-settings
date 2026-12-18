@@ -227,12 +227,14 @@ mod tests {
 
     #[test]
     fn lua_states_every_managed_value() {
-        let mut prefs = Preferences::default();
-        prefs.pointer_speed = 0.3;
-        prefs.scroll_factor = 1.5;
-        prefs.click_method = "buttonareas".into();
-        prefs.reduce_motion = true;
-        prefs.stronger_borders = true;
+        let prefs = Preferences {
+            pointer_speed: 0.3,
+            scroll_factor: 1.5,
+            click_method: "buttonareas".into(),
+            reduce_motion: true,
+            stronger_borders: true,
+            ..Default::default()
+        };
         let text = lua(&prefs);
         assert!(text.contains("sensitivity=0.3"));
         assert!(text.contains("scroll_factor=1.5"));
@@ -244,12 +246,17 @@ mod tests {
 
     #[test]
     fn invalid_values_are_refused() {
-        let mut prefs = Preferences::default();
-        prefs.pointer_speed = 4.0;
-        assert!(validate(&prefs).is_err());
-        prefs.pointer_speed = 0.0;
-        prefs.cursor_size = 20;
-        assert!(validate(&prefs).is_err());
+        let too_fast = Preferences {
+            pointer_speed: 4.0,
+            ..Default::default()
+        };
+        assert!(validate(&too_fast).is_err());
+        let bad_cursor = Preferences {
+            pointer_speed: 0.0,
+            cursor_size: 20,
+            ..Default::default()
+        };
+        assert!(validate(&bad_cursor).is_err());
     }
 
     #[test]
