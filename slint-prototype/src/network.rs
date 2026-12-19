@@ -119,7 +119,7 @@ fn saved_names() -> HashSet<String> {
         .unwrap_or_default()
 }
 
-fn networks_path() -> PathBuf {
+pub fn networks_path() -> PathBuf {
     config_dir().join("breadcrumbs/networks.toml")
 }
 
@@ -247,11 +247,44 @@ pub fn save_network(
     hidden: bool,
     rename_from: Option<&str>,
 ) -> Result<(), String> {
+    save_network_with(
+        &networks_path(),
+        breadcrumbs_networks(),
+        ssid,
+        password,
+        hidden,
+        rename_from,
+    )
+}
+
+/// Update one saved network in a specific networks.toml path. Production
+/// uses `save_network`; tests point this at a fixture file so commit-on-Done
+/// can be checked without touching the user's config.
+pub fn save_network_at(
+    path: &std::path::Path,
+    ssid: &str,
+    password: Option<&str>,
+    hidden: bool,
+    rename_from: Option<&str>,
+) -> Result<(), String> {
+    let networks = std::fs::read_to_string(path)
+        .map(|text| parse_networks(&text))
+        .unwrap_or_default();
+    save_network_with(path, networks, ssid, password, hidden, rename_from)
+}
+
+fn save_network_with(
+    path: &std::path::Path,
+    mut networks: Vec<SavedNetwork>,
+    ssid: &str,
+    password: Option<&str>,
+    hidden: bool,
+    rename_from: Option<&str>,
+) -> Result<(), String> {
     let ssid = ssid.trim();
     if ssid.is_empty() || ssid.contains(['\n', '\0']) {
         return Err("enter a network name".into());
     }
-    let mut networks = breadcrumbs_networks();
     if let Some(old) = rename_from.filter(|old| *old != ssid) {
         networks.retain(|network| network.ssid != old);
     }
@@ -272,7 +305,7 @@ pub fn save_network(
             has_password: password.is_some_and(|value| !value.is_empty()),
         }),
     }
-    write_networks(&networks, &passwords)
+    write_networks_at(path, &networks, &passwords)
 }
 
 pub fn forget_network(ssid: &str) -> Result<(), String> {
@@ -689,7 +722,7 @@ pub fn import_vpn(path: &str) -> Result<(), String> {
     }
 }
 
-fn breadcrumbs_path() -> PathBuf {
+pub fn breadcrumbs_path() -> PathBuf {
     config_dir().join("breadcrumbs/breadcrumbs.toml")
 }
 
@@ -948,13 +981,21 @@ pub fn tidy_places() -> Result<(), String> {
     crate::config::atomic_write(&path, &doc.to_string()).map_err(|error| error.to_string())
 }
 
-pub fn rename_place(old: &str, new: &str) -> Result<(), String> {
+/// Rename one place in a specific breadcrumbs.toml path. A blank or invalid
+/// name is refused here so the editor stays open and the page can surface
+/// the validation instead of silently closing over an unchanged place.
+pub fn rename_place_at(path: &std::path::Path, old: &str, new: &str) -> Result<(), String> {
     let new = new.trim();
-    if !valid_id(new) || old == new {
+    if new.is_empty() {
+        return Err("Every place needs a name.".into());
+    }
+    if old == new {
         return Ok(());
     }
-    let path = breadcrumbs_path();
-    let mut doc = std::fs::read_to_string(&path)
+    if !valid_id(new) {
+        return Err("That name can't be used for a place.".into());
+    }
+    let mut doc = std::fs::read_to_string(path)
         .unwrap_or_default()
         .parse::<toml_edit::DocumentMut>()
         .map_err(|error| error.to_string())?;
@@ -963,7 +1004,7 @@ pub fn rename_place(old: &str, new: &str) -> Result<(), String> {
         .map(|place| place.name)
         .collect();
     if existing.iter().any(|name| name == new) {
-        return Err(format!("there is already a place called {new}"));
+        return Err(format!("There is already a place called {new}."));
     }
     {
         let profiles = doc
