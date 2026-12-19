@@ -349,6 +349,80 @@ pub fn load(id: &str) -> Page {
     }
 }
 
+/// The page shell shown the instant a page is selected, before its data
+/// loads in the worker, so navigation never lands on a blank pane. The
+/// crumb, title and lede are the page builder's own static values; the
+/// blocks mirror the shipping view's pre-data state where it has one
+/// (Network's checking hero and scanning group, Bluetooth's and
+/// Firmware's and Channel's "Loading…", Updates' checking hero,
+/// Storage's "Measuring storage…") and a plain "Loading…" note
+/// elsewhere, the same muted placeholder those views use. Function ids
+/// the builders reach only through hub tabs fall back to the id as the
+/// title, matching `load`'s own fallback, and swap out as soon as the
+/// real page lands.
+pub fn shell(id: &str) -> Page {
+    let mut p = match id {
+        "notifications" => page(id, "Personalise", "Notifications", "Choose what can interrupt you, and when."),
+        "sharing" => page(id, "Connect", "Sharing", "Let nearby devices send you things, or reach this computer."),
+        "defaults" => page(id, "Apps", "Default apps", ""),
+        "printers" => page(id, "Devices", "Printers", "Printers on your network usually show up on their own."),
+        "datetime" => page(id, "System", "Date & language", "Time, region and language."),
+        "a11y" => page(id, "System", "Accessibility", "Make BOS easier to see, hear and use."),
+        "users" => page(id, "System", "Users", "People who can log in to this computer."),
+        "startup" => page(id, "Apps", "Startup", "Apps that open when you log in."),
+        "storage" => page(id, "System", "Storage", "See what is using space, and clear what you don't need."),
+        "sound" => page(id, "Devices", "Sound", "Where sound goes, what it picks up, and how loud each app is."),
+        "power" => page(id, "Devices", "Power & battery", "Battery, performance, and what happens when you step away."),
+        "displays" => page(id, "Devices", "Displays", "Drag to arrange. Every change can be kept or reverted."),
+        "bluetooth" => page(id, "Connect", "Bluetooth", "Your devices, with battery where they report it."),
+        "network" => page(id, "Connect", "Wi-Fi & network", "Connected networks, places that switch settings for you, and VPN."),
+        "mouse" => page(id, "Devices", "Mouse & touchpad", "Pointer speed, scrolling and touchpad gestures."),
+        "lock" => page(id, "Personalise", "Lock screen", "What you see when the screen locks."),
+        "privacy" => page(id, "System", "Privacy & security", "Who can reach this computer, and what apps can do."),
+        "updates" => page(id, "System", "Updates", "Keep your system, bread apps and firmware up to date."),
+        "restore" => page(id, "System", "Backup & restore", "Go back to an earlier system, or bring back your files."),
+        "memory" => page(id, "System", "Memory", ""),
+        "getapps" => page(id, "Apps", "Get apps", "Apps from Flathub, the BOS repositories and the AUR, in one place."),
+        "desktop" => page(id, "Personalise", "Desktop & bar", "Bar, launcher, screenshots and desktop tools."),
+        "keyboard" => page(id, "Devices", "Keyboard", "Layouts, shortcuts and input methods."),
+        "firmware" => page(id, "System", "Firmware", "Updates for the computer itself: the BIOS, camera, dock and other parts that support it."),
+        "channel" => page(id, "System", "Update channel", "How new the bread apps you get are. Nothing changes until you update."),
+        "bread" => page(id, "Personalise", "Automations", "The bread daemon reacts to your devices, screens and network, and runs your automation modules."),
+        "ime" => page(id, "Devices", "Input method", "Type Japanese, Chinese or Korean with an input method."),
+        "nightlight" => page(id, "Displays", "Night light", "A warmer screen after dark helps you wind down."),
+        "power-menu" => page(id, "Power", "Power", "Choose what happens next."),
+        "snapshots" => page(id, "System", "Snapshots", ""),
+        "backup" => page(id, "System", "Backup", ""),
+        "aur" => page(id, "System", "AUR", "Packages built by the community. Review the PKGBUILD before you confirm."),
+        "packages" => page(id, "System", "Packages", "Bread apps installed with bakery, and the system packages below them."),
+        other => page(other, "", other, ""),
+    };
+    p = match id {
+        // Network.svelte while the scan is in flight: the hero reads
+        // "Checking…" over "Looking at your connections." and the group
+        // is titled "Nearby networks · scanning…" holding
+        // "Looking for networks…".
+        "network" => {
+            let mut h = hero("Checking…", "Looking at your connections.");
+            h.icon = crate::icons::commands("wifi-off").into();
+            let mut group = group("Nearby networks · scanning…");
+            group.rows = vec![row("hint", "Looking for networks…")];
+            p.push(h).push(group)
+        }
+        // Updates.svelte's checking hero, shown while the update status
+        // is still null.
+        "updates" => {
+            let mut h = hero("Checking for updates…", "This takes a few seconds.");
+            h.icon = crate::icons::commands("download").into();
+            p.push(h)
+        }
+        // Storage.svelte with no info yet.
+        "storage" => p.push(note("Measuring storage…")),
+        _ => p.push(note("Loading…")),
+    };
+    p
+}
+
 fn notifications() -> Page {
     let mut p = page(
         "notifications",
@@ -18244,5 +18318,99 @@ mod sharing_tests {
         assert!(!crate::data::valid_hostname("bos\n-set-hostname evil"));
         assert!(!crate::data::valid_hostname("--help"));
         assert!(!crate::data::valid_hostname(&"a".repeat(65)));
+    }
+}
+
+#[cfg(test)]
+mod shell_tests {
+    use super::*;
+
+    #[test]
+    fn network_shell_is_the_svelte_scanning_state() {
+        let page = shell("network");
+        assert_eq!(page.crumb, "Connect");
+        assert_eq!(page.title, "Wi-Fi & network");
+        assert_eq!(page.blocks.len(), 2);
+        assert_eq!(page.blocks[0].kind, "hero");
+        assert_eq!(page.blocks[0].title, "Checking…");
+        assert_eq!(page.blocks[0].hint, "Looking at your connections.");
+        assert_eq!(page.blocks[1].kind, "group");
+        assert_eq!(page.blocks[1].title, "Nearby networks · scanning…");
+        assert_eq!(page.blocks[1].rows.len(), 1);
+        assert_eq!(page.blocks[1].rows[0].kind, "hint");
+        assert_eq!(page.blocks[1].rows[0].label, "Looking for networks…");
+    }
+
+    #[test]
+    fn slow_pages_have_their_svelte_loading_states() {
+        let updates = shell("updates");
+        assert_eq!(updates.title, "Updates");
+        assert_eq!(updates.blocks[0].kind, "hero");
+        assert_eq!(updates.blocks[0].title, "Checking for updates…");
+        assert_eq!(updates.blocks[0].hint, "This takes a few seconds.");
+
+        let storage = shell("storage");
+        assert_eq!(storage.title, "Storage");
+        assert_eq!(storage.blocks[0].kind, "note");
+        assert_eq!(storage.blocks[0].value, "Measuring storage…");
+
+        for id in ["bluetooth", "firmware", "channel"] {
+            let page = shell(id);
+            assert_eq!(page.blocks[0].kind, "note", "{id}");
+            assert_eq!(page.blocks[0].value, "Loading…", "{id}");
+        }
+        assert_eq!(shell("bluetooth").title, "Bluetooth");
+        assert_eq!(
+            shell("bluetooth").lede,
+            "Your devices, with battery where they report it."
+        );
+    }
+
+    #[test]
+    fn every_sidebar_spec_page_has_a_shell_header() {
+        for id in [
+            "network",
+            "bluetooth",
+            "sharing",
+            "displays",
+            "sound",
+            "power",
+            "mouse",
+            "keyboard",
+            "printers",
+            "desktop",
+            "lock",
+            "notifications",
+            "defaults",
+            "getapps",
+            "startup",
+            "updates",
+            "restore",
+            "storage",
+            "memory",
+            "privacy",
+            "users",
+            "datetime",
+            "a11y",
+        ] {
+            let page = shell(id);
+            assert!(!page.title.is_empty(), "{id} shell has no title");
+            assert!(!page.blocks.is_empty(), "{id} shell has no blocks");
+        }
+        // Unknown ids keep load's fallback shape instead of panicking.
+        let fallback = shell("nope");
+        assert_eq!(fallback.title, "nope");
+        assert_eq!(fallback.blocks[0].value, "Loading…");
+    }
+
+    #[test]
+    fn shell_meta_matches_builder_meta_for_cheap_pages() {
+        // users() only reads local files, so its real header is cheap to
+        // compare against the shell's copy.
+        let real = users();
+        let shown = shell("users");
+        assert_eq!(shown.crumb, real.crumb);
+        assert_eq!(shown.title, real.title);
+        assert_eq!(shown.lede, real.lede);
     }
 }
