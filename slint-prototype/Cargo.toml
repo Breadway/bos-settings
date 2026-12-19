@@ -9,6 +9,9 @@ publish = false
 [dependencies]
 anyhow = "1"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
+# App icons on Linux are usually SVG; the image crate has no SVG decoder.
+# 0.48 is already in Cargo.lock for Slint's build-time SVG support.
+resvg = { version = "0.48", default-features = false, features = ["text", "raster-images", "svgz"] }
 toml = "0.8"
 toml_edit = "0.25"
 regex = "1"
