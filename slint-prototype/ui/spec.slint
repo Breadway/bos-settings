@@ -50,6 +50,8 @@ export struct SpecRow {
     options: [string],
     selected: int,
     placeholder: string,
+    no-submit: bool,
+    native-input: bool,
     secondary-enabled: bool,
     confirm-label: string,
     commit-on-blur: bool,
@@ -128,11 +130,37 @@ component ChoiceControl inherits Rectangle {
     in property <int> selected: 0;
     in property <bool> enabled: true;
     callback picked(int);
+    // Native <select> auto width: the width of its widest option plus the
+    // browser's 10px side padding, 1px border and dropdown arrow area.
+    // The row keeps the 40px control height while the painted native face
+    // is 38px, matching SelectField's measured box in the Svelte capture.
     height: 40px;
-    width: 200px;
-    border-radius: 10px;
-    background: Theme.bg;
-    opacity: enabled ? 1 : 0.5;
+    width: measured.preferred-width + 46px;
+    measured := VerticalLayout {
+        x: 0px;
+        y: 0px;
+        width: 300px;
+        height: 1px;
+        opacity: 0;
+        alignment: start;
+        for option in root.options: Text {
+            text: option;
+            font-family: Theme.body;
+            font-size: 13.5px;
+            horizontal-alignment: left;
+        }
+    }
+    Rectangle {
+        x: 0px;
+        y: 1px;
+        width: 100%;
+        height: 38px;
+        border-radius: 10px;
+        // WebKitGTK renders SelectField's dark native select face as #343434
+        // (measured in the source-built Svelte captures); SelectField.svelte
+        // sets background-color var(--bg) but native appearance paints it.
+        background: #343434;
+    }
     label := Text {
         x: 11px;
         y: (parent.height - self.height) / 2;
@@ -160,7 +188,8 @@ component ChoiceControl inherits Rectangle {
             width: 100%;
             height: 100%;
             border-radius: 10px;
-            background: Theme.bg-2;
+            // SelectField.svelte option { background-color: var(--bg) }.
+            background: Theme.bg;
             border-width: 1px;
             border-color: Theme.line;
             Flickable {
@@ -267,6 +296,11 @@ component InputBox inherits Rectangle {
     in property <string> placeholder;
     in property <bool> secret: false;
     in property <length> box-width: 150px;
+    // GetAppsHub.svelte's .search input has no field class or rule in
+    // app.css, so WebKitGTK paints its dark color-scheme UA control:
+    // #2d2d2d fill, 1px #474747 border, small radius and 3px text inset.
+    in property <bool> native: false;
+    in property <bool> text-field: false;
     in property <length> box-height: 34px;
     in property <length> text-size: 13px;
     in property <bool> commit-on-blur: false;
@@ -277,10 +311,10 @@ component InputBox inherits Rectangle {
     callback focus-lost();
     height: box-height;
     width: box-width;
-    border-radius: 9px;
-    background: Theme.bg;
+    border-radius: root.native ? 4px : (root.text-field ? 10px : 9px);
+    background: root.native ? #2d2d2d : Theme.bg;
     border-width: 1px;
-    border-color: Theme.line;
+    border-color: root.native ? #474747 : (root.text-field ? transparent : Theme.line);
     changed has-focus => {
         if !self.has-focus && root.commit-on-blur && root.dirty {
             root.dirty = false;
@@ -288,9 +322,9 @@ component InputBox inherits Rectangle {
         }
     }
     text-input := TextInput {
-        x: 10px;
+        x: root.native ? 3px : 10px;
         y: 0;
-        width: parent.width - 20px;
+        width: parent.width - (root.native ? 6px : 20px);
         height: 100%;
         text <=> root.text;
         input-type: root.secret ? InputType.password : InputType.text;
@@ -317,12 +351,13 @@ component InputBox inherits Rectangle {
         }
     }
     if root.text == "" && root.placeholder != "": Text {
-        x: 11px;
+        x: root.native ? 4px : 11px;
         y: 0;
         height: 100%;
         text: root.placeholder;
         font-family: Theme.body;
-        color: Theme.faint;
+        color: root.native ? Theme.fg : Theme.faint;
+        opacity: root.native ? 0.66 : 1;
         font-size: root.text-size;
         vertical-alignment: center;
     }
@@ -598,27 +633,38 @@ component Chip inherits Rectangle {
     in property <string> text;
     in property <string> icon: "";
     in property <bool> on: false;
+    // GetAppsHub.svelte's source chips use .btn.primary when active: an
+    // accent-filled chip with on-accent text instead of the soft chip tint.
+    in property <bool> solid: false;
+    // GetAppsHub.svelte's category chips are plain .btn buttons: surface-2
+    // fill, 1px line border, 10px radius and 13px text.
+    in property <bool> button-style: false;
     callback clicked();
-    height: 30px;
-    border-radius: 99px;
-    background: on ? Theme.accent-soft : transparent;
+    height: button-style ? 34px : 30px;
+    border-radius: button-style ? 10px : 99px;
+    // .btn.primary wins over the plain .btn surface when both style flags
+    // are set (Get apps source chips: "buttons primary").
+    background: on && solid ? Theme.accent : (button-style ? Theme.surface-2 : (on ? Theme.accent-soft : transparent));
     border-width: 1px;
-    border-color: on ? Theme.accent-line : Theme.line;
+    border-color: button-style ? (on && solid ? transparent : Theme.line) : (on ? (solid ? transparent : Theme.accent-line) : Theme.line);
     HorizontalLayout {
-        padding-left: 11px;
-        padding-right: 11px;
+        // .btn's 14px padding is inside a 1px border in CSS (border-box),
+        // so the content inset from the outer edge is 15px.
+        padding-left: button-style ? 15px : 11px;
+        padding-right: button-style ? 15px : 11px;
         spacing: 6px;
         alignment: center;
         if root.icon != "": VectorIcon {
             icon-size: 14px;
             commands: root.icon;
-            tint: Theme.fg;
+            tint: root.on && root.solid ? Theme.on-accent : Theme.fg;
         }
         Text {
             text: root.text;
             font-family: Theme.body;
-            color: Theme.fg;
-            font-size: 12.5px;
+            color: root.on && root.solid ? Theme.on-accent : Theme.fg;
+            font-weight: root.on && root.solid ? 600 : 400;
+            font-size: root.button-style ? 13px : 12.5px;
             vertical-alignment: center;
         }
     }
@@ -963,6 +1009,11 @@ component SpecRowView inherits VerticalLayout {
     width: 100%;
     spacing: 0px;
     alignment: start;
+
+    property <string> inline-text: data.value;
+    function trimmed-nonempty(value: string) -> bool {
+        return value.replace-all(" ", "").replace-all("\u{0009}", "").replace-all("\u{000a}", "").replace-all("\u{000d}", "") != "";
+    }
 
     if root.attention: Rectangle { height: 3px; width: 100%; background: Theme.accent; }
     if !root.first && !data.no-separator && data.kind != "shortcut-options" && !(data.kind == "hint" && data.tag == "plain") && data.kind != "sound-button": Rectangle { height: 1px; width: 100%; background: Theme.line; }
@@ -2009,15 +2060,17 @@ component SpecRowView inherits VerticalLayout {
 
     if data.kind == "chips": HorizontalLayout {
         width: 100%;
-        padding-top: 8px;
-        padding-bottom: 6px;
-        padding-left: 2px;
+        padding-top: data.tag == "buttons" || data.tag == "buttons primary" || data.tag == "primary buttons" ? 0px : 8px;
+        padding-bottom: data.tag == "buttons" || data.tag == "buttons primary" || data.tag == "primary buttons" ? 0px : 6px;
+        padding-left: data.tag == "buttons" || data.tag == "buttons primary" || data.tag == "primary buttons" ? 0px : 2px;
         spacing: 6px;
         alignment: start;
         for option[option-index] in data.options: Chip {
             text: option;
             icon: option-index < data.chip_icons.length ? data.chip_icons[option-index] : "";
             on: option-index == data.selected;
+            solid: data.tag == "primary" || data.tag == "buttons primary" || data.tag == "primary buttons";
+            button-style: data.tag == "buttons" || data.tag == "buttons primary" || data.tag == "primary buttons";
             clicked => { root.act("chip:" + option-index); }
         }
     }
@@ -2400,14 +2453,17 @@ component SpecRowView inherits VerticalLayout {
     // editing fields live behind the Options disclosure row that follows.
     if data.kind == "shortcut-key": HorizontalLayout {
         width: 100%;
-        padding-top: 10px;
+        padding-top: root.first ? 0px : 10px;
         padding-bottom: 0px;
         padding-left: 2px;
-        padding-right: 2px;
+        padding-right: 3px;
         spacing: 8px;
         VerticalLayout {
             horizontal-stretch: 1;
             alignment: center;
+            // Match Row.svelte's .what text raster offset in the capture.
+            padding-left: 1px;
+            padding-bottom: 2px;
             Text {
                 text: data.label;
                 font-family: Theme.body;
@@ -2419,14 +2475,17 @@ component SpecRowView inherits VerticalLayout {
             }
         }
         Rectangle {
-            height: 32px;
+            height: 33px;
             border-radius: 10px;
-            background: Theme.surface-2;
+            // Keybinds.svelte .capture: color-mix(fg 6%, transparent) over
+            // the group surface, 1px line border, 6px/10px padding.
+            background: Theme.fg.with-alpha(0.06);
             border-width: 1px;
-            border-color: key-capture.has-focus ? Theme.accent-line : Theme.line;
+            border-color: key-capture.has-focus ? Theme.accent : Theme.line;
             HorizontalLayout {
-                padding-left: 10px;
-                padding-right: 10px;
+                // CSS .capture 10px padding sits inside its 1px border.
+                padding-left: 11px;
+                padding-right: 11px;
                 spacing: 4px;
                 alignment: center;
                 if key-capture.has-focus: Text {
@@ -2451,27 +2510,32 @@ component SpecRowView inherits VerticalLayout {
                         alignment: center;
                         if chip-index > 0: Text {
                             text: "+";
+                            width: self.preferred-width + 2px;
                             font-family: Theme.body;
                             color: Theme.muted;
                             font-size: 11px;
                             opacity: 0.4;
+                            horizontal-alignment: center;
                             vertical-alignment: center;
                         }
                         Rectangle {
-                            height: 20px;
+                            height: 19px;
                             border-radius: 6px;
-                            background: Theme.bg;
+                            // .kbd: color-mix(fg 6%, transparent) over the
+                            // capture field, 2px/7px padding, 1px line border.
+                            background: Theme.fg.with-alpha(0.06);
                             border-width: 1px;
                             border-color: Theme.line;
                             HorizontalLayout {
-                                padding-left: 7px;
-                                padding-right: 7px;
+                                padding-left: 8px;
+                                padding-right: 8px;
                                 alignment: center;
                                 Text {
                                     text: chip-label;
                                     font-family: Theme.body;
                                     color: Theme.muted;
                                     font-size: 11px;
+                                    letter-spacing: 0.44px;
                                     vertical-alignment: center;
                                 }
                             }
@@ -2509,21 +2573,25 @@ component SpecRowView inherits VerticalLayout {
         VerticalLayout {
             horizontal-stretch: 0;
             alignment: center;
+            // Match .remove's measured vertical center in the row.
+            padding-bottom: 2px;
             Rectangle {
-                height: 28px;
+                height: 26px;
                 border-radius: 8px;
                 background: transparent;
                 border-width: 1px;
-                border-color: Theme.red;
+                // Keybinds.svelte .remove: 1px red at 45% alpha, transparent
+                // background, inherited 13.5px text, 4px/12px padding + border.
+                border-color: Theme.red.with-alpha(0.45);
                 HorizontalLayout {
-                    padding-left: 12px;
+                    padding-left: 13px;
                     padding-right: 12px;
                     alignment: center;
                     Text {
                         text: "Remove";
                         font-family: Theme.body;
                         color: Theme.red;
-                        font-size: 12.5px;
+                        font-size: 13.5px;
                         vertical-alignment: center;
                     }
                 }
@@ -2549,15 +2617,15 @@ component SpecRowView inherits VerticalLayout {
         HorizontalLayout {
             width: 100%;
             padding-top: 4px;
-            padding-bottom: 10px;
-            padding-left: 2px;
-            spacing: 8px;
+            padding-bottom: 14px;
+            padding-left: 3px;
+            spacing: 3px;
             alignment: start;
             VerticalLayout {
                 horizontal-stretch: 0;
                 alignment: center;
                 Path {
-                    width: 7px;
+                    width: 9px;
                     height: 9px;
                     viewbox-width: 1;
                     viewbox-height: 1;
@@ -2584,6 +2652,275 @@ component SpecRowView inherits VerticalLayout {
         }
     }
 
+    // Standalone destructive button (Keybinds.svelte .remove-layout).
+    if data.kind == "dangerbutton": HorizontalLayout {
+        width: 100%;
+        padding-top: 4px;
+        padding-bottom: 8px;
+        padding-left: 2px;
+        alignment: start;
+        Rectangle {
+            height: 28px;
+            border-radius: 8px;
+            background: transparent;
+            border-width: 1px;
+            border-color: Theme.red;
+            HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 12px;
+                alignment: center;
+                Text {
+                    text: data.label;
+                    font-family: Theme.body;
+                    color: Theme.red;
+                    font-size: 12.5px;
+                    vertical-alignment: center;
+                }
+            }
+            TouchArea {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: parent.height;
+                clicked => {
+                    if data.tag == "confirm-explicit" {
+                        root.confirmation-id = data.id;
+                        root.confirming-action = true;
+                    } else {
+                        root.act("action");
+                    }
+                }
+            }
+        }
+    }
+
+    // Keybinds.svelte conflict banner (.conflict): message, Replace and Cancel.
+    if data.kind == "conflict": Rectangle {
+        width: 100%;
+        border-radius: 12px;
+        background: Theme.accent-soft;
+        border-width: 1px;
+        border-color: Theme.accent-line;
+        HorizontalLayout {
+            padding-top: 10px;
+            padding-bottom: 10px;
+            padding-left: 14px;
+            padding-right: 14px;
+            spacing: 8px;
+            alignment: start;
+            Text {
+                text: data.label;
+                font-family: Theme.body;
+                color: Theme.fg;
+                font-size: 13px;
+                horizontal-stretch: 1;
+                horizontal-alignment: left;
+                wrap: word-wrap;
+                vertical-alignment: center;
+            }
+            PillButton {
+                text: data.action;
+                small: true;
+                primary: true;
+                clicked => { root.act("action"); }
+            }
+            PillButton {
+                text: data.value;
+                small: true;
+                ghost: false;
+                clicked => { root.act("action2"); }
+            }
+        }
+    }
+
+    // Optional.svelte recommended card: title and detail left, primary
+    // Install or an Installed span right; 12px/16px padding, 8px gap below.
+    if data.kind == "optional": HorizontalLayout {
+        width: 100%;
+        padding-top: 9px;
+        padding-bottom: 25px;
+        padding-left: 17px;
+        padding-right: 17px;
+        spacing: 12px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 4px;
+            Text {
+                text: data.label;
+                font-family: Theme.body;
+                font-weight: 700;
+                color: Theme.fg;
+                font-size: 13.5px;
+                horizontal-alignment: left;
+            }
+            if data.hint != "": Text {
+                text: data.hint;
+                font-family: Theme.body;
+                // Optional.svelte .meta p inherits --on-surface with opacity .8.
+                color: Theme.fg;
+                opacity: 0.8;
+                font-size: 12px;
+                horizontal-alignment: left;
+                wrap: word-wrap;
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 0;
+            alignment: center;
+            padding-top: 2px;
+            // Optional.svelte's bare button (not .btn): 12px side padding,
+            // 4px top/bottom, 8px radius, accent fill, normal 13.5px text.
+            if data.enabled: Rectangle {
+                height: 24px;
+                width: optional-button-label.preferred-width + 24px;
+                border-radius: 8px;
+                background: Theme.accent;
+                optional-button-label := Text {
+                    x: 12px;
+                    y: (parent.height - self.height) / 2;
+                    text: data.action;
+                    font-family: Theme.body;
+                    color: Theme.on-accent;
+                    font-size: 13.5px;
+                    vertical-alignment: center;
+                }
+                TouchArea { clicked => { root.act("action"); } }
+            }
+            if !data.enabled: Text {
+                text: data.action;
+                font-family: Theme.body;
+                // Optional.svelte .done: opacity .65 inherited --on-surface.
+                color: Theme.fg;
+                opacity: 0.65;
+                font-size: 12px;
+                vertical-alignment: center;
+            }
+        }
+    }
+
+    // One GetAppsHub.svelte result row (.app-row): a 34px letter tile, the
+    // app name and source tag, description/votes, then Install/Installed.
+    if data.kind == "app": HorizontalLayout {
+        width: 100%;
+        padding-top: 11px;
+        padding-bottom: 11px;
+        padding-left: 2px;
+        padding-right: 2px;
+        spacing: 12px;
+        VerticalLayout {
+            horizontal-stretch: 0;
+            alignment: center;
+            Rectangle {
+                width: 34px;
+                height: 34px;
+                border-radius: 10px;
+                background: Theme.surface-2;
+                Text {
+                    text: data.avatar;
+                    font-family: Theme.body;
+                    color: Theme.accent;
+                    font-size: 14px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+            HorizontalLayout {
+                spacing: 6px;
+                alignment: start;
+                Text {
+                    text: data.label;
+                    font-family: Theme.body;
+                    color: Theme.fg;
+                    font-size: 13.5px;
+                    horizontal-alignment: left;
+                }
+                if data.detail != "": Rectangle {
+                    height: 18px;
+                    border-radius: 5px;
+                    background: Theme.surface-2;
+                    HorizontalLayout {
+                        padding-left: 6px;
+                        padding-right: 6px;
+                        alignment: center;
+                        Text {
+                            text: data.detail;
+                            font-family: Theme.body;
+                            color: Theme.muted;
+                            font-size: 10px;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+            if data.hint != "": Text {
+                text: data.hint;
+                font-family: Theme.body;
+                color: Theme.muted;
+                font-size: 12px;
+                horizontal-alignment: left;
+                wrap: word-wrap;
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 0;
+            alignment: center;
+            PillButton {
+                text: data.action;
+                small: true;
+                ghost: false;
+                enabled: data.enabled;
+                clicked => {
+                    if data.tag == "confirm-aur" {
+                        root.confirmation-id = data.id;
+                        root.confirming-action = true;
+                    } else {
+                        root.act("action");
+                    }
+                }
+            }
+        }
+    }
+
+    // Full-width dark input plus an action button, used by the Get apps
+    // search form and Printers' Add by address row.
+    if data.kind == "inline-input": HorizontalLayout {
+        width: 100%;
+        padding-top: 11px;
+        padding-bottom: 11px;
+        padding-left: 2px;
+        padding-right: 2px;
+        spacing: 10px;
+        Rectangle {
+            horizontal-stretch: 1;
+            height: 34px;
+            inline-field := InputBox {
+                width: parent.width;
+                box-width: 0px;
+                native: data.native-input;
+                text <=> root.inline-text;
+                placeholder: data.placeholder;
+                accepted(text) => {
+                    if !data.no-submit {
+                        root.act("input:" + text);
+                    }
+                }
+            }
+        }
+        PillButton {
+            width: self.preferred-width;
+            text: data.action;
+            primary: data.primary;
+            enabled: data.enabled && (data.tag != "require-input" || root.trimmed-nonempty(root.inline-text));
+            clicked => { root.act("input:" + root.inline-text); }
+        }
+    }
+
     if data.kind == "monitor-stage": MonitorStage {
         monitors: data.stage;
         min-x: data.stage-min-x;
@@ -2594,7 +2931,7 @@ component SpecRowView inherits VerticalLayout {
         moved(name, x, y) => { root.act("move:" + name + ":" + round(x) + ":" + round(y)); }
     }
 
-    if data.kind != "item" && data.kind != "bar" && data.kind != "line" && data.kind != "detail" && data.kind != "hint" && data.kind != "error" && data.kind != "disclosure" && data.kind != "leftbutton" && data.kind != "chips" && data.kind != "tags" && data.kind != "provider" && data.kind != "place" && data.kind != "tagbutton" && data.kind != "user" && data.kind != "user-add" && data.kind != "empty" && data.kind != "volume" && data.kind != "multiline" && data.kind != "wifi-add" && data.kind != "buttons" && data.kind != "shortcut-key" && data.kind != "shortcut-options" && data.kind != "monitor-stage" && data.kind != "empty-note" && data.kind != "foot" && data.kind != "footbutton" && data.kind != "warnbox" && data.kind != "timeline" && data.kind != "older" && data.kind != "muted" && data.kind != "uiitem" && data.kind != "password" && data.kind != "filefield" && data.kind != "backup-foot" && data.kind != "pick" && data.kind != "log" && data.kind != "sheet-title" && data.kind != "snapshot-actions" && data.kind != "delete-confirm" && data.kind != "sheet-actions" && data.kind != "errorline" && data.kind != "sound-button": HorizontalLayout {
+    if data.kind != "item" && data.kind != "bar" && data.kind != "line" && data.kind != "detail" && data.kind != "hint" && data.kind != "error" && data.kind != "disclosure" && data.kind != "leftbutton" && data.kind != "chips" && data.kind != "tags" && data.kind != "provider" && data.kind != "place" && data.kind != "tagbutton" && data.kind != "user" && data.kind != "user-add" && data.kind != "empty" && data.kind != "volume" && data.kind != "multiline" && data.kind != "wifi-add" && data.kind != "buttons" && data.kind != "shortcut-key" && data.kind != "shortcut-options" && data.kind != "monitor-stage" && data.kind != "empty-note" && data.kind != "foot" && data.kind != "footbutton" && data.kind != "inline-input" && data.kind != "app" && data.kind != "conflict" && data.kind != "dangerbutton" && data.kind != "optional" && data.kind != "warnbox" && data.kind != "timeline" && data.kind != "older" && data.kind != "muted" && data.kind != "uiitem" && data.kind != "password" && data.kind != "filefield" && data.kind != "backup-foot" && data.kind != "pick" && data.kind != "log" && data.kind != "sheet-title" && data.kind != "snapshot-actions" && data.kind != "delete-confirm" && data.kind != "sheet-actions" && data.kind != "errorline" && data.kind != "sound-button": HorizontalLayout {
         width: 100%;
         padding-top: 11px;
         padding-bottom: data.id == "backup-kind" ? 9px : 11px;
@@ -2615,7 +2952,7 @@ component SpecRowView inherits VerticalLayout {
                     width: 100%;
                     text: data.label;
                     font-family: Theme.body;
-                    color: Theme.fg;
+                    color: data.tag == "missing" ? Theme.muted : Theme.fg;
                     font-size: 13.5px;
                     horizontal-alignment: left;
                     wrap: word-wrap;
@@ -2639,6 +2976,10 @@ component SpecRowView inherits VerticalLayout {
         VerticalLayout {
             horizontal-stretch: 0;
             alignment: center;
+            // Slint's layout does not consume GroupBox border in the content
+            // box, so right-aligned native selects land 2px right of the
+            // Svelte Row; pull choice controls back to the measured edge.
+            padding-right: data.kind == "choice" ? 2px : 0px;
             HorizontalLayout {
                 spacing: 8px;
                 alignment: end;
@@ -2695,7 +3036,7 @@ component SpecRowView inherits VerticalLayout {
                 if data.kind == "button": PillButton {
                     text: data.action.starts-with("open:") ? "Open" : data.action;
                     small: true;
-                    ghost: !data.primary;
+                    ghost: !data.primary && data.tag != "solid";
                     primary: data.primary;
                     enabled: data.enabled;
                     clicked => { root.act("action"); }
@@ -2729,6 +3070,7 @@ component SpecRowView inherits VerticalLayout {
                         commit-on-blur: data.commit-on-blur
                             && data.id != "pe-name"
                             && data.id != "sn-password";
+                        text-field: data.tag == "textfield";
                         // Sharing.svelte's hostname `.name` is 150px; other
                         // text inputs keep the 200px default.
                         box-width: data.amount > 0 ? data.amount * 1px : 200px;
@@ -2766,17 +3108,24 @@ component SpecRowView inherits VerticalLayout {
                     if data.action != "": PillButton {
                         text: data.action;
                         small: true;
+                        ghost: data.tag == "action";
                         // Sharing.svelte: Rename stays disabled while the name
                         // is blank or unchanged from the shown hostname.
-                        enabled: data.enabled && (data.id != "hostname"
-                            || (field.text != "" && field.text != data.value));
+                        enabled: data.enabled
+                            && (data.tag != "require-input" || root.trimmed-nonempty(field.text))
+                            && (data.id != "hostname"
+                                || (field.text != "" && field.text != data.value));
                         clicked => {
                             if data.id == "pe-name" || data.id == "sn-password" {
                                 EditorDraft.id = "";
                                 EditorDraft.base = "";
                                 EditorDraft.text = "";
                             }
-                            root.act("input:" + field.text);
+                            if data.tag == "action" {
+                                root.act("action");
+                            } else {
+                                root.act("input:" + field.text);
+                            }
                         }
                     }
                     if data.kind == "shortcut-key": HorizontalLayout {
@@ -2861,8 +3210,9 @@ component SpecRowView inherits VerticalLayout {
         PillButton {
             text: data.action.starts-with("open:") ? "Open" : data.action;
             icon: data.icon;
-            small: true;
+            small: data.tag != "regular";
             primary: data.primary;
+            ghost: !data.primary && data.tag != "solid" && data.tag != "regular";
             clicked => {
                 if data.id == "pe-done" && EditorDraft.id == "pe-name" && EditorDraft.base == data.tag {
                     let action = "done-place:" + EditorDraft.text;
@@ -2979,28 +3329,28 @@ component SpecRowView inherits VerticalLayout {
         width: 100%;
         HorizontalLayout {
             width: 100%;
-            padding-top: 10px;
-            padding-bottom: 10px;
-            padding-left: 2px;
-            spacing: 8px;
+            padding-top: data.tag == "summary-plain" ? 0px : 10px;
+            padding-bottom: data.tag == "summary-plain" ? 0px : 10px;
+            padding-left: 0px;
+            spacing: 4px;
             alignment: start;
             VerticalLayout {
                 horizontal-stretch: 0;
                 alignment: center;
                 Path {
-                    width: 7px;
-                    height: 9px;
+                    width: 11px;
+                    height: 11px;
                     viewbox-width: 1;
                     viewbox-height: 1;
                     commands: "M 0 0 L 1 0.5 L 0 1 Z";
-                    fill: Theme.muted;
+                    fill: Theme.fg;
                 }
             }
             Text {
                 text: data.label;
                 font-family: Theme.body;
-                color: Theme.muted;
-                font-size: 13px;
+                color: Theme.fg;
+                font-size: 13.5px;
                 vertical-alignment: center;
                 horizontal-stretch: 1;
                 horizontal-alignment: left;
@@ -3008,7 +3358,7 @@ component SpecRowView inherits VerticalLayout {
             if data.value != "": Text {
                 text: data.value;
                 font-family: Theme.body;
-                color: Theme.muted;
+                color: Theme.fg;
                 font-size: 12px;
                 vertical-alignment: center;
             }
@@ -3306,6 +3656,99 @@ export component SpecPage inherits VerticalLayout {
                 }
             }
 
+            // A closed <details> summary attached directly to its Group card
+            // (GetAppsHub.svelte Recommended apps): summary line then card,
+            // no 14px page gap between them.
+            if block.kind == "foldgroup": VerticalLayout {
+                width: 100%;
+                spacing: 0px;
+                alignment: start;
+                Rectangle {
+                    width: 100%;
+                    height: summary-row.preferred-height;
+                    summary-row := HorizontalLayout {
+                        width: 100%;
+                        padding-top: 0px;
+                        padding-bottom: 0px;
+                        padding-left: 0px;
+                        spacing: 4px;
+                        alignment: start;
+                        VerticalLayout {
+                            horizontal-stretch: 0;
+                            alignment: center;
+                            if block.tag == "open": Path {
+                                width: 11px;
+                                height: 11px;
+                                viewbox-width: 1;
+                                viewbox-height: 1;
+                                commands: "M 0 0 L 1 0 L 0.5 1 Z";
+                                fill: Theme.fg;
+                            }
+                            if block.tag != "open": Path {
+                                width: 11px;
+                                height: 11px;
+                                viewbox-width: 1;
+                                viewbox-height: 1;
+                                commands: "M 0 0 L 1 0.5 L 0 1 Z";
+                                fill: Theme.fg;
+                            }
+                        }
+                        Text {
+                            text: block.action;
+                            font-family: Theme.body;
+                            color: Theme.fg;
+                            font-size: 13.5px;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                            horizontal-alignment: left;
+                        }
+                    }
+                    TouchArea {
+                        x: 0px;
+                        y: 0px;
+                        width: 100%;
+                        height: 100%;
+                        clicked => { if !root.actions-locked { root.block-act(index, "action"); } }
+                    }
+                }
+                GroupBox {
+                    title: block.title;
+                    literal: block.literal;
+                    hint: block.hint;
+                    attention: index == root.focus-block;
+                    for row[row-index] in block.rows: SpecRowView {
+                        data: row;
+                        first: row-index == 0;
+                        attention: root.focus-label != "" && row.label == root.focus-label;
+                        act(a) => { if !root.actions-locked { root.act(index, row-index, a); } }
+                    }
+                }
+            }
+
+            // A bare surface panel with no Group heading (GetAppsHub's
+            // .search form): 12px/14px padding, radius 14, surface fill.
+            if block.kind == "panel": Rectangle {
+                width: 100%;
+                background: Theme.surface;
+                border-width: 1px;
+                border-color: Theme.line;
+                border-radius: Theme.radius;
+                VerticalLayout {
+                    padding-left: 14px;
+                    padding-right: 14px;
+                    padding-top: 2px;
+                    padding-bottom: 2px;
+                    spacing: 0px;
+                    alignment: start;
+                    for row[row-index] in block.rows: SpecRowView {
+                        data: row;
+                        first: row-index == 0;
+                        attention: root.focus-label != "" && row.label == root.focus-label;
+                        act(a) => { if !root.actions-locked { root.act(index, row-index, a); } }
+                    }
+                }
+            }
+
             // Users.svelte:157 `.card` has no heading or inner padding: the
             // rows carry their own 11px 16px padding and dividers.
             if block.kind == "usercard": Rectangle {
@@ -3324,6 +3767,21 @@ export component SpecPage inherits VerticalLayout {
                         attention: root.focus-label != "" && row.label == root.focus-label;
                         act(a) => { if !root.actions-locked { root.act(index, row-index, a); } }
                     }
+                }
+            }
+
+            // Rows drawn directly on the page background, outside any card:
+            // Lock screen's preview button and fold-out, Get apps' chips
+            // and status lines.
+            if block.kind == "bare": VerticalLayout {
+                width: 100%;
+                spacing: 0px;
+                alignment: start;
+                for row[row-index] in block.rows: SpecRowView {
+                    data: row;
+                    first: row-index == 0;
+                    attention: root.focus-label != "" && row.label == root.focus-label;
+                    act(a) => { if !root.actions-locked { root.act(index, row-index, a); } }
                 }
             }
 

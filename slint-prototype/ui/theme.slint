@@ -106,7 +106,7 @@ export component GroupBox inherits Rectangle {
             wrap: word-wrap;
             horizontal-alignment: left;
         }
-        Rectangle { height: 5px; }
+        Rectangle { height: root.hint != "" ? 13px : 5px; }
         @children
     }
 }
