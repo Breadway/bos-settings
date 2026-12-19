@@ -5,6 +5,17 @@
 import { Theme, PageTitle, Lede, GroupBox, SettingRow, PillButton, Toggle, AccentSlider, VectorIcon } from "theme.slint";
 import { TextEdit } from "std-widgets.slint";
 
+export struct StageMonitor {
+    name: string,
+    label: string,
+    x: float,
+    y: float,
+    box-width: float,
+    box-height: float,
+    selected: bool,
+    mirrored: bool,
+}
+
 export struct SpecRow {
     kind: string,
     id: string,
@@ -33,6 +44,11 @@ export struct SpecRow {
     secondary-enabled: bool,
     confirm-label: string,
     commit-on-blur: bool,
+    stage: [StageMonitor],
+    stage-min-x: float,
+    stage-min-y: float,
+    stage-bw: float,
+    stage-bh: float,
 }
 
 // One update-everything step (the shipping app's updateRun.steps): a label
@@ -45,6 +61,7 @@ export struct UpdateStep {
 export struct SpecBlock {
     kind: string,
     title: string,
+    literal: bool,
     hint: string,
     icon: string,
     value: string,
@@ -635,6 +652,97 @@ component AvatarTile inherits Rectangle {
     }
 }
 
+// Monitor arrangement canvas from Display.svelte (.mon-stage): 300px high,
+// 12px radius, panels positioned with the same PAD=28 fit as the Svelte view.
+component MonitorStage inherits Rectangle {
+    in property <[StageMonitor]> monitors;
+    in property <float> min-x;
+    in property <float> min-y;
+    in property <float> bw;
+    in property <float> bh;
+    callback picked(string);
+    callback moved(string, float, float);
+    height: 300px;
+    width: 100%;
+    border-radius: 12px;
+    background: Theme.bg;
+    clip: true;
+    property <float> stage-scale: Math.min(
+        (root.width / 1px - 56) / Math.max(root.bw, 1),
+        (300 - 56) / Math.max(root.bh, 1)
+    );
+    for mon in root.monitors: Rectangle {
+        x: (28 + (mon.x - root.min-x) * root.stage-scale) * 1px;
+        y: (28 + (mon.y - root.min-y) * root.stage-scale) * 1px;
+        width: Math.max(48, mon.box-width * root.stage-scale) * 1px;
+        height: Math.max(32, mon.box-height * root.stage-scale) * 1px;
+        border-radius: 10px;
+        background: Theme.surface-2;
+        border-width: 2px;
+        border-color: mon.selected ? Theme.accent : Theme.line;
+        clip: true;
+        Rectangle {
+            x: 6px;
+            y: 6px;
+            width: parent.width - 12px;
+            height: parent.height - 28px;
+            border-radius: 5px;
+            background: @linear-gradient(160deg, Theme.surface 10%, Theme.accent 140%);
+        }
+        if mon.mirrored: Rectangle {
+            x: 8px;
+            y: 8px;
+            height: 18px;
+            width: badge-text.preferred-width + 16px;
+            border-radius: 9px;
+            background: Theme.accent;
+            badge-text := Text {
+                x: 8px;
+                y: 0;
+                height: 100%;
+                text: "Mirrored";
+                font-family: Theme.body;
+                color: Theme.on-accent;
+                font-size: 10.5px;
+                vertical-alignment: center;
+            }
+        }
+        Text {
+            x: 0;
+            y: parent.height - 22px;
+            width: 100%;
+            height: 22px;
+            text: mon.label;
+            font-family: Theme.body;
+            color: Theme.muted;
+            font-size: 11px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        TouchArea {
+            x: 0;
+            y: 0;
+            width: 100%;
+            height: 100%;
+            pointer-event(event) => {
+                if (event.button != PointerEventButton.left) { return; }
+                if (event.kind == PointerEventKind.up) {
+                    let dx = (self.mouse-x - self.pressed-x) / 1px;
+                    let dy = (self.mouse-y - self.pressed-y) / 1px;
+                    if (dx > 2 || dx < -2 || dy > 2 || dy < -2) {
+                        let world-x = mon.x + dx / root.stage-scale;
+                        let world-y = mon.y + dy / root.stage-scale;
+                        root.moved(mon.name, round(world-x), round(world-y));
+                    } else {
+                        root.picked(mon.name);
+                    }
+                }
+            }
+        }
+    }
+}
+
 // One row inside a group. Row.svelte lays the label out on the left and the
 // control on the right; the root is a layout so the row reports its height.
 component SpecRowView inherits VerticalLayout {
@@ -653,7 +761,7 @@ component SpecRowView inherits VerticalLayout {
     alignment: start;
 
     if root.attention: Rectangle { height: 3px; width: 100%; background: Theme.accent; }
-    if !root.first && !data.no-separator && data.kind != "shortcut-options": Rectangle { height: 1px; width: 100%; background: Theme.line; }
+    if !root.first && !data.no-separator && data.kind != "shortcut-options" && !(data.kind == "hint" && data.tag == "plain"): Rectangle { height: 1px; width: 100%; background: Theme.line; }
 
     if data.kind == "item": HorizontalLayout {
         width: 100%;
@@ -2250,7 +2358,17 @@ component SpecRowView inherits VerticalLayout {
         }
     }
 
-    if data.kind != "item" && data.kind != "bar" && data.kind != "line" && data.kind != "detail" && data.kind != "hint" && data.kind != "error" && data.kind != "disclosure" && data.kind != "leftbutton" && data.kind != "chips" && data.kind != "tags" && data.kind != "provider" && data.kind != "place" && data.kind != "tagbutton" && data.kind != "user" && data.kind != "user-add" && data.kind != "empty" && data.kind != "volume" && data.kind != "multiline" && data.kind != "wifi-add" && data.kind != "buttons" && data.kind != "shortcut-key" && data.kind != "shortcut-options" && data.kind != "empty-note" && data.kind != "foot" && data.kind != "footbutton" && data.kind != "warnbox" && data.kind != "timeline" && data.kind != "older" && data.kind != "muted" && data.kind != "uiitem" && data.kind != "password" && data.kind != "filefield" && data.kind != "backup-foot" && data.kind != "pick" && data.kind != "log" && data.kind != "sheet-title" && data.kind != "snapshot-actions" && data.kind != "delete-confirm" && data.kind != "sheet-actions" && data.kind != "errorline": HorizontalLayout {
+    if data.kind == "monitor-stage": MonitorStage {
+        monitors: data.stage;
+        min-x: data.stage-min-x;
+        min-y: data.stage-min-y;
+        bw: data.stage-bw;
+        bh: data.stage-bh;
+        picked(name) => { root.act("select:" + name); }
+        moved(name, x, y) => { root.act("move:" + name + ":" + round(x) + ":" + round(y)); }
+    }
+
+    if data.kind != "item" && data.kind != "bar" && data.kind != "line" && data.kind != "detail" && data.kind != "hint" && data.kind != "error" && data.kind != "disclosure" && data.kind != "leftbutton" && data.kind != "chips" && data.kind != "tags" && data.kind != "provider" && data.kind != "place" && data.kind != "tagbutton" && data.kind != "user" && data.kind != "user-add" && data.kind != "empty" && data.kind != "volume" && data.kind != "multiline" && data.kind != "wifi-add" && data.kind != "buttons" && data.kind != "shortcut-key" && data.kind != "shortcut-options" && data.kind != "monitor-stage" && data.kind != "empty-note" && data.kind != "foot" && data.kind != "footbutton" && data.kind != "warnbox" && data.kind != "timeline" && data.kind != "older" && data.kind != "muted" && data.kind != "uiitem" && data.kind != "password" && data.kind != "filefield" && data.kind != "backup-foot" && data.kind != "pick" && data.kind != "log" && data.kind != "sheet-title" && data.kind != "snapshot-actions" && data.kind != "delete-confirm" && data.kind != "sheet-actions" && data.kind != "errorline": HorizontalLayout {
         width: 100%;
         padding-top: 11px;
         padding-bottom: data.id == "backup-kind" ? 9px : 11px;
@@ -2817,6 +2935,7 @@ export component SpecPage inherits VerticalLayout {
 
             if block.kind == "group": GroupBox {
                 title: block.title;
+                literal: block.literal;
                 hint: block.hint;
                 attention: index == root.focus-block;
                 for row[row-index] in block.rows: SpecRowView {

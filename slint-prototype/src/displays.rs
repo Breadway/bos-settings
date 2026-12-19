@@ -42,52 +42,170 @@ fn guard() -> &'static Mutex<Guard> {
     })
 }
 
+// Screenshot and test fixture hook, mirroring the shape of
+// `hyprctl monitors all -j` without touching a live compositor. It is compiled
+// in debug builds only (the parity-capture workflow uses the debug binary);
+// release builds contain no environment-variable read or fixture loader.
+#[cfg(debug_assertions)]
+fn fixture_path() -> Option<std::ffi::OsString> {
+    std::env::var_os("BOS_SETTINGS_DISPLAY_FIXTURE").filter(|path| !path.is_empty())
+}
+
+#[cfg(debug_assertions)]
+fn fixture_active() -> bool {
+    fixture_path().is_some()
+}
+
+#[cfg(not(debug_assertions))]
+fn fixture_active() -> bool {
+    false
+}
+
+const FIXTURE_WRITE_REFUSAL: &str =
+    "Display changes are disabled while a display fixture is active.";
+
+fn refuse_fixture_write() -> Result<(), String> {
+    if fixture_active() {
+        Err(FIXTURE_WRITE_REFUSAL.into())
+    } else {
+        Ok(())
+    }
+}
+
 pub fn load() -> Vec<Monitor> {
+    #[cfg(debug_assertions)]
+    if let Some(path) = fixture_path() {
+        let Ok(text) = std::fs::read_to_string(path) else {
+            return Vec::new();
+        };
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+            return Vec::new();
+        };
+        return parse_monitors(&value);
+    }
     let Some(text) = text("hyprctl", &["monitors", "all", "-j"]) else {
         return Vec::new();
     };
     let Ok(rows) = serde_json::from_str::<serde_json::Value>(&text) else {
         return Vec::new();
     };
-    rows.as_array()
-        .map(|rows| rows.iter().filter_map(parse_monitor).collect())
-        .unwrap_or_default()
+    parse_monitors(&rows)
 }
 
-fn parse_monitor(row: &serde_json::Value) -> Option<Monitor> {
-    Some(Monitor {
-        name: row.get("name")?.as_str()?.to_string(),
-        x: row.get("x").and_then(|v| v.as_i64()).unwrap_or(0) as i32,
-        y: row.get("y").and_then(|v| v.as_i64()).unwrap_or(0) as i32,
-        width: row.get("width").and_then(|v| v.as_u64()).unwrap_or(0) as u32,
-        height: row.get("height").and_then(|v| v.as_u64()).unwrap_or(0) as u32,
-        refresh: row
-            .get("refreshRate")
-            .and_then(|v| v.as_f64())
-            .unwrap_or(60.0),
-        scale: row.get("scale").and_then(|v| v.as_f64()).unwrap_or(1.0),
-        transform: row.get("transform").and_then(|v| v.as_u64()).unwrap_or(0) as u32,
-        vrr: row.get("vrr").and_then(|v| v.as_u64()).unwrap_or(0) as u32,
-        mirror_of: row
-            .get("mirrorOf")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string(),
-        disabled: row
-            .get("disabled")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false),
-        available_modes: row
-            .get("availableModes")
-            .and_then(|v| v.as_array())
-            .map(|modes| {
-                modes
-                    .iter()
-                    .filter_map(|mode| mode.as_str().map(str::to_string))
-                    .collect()
+/// The enabled outputs, matching Svelte's get_live_monitors: disabled outputs
+/// (only reported by `hyprctl monitors all`) are not part of the layout UI.
+pub fn load_live() -> Vec<Monitor> {
+    load().into_iter().filter(|m| !m.disabled).collect()
+}
+
+fn json_i32(v: &serde_json::Value, key: &str) -> Option<i32> {
+    v.get(key)?
+        .as_i64()
+        .map(|n| n as i32)
+        .or_else(|| v.get(key)?.as_f64().map(|n| n.round() as i32))
+}
+
+fn json_u32(v: &serde_json::Value, key: &str) -> Option<u32> {
+    v.get(key)?
+        .as_u64()
+        .map(|n| n as u32)
+        .or_else(|| v.get(key)?.as_f64().map(|n| n.round() as u32))
+}
+
+fn json_f64(v: &serde_json::Value, key: &str) -> Option<f64> {
+    v.get(key)?
+        .as_f64()
+        .or_else(|| v.get(key)?.as_u64().map(|n| n as f64))
+}
+
+/// `vrr` is a bool on current Hyprland and an int on some builds; any truthy
+/// value means adaptive sync is on, clamped to Hyprland's 0/1/2 range.
+fn json_vrr(v: &serde_json::Value) -> u32 {
+    match v.get("vrr") {
+        Some(serde_json::Value::Bool(b)) => u32::from(*b),
+        Some(serde_json::Value::Number(n)) => n.as_u64().unwrap_or(0).min(2) as u32,
+        _ => 0,
+    }
+}
+
+fn resolve_mirror(
+    value: Option<&serde_json::Value>,
+    ids: &std::collections::HashMap<String, String>,
+) -> String {
+    let raw = match value {
+        Some(serde_json::Value::String(s)) => s.trim().to_string(),
+        Some(serde_json::Value::Number(n)) => n.to_string(),
+        _ => return String::new(),
+    };
+    if raw.is_empty() || raw == "none" || raw == "-1" {
+        return String::new();
+    }
+    ids.get(&raw).cloned().unwrap_or(raw)
+}
+
+fn dedupe_modes(modes: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut seen = HashSet::new();
+    modes
+        .into_iter()
+        .filter(|mode| seen.insert(mode.clone()))
+        .collect()
+}
+
+/// Turn `hyprctl monitors [all] -j` into the panel's monitors, using the same
+/// parsing rules as src/src/commands/hyprland.rs so the two frontends see the
+/// same names, refresh rates, mirror relationships and mode pickers.
+pub(crate) fn parse_monitors(value: &serde_json::Value) -> Vec<Monitor> {
+    let Some(monitors) = value.as_array() else {
+        return Vec::new();
+    };
+    let ids: std::collections::HashMap<String, String> = monitors
+        .iter()
+        .filter_map(|m| {
+            let id = m.get("id")?.as_i64()?;
+            Some((id.to_string(), m.get("name")?.as_str()?.to_string()))
+        })
+        .collect();
+    let mut names = HashSet::new();
+    monitors
+        .iter()
+        .filter_map(|row| {
+            let name = row.get("name")?.as_str()?.to_string();
+            let width = json_u32(row, "width")?;
+            let height = json_u32(row, "height")?;
+            if !names.insert(name.clone()) {
+                return None;
+            }
+            let refresh = json_f64(row, "refreshRate").unwrap_or(60.0);
+            let available_modes = dedupe_modes(
+                row.get("availableModes")
+                    .and_then(|v| v.as_array())
+                    .map(|modes| {
+                        modes
+                            .iter()
+                            .filter_map(|mode| mode.as_str().map(str::to_string))
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default(),
+            );
+            Some(Monitor {
+                name,
+                x: json_i32(row, "x").unwrap_or(0),
+                y: json_i32(row, "y").unwrap_or(0),
+                width,
+                height,
+                refresh,
+                scale: json_f64(row, "scale").unwrap_or(1.0).max(0.1),
+                transform: json_u32(row, "transform").unwrap_or(0),
+                vrr: json_vrr(row),
+                mirror_of: resolve_mirror(row.get("mirrorOf"), &ids),
+                disabled: row
+                    .get("disabled")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false),
+                available_modes,
             })
-            .unwrap_or_default(),
-    })
+        })
+        .collect()
 }
 
 fn text(program: &str, args: &[&str]) -> Option<String> {
@@ -333,6 +451,7 @@ pub fn save_monitor_rules(rules: &[MonitorRule]) -> Result<(), String> {
 }
 
 pub fn write_layout(layout: &[Monitor]) -> Result<(), String> {
+    refuse_fixture_write()?;
     validate(layout)?;
     let mut ordered: Vec<&Monitor> = layout.iter().collect();
     ordered.sort_by_key(|monitor| !monitor.mirror_of.is_empty());
@@ -366,6 +485,7 @@ fn now_ms() -> u64 {
 }
 
 pub fn apply(layout: Vec<Monitor>, seconds: u64) -> Result<u64, String> {
+    refuse_fixture_write()?;
     let seconds = seconds.clamp(5, 60);
     let previous = load();
     let mut state = guard().lock().unwrap_or_else(|e| e.into_inner());
@@ -420,6 +540,7 @@ pub fn apply(layout: Vec<Monitor>, seconds: u64) -> Result<u64, String> {
 }
 
 pub fn keep(id: u64) -> Result<(), String> {
+    refuse_fixture_write()?;
     let mut state = guard().lock().unwrap_or_else(|e| e.into_inner());
     match &state.pending {
         Some((pending, _, _)) if *pending == id => {
@@ -434,6 +555,7 @@ pub fn keep(id: u64) -> Result<(), String> {
 }
 
 pub fn revert(id: u64) -> Result<(), String> {
+    refuse_fixture_write()?;
     let mut state = guard().lock().unwrap_or_else(|e| e.into_inner());
     match state.pending.take() {
         Some((pending, _, previous)) if pending == id => {
@@ -450,6 +572,9 @@ pub fn revert(id: u64) -> Result<(), String> {
 /// Called on exit: a layout nobody confirmed is put back before the
 /// window goes away.
 pub fn revert_on_exit() {
+    if fixture_active() {
+        return;
+    }
     let mut state = guard().lock().unwrap_or_else(|e| e.into_inner());
     if let Some((id, _, previous)) = state.pending.take() {
         drop(state);
@@ -513,6 +638,57 @@ mod tests {
     }
 
     #[test]
+    fn parse_monitors_matches_the_svelte_get_live_monitors_rules() {
+        let value = serde_json::json!([
+            {
+                "id": 0, "name": "eDP-1", "x": 0, "y": 0,
+                "width": 1920, "height": 1080, "refreshRate": 60.0,
+                "scale": 1.0, "transform": 0, "vrr": false, "mirrorOf": "none",
+                "disabled": false,
+                "availableModes": ["1920x1080@60.00Hz", "1280x720@60.00Hz", "1920x1080@60.00Hz"]
+            },
+            {
+                "id": 1, "name": "HDMI-A-1", "x": 1920, "y": 0,
+                "width": 2560, "height": 1440, "refreshRate": 59.94,
+                "scale": 1.0, "transform": 0, "vrr": true, "mirrorOf": 0,
+                "disabled": false,
+                "availableModes": ["2560x1440@59.94Hz"]
+            },
+            {
+                "id": 2, "name": "DP-1", "x": 0, "y": 0,
+                "width": 1280, "height": 720, "refreshRate": 60.0,
+                "vrr": 2, "disabled": true, "availableModes": []
+            }
+        ]);
+        let parsed = parse_monitors(&value);
+        assert_eq!(parsed.len(), 3);
+        assert_eq!(
+            parsed[0].available_modes,
+            ["1920x1080@60.00Hz", "1280x720@60.00Hz"]
+        );
+        assert_eq!(parsed[0].vrr, 0);
+        assert_eq!(parsed[1].mirror_of, "eDP-1");
+        assert_eq!(parsed[1].vrr, 1);
+        assert_eq!(parsed[2].vrr, 2);
+        assert!(parsed[2].disabled);
+        assert_eq!(
+            load_live_from(&value)
+                .into_iter()
+                .map(|m| m.name)
+                .collect::<Vec<_>>(),
+            ["eDP-1", "HDMI-A-1"]
+        );
+    }
+
+    // Same filter as load_live without reading the environment or hyprctl.
+    fn load_live_from(value: &serde_json::Value) -> Vec<Monitor> {
+        parse_monitors(value)
+            .into_iter()
+            .filter(|m| !m.disabled)
+            .collect()
+    }
+
+    #[test]
     fn scale_and_mirror_render() {
         let mut left = monitor("eDP-1");
         left.scale = 1.5;
@@ -523,5 +699,91 @@ mod tests {
         assert!(text.contains("scale = \"1.50\""));
         let mirror = statement(&right).unwrap();
         assert!(mirror.contains("mirror = \"eDP-1\""));
+    }
+
+    #[test]
+    fn fixture_is_debug_only_and_refuses_every_write_path() {
+        use std::sync::Mutex;
+        static ENV_LOCK: Mutex<()> = Mutex::new(());
+        struct RestoreEnv(Option<std::ffi::OsString>);
+        impl Drop for RestoreEnv {
+            fn drop(&mut self) {
+                match &self.0 {
+                    Some(value) => std::env::set_var("BOS_SETTINGS_DISPLAY_FIXTURE", value),
+                    None => std::env::remove_var("BOS_SETTINGS_DISPLAY_FIXTURE"),
+                }
+            }
+        }
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let path = std::env::temp_dir().join(format!(
+            "bos-settings-slint-display-fixture-{}.json",
+            std::process::id()
+        ));
+        std::fs::write(
+            &path,
+            r#"[{
+                "id": 0, "name": "FIXTURE-1", "x": 0, "y": 0,
+                "width": 1920, "height": 1080, "refreshRate": 60.0,
+                "scale": 1.0, "transform": 0, "vrr": false, "mirrorOf": "none",
+                "disabled": false, "availableModes": ["1920x1080@60.00Hz"]
+            }]"#,
+        )
+        .unwrap();
+        let _restore = RestoreEnv(std::env::var_os("BOS_SETTINGS_DISPLAY_FIXTURE"));
+        std::env::set_var("BOS_SETTINGS_DISPLAY_FIXTURE", &path);
+
+        assert!(fixture_active());
+        assert_eq!(load()[0].name, "FIXTURE-1");
+        assert_eq!(load_live()[0].name, "FIXTURE-1");
+        assert_eq!(
+            apply(vec![monitor("eDP-1")], 5),
+            Err(FIXTURE_WRITE_REFUSAL.to_string())
+        );
+        assert_eq!(
+            status().id,
+            0,
+            "refused apply must not create pending state"
+        );
+        assert_eq!(keep(1), Err(FIXTURE_WRITE_REFUSAL.to_string()));
+        assert_eq!(revert(1), Err(FIXTURE_WRITE_REFUSAL.to_string()));
+        assert_eq!(
+            write_layout(&[monitor("eDP-1")]),
+            Err(FIXTURE_WRITE_REFUSAL.to_string())
+        );
+        let rescue = crate::display_rescue::Record {
+            id: 1,
+            pid: std::process::id(),
+            deadline_ms: 0,
+            before: vec![monitor("eDP-1")],
+        };
+        assert_eq!(
+            crate::display_rescue::restore(&rescue),
+            Err(FIXTURE_WRITE_REFUSAL.to_string())
+        );
+        revert_on_exit();
+
+        std::env::remove_var("BOS_SETTINGS_DISPLAY_FIXTURE");
+        assert!(!fixture_active());
+        assert_eq!(
+            write_layout(&[]),
+            Err("There are no displays to apply.".to_string())
+        );
+        assert_eq!(
+            keep(1),
+            Err("That display change is no longer waiting.".to_string())
+        );
+        assert_eq!(
+            revert(1),
+            Err("That display change is no longer waiting.".to_string())
+        );
+        let empty = crate::display_rescue::Record {
+            before: Vec::new(),
+            ..rescue
+        };
+        assert_eq!(
+            crate::display_rescue::restore(&empty),
+            Err("There are no displays to apply.".to_string())
+        );
+        let _ = std::fs::remove_file(path);
     }
 }
