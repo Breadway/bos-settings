@@ -8,6 +8,9 @@ publish = false
 
 [dependencies]
 anyhow = "1"
+# Token-derived theme previews call the same registry the shipping app
+# links (src/Cargo.toml pins the same tag); the shell module is gtk-free.
+bread-theme = { git = "https://git.breadway.dev/Breadway/bread-ecosystem", tag = "v0.8.2" }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
 # App icons on Linux are usually SVG; the image crate has no SVG decoder.
 # 0.48 is already in Cargo.lock for Slint's build-time SVG support.

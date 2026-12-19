@@ -1,10 +1,44 @@
 import { Theme, PageTitle, Lede, GroupBox, SettingRow, Toggle, AccentSlider, SelectBox, ValueText, PillButton } from "theme.slint";
 
+export struct ThemePreviewTokens {
+    bar-bg: color,
+    panel-bg: color,
+    wash: color,
+    bar-alpha: float,
+    panel-alpha: float,
+    accent: color,
+    accent-to: color,
+    selected: color,
+    selected-alpha: float,
+    fg: color,
+    bar-ink: color,
+    line-alpha: float,
+    bar-radius: length,
+    panel-radius: length,
+    search-radius: length,
+    row-radius: length,
+    row-inset: length,
+    bar-border: string,
+    bar-height: length,
+    bar-width: float,
+    bar-x: float,
+    bar-y: float,
+    bar-offset-x: length,
+    bar-offset-y: length,
+    bar-trim: length,
+    vertical: bool,
+    panel-width: float,
+    panel-top: length,
+    launcher-rule: string,
+    stage: bool,
+}
+
 export struct ThemeCard {
     id: string,
     name: string,
-    preview: string,
     sub: string,
+    has-preview: bool,
+    preview: ThemePreviewTokens,
 }
 
 export struct MonitorOption {
@@ -16,112 +50,6 @@ export struct WallpaperThumb {
     name: string,
     path: string,
     image: image,
-}
-
-// A mini screen per theme id, matching ShellTheme.svelte's preview CSS
-// bar for bar: the default bar sits 8px in at the top, and the per-theme
-// rules move, resize or recolour it. Ids with no rule (custom themes
-// included) keep the default accent bar, exactly as the shipping
-// data-theme selectors leave them.
-component ThemePreview inherits Rectangle {
-    in property <string> look;
-    property <bool> light: look == "daylight";
-    clip: true;
-    border-radius: 8px;
-    background: @linear-gradient(140deg, Theme.accent-soft 0%, Theme.bg 100%);
-
-    if light: Rectangle {
-        width: 100%;
-        height: 100%;
-        background: @linear-gradient(140deg, #e8dccb 0%, #c9b8a0 100%);
-    }
-
-    // Bars, in screen order.
-    if look == "spotlight": Rectangle {
-        x: parent.width * 0.38;
-        y: 6px;
-        width: parent.width * 0.24;
-        height: 7px;
-        border-radius: 5px;
-        background: #0a0c0ed9;
-    }
-    if look == "liquid-motion": Rectangle {
-        x: parent.width * 0.2;
-        y: parent.height - 15px;
-        width: parent.width * 0.6;
-        height: 10px;
-        border-radius: 5px;
-        background: #ffffff33;
-    }
-    if look == "glass-workbench": Rectangle {
-        x: 8px;
-        y: 6px;
-        width: parent.width - 16px;
-        height: 8px;
-        border-radius: 5px;
-        background: #ffffff2e;
-        border-width: 1px;
-        border-color: #ffffff4d;
-    }
-    if look == "daylight": Rectangle {
-        x: 0;
-        y: 0;
-        width: 100%;
-        height: 8px;
-        background: #f2efe8;
-    }
-    if look == "loaf": Rectangle {
-        x: parent.width * 0.3;
-        y: 6px;
-        width: parent.width * 0.4;
-        height: 8px;
-        border-radius: 4px;
-        background: #d9a066;
-    }
-    if look == "strata": Rectangle {
-        x: 0;
-        y: 0;
-        width: 12px;
-        height: 100%;
-        background: Theme.accent;
-    }
-    if look == "console": Rectangle {
-        x: 0;
-        y: 0;
-        width: 100%;
-        height: 8px;
-        background: #0b0d0b;
-    }
-    if look == "kuro": Rectangle {
-        x: 0;
-        y: parent.height - 8px;
-        width: 100%;
-        height: 8px;
-        background: #000000;
-    }
-    property <bool> known:
-        look == "spotlight" || look == "liquid-motion" || look == "glass-workbench"
-        || look == "daylight" || look == "loaf" || look == "strata"
-        || look == "console" || look == "kuro";
-    if !known: Rectangle {
-        x: 8px;
-        y: 6px;
-        width: parent.width - 16px;
-        height: 8px;
-        border-radius: 5px;
-        background: Theme.accent;
-    }
-
-    Rectangle {
-        x: 16px;
-        y: 22px;
-        width: parent.width - 32px;
-        height: parent.height - 38px;
-        border-radius: 6px;
-        border-width: 1px;
-        border-color: Theme.line;
-        background: Theme.surface;
-    }
 }
 
 // Slint's clip is rectangular, so a rounded Image keeps square corners.
@@ -145,6 +73,150 @@ component CornerMask inherits Path {
             : (corner == 2
                 ? "M 0 1 L 1 1 A 1 1 0 0 1 0 0 Z"
                 : "M 1 1 L 0 1 A 1 1 0 0 0 1 0 Z"));
+}
+
+// The same miniature chrome as ShellTheme.svelte, using the shared Rust model.
+component ThemePreview inherits Rectangle {
+    in property <bool> has-preview;
+    in property <ThemePreviewTokens> tokens;
+    property <color> dim: tokens.fg.with-alpha(0.36);
+    property <color> faint: tokens.fg.with-alpha(0.16);
+    property <color> ink: tokens.fg.with-alpha(0.72);
+    property <color> glass: tokens.fg.with-alpha(0.10);
+    property <color> line: tokens.bar-ink.with-alpha(tokens.line-alpha);
+    property <color> bar-fill: tokens.bar-bg.with-alpha(tokens.bar-alpha);
+    property <bool> segmented: tokens.bar-border == "segmented";
+    property <bool> has-rule: tokens.launcher-rule != "none";
+    property <bool> bottom-line: tokens.bar-border == "bottom";
+    clip: true;
+    border-radius: 8px;
+    background: has-preview ? Theme.bg : @linear-gradient(140deg, Theme.accent-soft, Theme.bg);
+
+    if root.has-preview: Rectangle {
+        width: parent.width;
+        height: parent.height;
+        background: @linear-gradient(165deg, root.glass, root.tokens.wash.with-alpha(0.24));
+        Rectangle {
+            width: parent.width;
+            height: parent.height;
+            background: @linear-gradient(150deg, root.tokens.accent.with-alpha(0.20), transparent 75%);
+        }
+    }
+
+    if root.has-preview: Rectangle {
+        x: (parent.width - self.width) * root.tokens.bar-x + root.tokens.bar-offset-x;
+        y: (parent.height - self.height) * root.tokens.bar-y + root.tokens.bar-offset-y;
+        width: root.tokens.vertical ? root.tokens.bar-height : parent.width * root.tokens.bar-width - root.tokens.bar-trim;
+        height: root.tokens.vertical ? parent.height - root.tokens.bar-offset-y : root.tokens.bar-height;
+        border-radius: root.tokens.bar-radius;
+        border-width: root.segmented || root.bottom-line ? 0px : 1px;
+        border-color: root.line;
+        background: root.segmented ? transparent : root.bar-fill;
+        if root.bottom-line: Rectangle {
+            x: 0px;
+            y: parent.height - 1px;
+            width: parent.width;
+            height: 1px;
+            background: root.line;
+        }
+        for group in 3: Rectangle {
+            property <length> edge: root.segmented ? 0px : 7px;
+            property <length> span: group == 0 ? 20px : (group == 1 ? 11px : 15px);
+            width: root.tokens.vertical ? parent.width : span + (root.segmented ? 10px : 0px);
+            height: root.tokens.vertical ? span : parent.height;
+            x: root.tokens.vertical ? 0px : edge + (parent.width - self.width - edge * 2) * (group / 2.0);
+            y: root.tokens.vertical ? 6px + (parent.height - self.height - 12px) * (group / 2.0) : 0px;
+            border-radius: root.tokens.bar-radius;
+            border-width: root.segmented ? 1px : 0px;
+            border-color: root.line;
+            background: root.segmented ? root.bar-fill : transparent;
+            for mark in (group == 1 ? 2 : 3): Rectangle {
+                property <length> offset: (group == 0 && mark > 0 ? 5px : 0px) + mark * (group == 1 ? 7px : 6px);
+                width: group == 0 && mark == 0 && !root.tokens.vertical ? 8px : (group == 1 ? 4px : 3px);
+                height: group == 0 && mark == 0 && root.tokens.vertical ? 8px : (group == 1 ? 2px : 3px);
+                x: root.tokens.vertical ? (parent.width - self.width) / 2 : offset + (root.segmented ? 5px : 0px);
+                y: root.tokens.vertical ? offset : (parent.height - self.height) / 2;
+                border-radius: 2px;
+                background: group == 0 && mark == 0
+                    ? @linear-gradient(90deg, root.tokens.accent, root.tokens.accent-to)
+                    : (group == 2 && mark == 2 ? root.tokens.accent : root.tokens.bar-ink.with-alpha(group == 1 ? 0.72 : 0.36));
+            }
+        }
+    }
+    if root.has-preview: Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: root.tokens.panel-top;
+        width: parent.width * root.tokens.panel-width;
+        height: root.has-rule ? 70px : 67px;
+        border-radius: root.tokens.panel-radius;
+        border-width: 1px;
+        border-color: root.faint;
+        background: root.tokens.panel-bg.with-alpha(root.tokens.panel-alpha);
+        drop-shadow-offset-y: 3px;
+        drop-shadow-blur: 8px;
+        drop-shadow-color: #0004;
+
+        Rectangle {
+            x: root.tokens.row-inset + 1px;
+            y: 5px;
+            width: parent.width - self.x * 2;
+            height: 14px;
+            background: root.glass;
+            border-width: 1px;
+            border-color: root.tokens.stage ? root.dim : root.faint;
+            border-radius: root.tokens.search-radius;
+            Rectangle {
+                x: 6px; y: 4px; width: 5px; height: 5px;
+                border-radius: 3px; border-width: 1px; border-color: root.ink;
+            }
+            Rectangle { x: 10px; y: 9px; width: 2px; height: 1px; background: root.ink; }
+            Rectangle { x: 16px; y: 6px; width: (parent.width - 12px) * 0.34; height: 2px; border-radius: 1px; background: root.dim; }
+            Rectangle { x: parent.width - 14px; y: 4px; width: 8px; height: 5px; border-radius: 2px; border-width: 1px; border-color: root.dim; }
+        }
+        if root.has-rule: Rectangle {
+            x: root.tokens.row-inset + 1px;
+            y: 22px;
+            width: parent.width - self.x * 2;
+            height: 1px;
+            background: root.tokens.launcher-rule == "gradient" ? @linear-gradient(90deg, root.tokens.accent, transparent) : root.faint;
+        }
+        for row in 3: Rectangle {
+            x: root.tokens.row-inset + 1px;
+            y: (root.has-rule ? 25px : 22px) + row * 14px;
+            width: parent.width - self.x * 2;
+            height: 14px;
+            border-radius: root.tokens.row-radius;
+            background: row == 0 ? root.tokens.selected.with-alpha(root.tokens.selected-alpha) : transparent;
+            Rectangle { x: 5px; y: 3.5px; width: 7px; height: 7px; border-radius: 2px; background: row == 0 ? root.tokens.selected : root.faint; }
+            if root.tokens.stage && row == 0: Rectangle {
+                x: parent.width - 15px; y: 5px; width: 10px; height: 4px;
+                border-radius: 2px; background: root.tokens.selected;
+            }
+            Rectangle {
+                x: 17px;
+                y: 4.5px;
+                width: (parent.width - 27px) * (row == 0 ? 0.55 : (row == 1 ? 0.42 : 0.48));
+                height: 2px;
+                border-radius: 1px;
+                background: row == 0 ? root.ink : root.dim;
+                Rectangle { x: 0; y: 4px; width: parent.width * 0.52; height: 1px; border-radius: 1px; background: root.faint; }
+            }
+        }
+    }
+    // An invalid manifest or unresolved palette role still gets a preview.
+    if !root.has-preview: Rectangle {
+        x: 8px; y: 6px; width: parent.width - 16px; height: 8px;
+        border-radius: 5px; background: Theme.accent;
+    }
+    if !root.has-preview: Rectangle {
+        x: 16px; y: 22px; width: parent.width - 32px; height: parent.height - 38px;
+        border-radius: 6px; border-width: 1px; border-color: Theme.line; background: Theme.surface;
+    }
+    // The software renderer clips child gradients to a rectangle only.
+    CornerMask { corner: 0; x: 0; y: 0; fill-color: Theme.bg; }
+    CornerMask { corner: 1; x: parent.width - 8px; y: 0; fill-color: Theme.bg; }
+    CornerMask { corner: 2; x: 0; y: parent.height - 8px; fill-color: Theme.bg; }
+    CornerMask { corner: 3; x: parent.width - 8px; y: parent.height - 8px; fill-color: Theme.bg; }
 }
 
 component RoundedImage inherits Rectangle {
@@ -231,9 +303,8 @@ export component AppearancePage inherits VerticalLayout {
                 row: Math.floor(index / root.theme-cols);
                 col: Math.mod(index, root.theme-cols);
                 width: root.theme-card-width;
-                // The shipping card is 127px for a builtin theme (its empty
-                // subtitle line is not rendered) and taller with a subtitle.
-                height: card.sub == "" ? 127px : 143px;
+                // Custom labels add their own line below the thumbnail.
+                height: card.sub == "" ? 171px : 187px;
                 border-radius: 10px;
                 background: Theme.bg;
                 border-width: 2px;
@@ -246,8 +317,9 @@ export component AppearancePage inherits VerticalLayout {
                     spacing: 10px;
                     alignment: start;
                     ThemePreview {
-                        height: 72px;
-                        look: card.preview;
+                        height: 116px;
+                        has-preview: card.has-preview;
+                        tokens: card.preview;
                         horizontal-stretch: 1;
                     }
                     VerticalLayout {

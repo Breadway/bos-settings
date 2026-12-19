@@ -361,8 +361,8 @@ dependencies = [
 
 [[package]]
 name = "bread-theme"
-version = "0.8.0"
-source = "git+https://git.breadway.dev/Breadway/bread-ecosystem?tag=v0.8.0#4f4432a360275fdd0acfe1a93c7ee39ec59f1472"
+version = "0.8.2"
+source = "git+https://git.breadway.dev/Breadway/bread-ecosystem?tag=v0.8.2#bdde47a55d1bb279fbdd99fd2b7e34fd49dffd73"
 dependencies = [
  "anyhow",
  "dirs 5.0.1",
@@ -4896,7 +4896,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.48.0",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]

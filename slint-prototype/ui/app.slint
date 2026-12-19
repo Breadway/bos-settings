@@ -1,7 +1,7 @@
 import { Theme } from "theme.slint";
 import { Sidebar, NavItem } from "sidebar.slint";
 import { HomePage, QuickTile, AttentionRow, HomeSummary } from "home.slint";
-import { AppearancePage, MonitorOption, ThemeCard, WallpaperThumb } from "appearance.slint";
+import { AppearancePage, MonitorOption, ThemeCard, ThemePreviewTokens, WallpaperThumb } from "appearance.slint";
 import { AboutPage, AboutCheck } from "about.slint";
 import { SpecPage, SpecBlock, SpecRow, UpdateStep } from "spec.slint";
 
@@ -12,7 +12,7 @@ export struct SearchHit {
     target: string,
 }
 
-export { Theme, NavItem, QuickTile, AttentionRow, HomeSummary, ThemeCard, WallpaperThumb, AboutCheck, SpecBlock, SpecRow, UpdateStep }
+export { Theme, NavItem, QuickTile, AttentionRow, HomeSummary, ThemeCard, ThemePreviewTokens, WallpaperThumb, AboutCheck, SpecBlock, SpecRow, UpdateStep }
 
 export component AppWindow inherits Window {
     title: "BOS Settings";

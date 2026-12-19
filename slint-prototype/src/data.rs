@@ -1554,14 +1554,8 @@ mod tests {
 
 // ---- Appearance hub: shell themes, wallpapers, text settings ----
 
-pub struct ThemeInfo {
-    pub id: String,
-    pub name: String,
-    /// Theme id the preview matches on, as the shipping data-theme
-    /// selectors do: only an exact id picks a specialised bar.
-    pub preview: String,
-    pub custom: bool,
-}
+#[path = "../../src/src/shell_preview.rs"]
+pub(crate) mod shell_preview;
 
 pub struct LibItem {
     pub name: String,
@@ -1569,7 +1563,7 @@ pub struct LibItem {
 }
 
 pub struct Extra {
-    pub themes: Vec<ThemeInfo>,
+    pub themes: Vec<shell_preview::ThemeInfo>,
     pub active_theme: String,
     pub wallpaper: Option<String>,
     pub wallpaper_name: String,
@@ -1586,15 +1580,6 @@ pub struct MonitorInfo {
     pub name: String,
     pub mode: String,
 }
-
-/// bread_theme's compiled-in themes, in presentation order.
-const BUILTIN_THEMES: &[(&str, &str)] = &[
-    ("liquid-motion", "Liquid Motion"),
-    ("glass-workbench", "Glass Workbench"),
-    ("spotlight", "Spotlight"),
-    ("daylight", "Daylight"),
-    ("loaf", "Loaf"),
-];
 
 const WALLPAPER_EXTS: &[&str] = &["png", "jpg", "jpeg", "webp", "gif", "bmp"];
 const MAX_THUMBS: usize = 12;
@@ -1617,7 +1602,8 @@ fn shell_toml() -> PathBuf {
 }
 
 pub fn load_extra() -> Extra {
-    let (themes, active_theme) = themes();
+    let themes = shell_preview::list();
+    let active_theme = active_theme();
     let (wallpaper, wallpaper_name) = current_wallpaper();
     let library_dir = home_dir().join("Pictures/Backgrounds");
     Extra {
@@ -1692,55 +1678,6 @@ pub fn set_wallpaper_on(output: &str, path: &str) -> Result<(), String> {
     }
 }
 
-fn themes() -> (Vec<ThemeInfo>, String) {
-    let mut out: Vec<ThemeInfo> = Vec::new();
-    let mut seen: Vec<String> = Vec::new();
-    for dir in [
-        config_dir().join("bread/themes"),
-        PathBuf::from("/usr/share/bread/themes"),
-    ] {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let id = entry.file_name().to_string_lossy().to_string();
-            if seen.contains(&id) {
-                continue;
-            }
-            let Ok(text) = std::fs::read_to_string(entry.path().join("theme.toml")) else {
-                continue;
-            };
-            let Ok(value) = text.parse::<toml::Value>() else {
-                continue;
-            };
-            let name = value
-                .get("name")
-                .and_then(|n| n.as_str())
-                .unwrap_or(&id)
-                .to_string();
-            let preview = id.clone();
-            seen.push(id.clone());
-            out.push(ThemeInfo {
-                id,
-                name,
-                preview,
-                custom: true,
-            });
-        }
-    }
-    for (id, name) in BUILTIN_THEMES {
-        if !seen.iter().any(|s| s == id) {
-            out.push(ThemeInfo {
-                id: (*id).into(),
-                name: (*name).into(),
-                preview: (*id).into(),
-                custom: false,
-            });
-        }
-    }
-    (out, active_theme())
-}
-
 fn active_theme() -> String {
     std::fs::read_to_string(shell_toml())
         .ok()
@@ -1750,8 +1687,10 @@ fn active_theme() -> String {
 }
 
 pub fn set_theme(id: &str) -> Result<(), String> {
-    let available = themes().0;
-    if !available.iter().any(|theme| theme.id == id) {
+    if !bread_theme::shell::list()
+        .iter()
+        .any(|theme| theme.id == id)
+    {
         return Err(format!("no shell theme with id '{id}'"));
     }
     let path = shell_toml();

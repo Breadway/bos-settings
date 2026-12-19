@@ -1,6 +1,6 @@
 //! `~/.config/bread/shell.toml`: the `active = "<id>"` key selects the
 //! **shell theme**: breadbar/breadbox chrome, layout, and animation style
-//! (`liquid-motion`, `glass-workbench`, `spotlight`, `daylight`). This is a
+//! (`liquid-motion`, `glass-workbench`, `spotlight`). This is a
 //! single global selector; per-monitor differences come from the wallpaper
 //! and its extracted palette, not from the shell theme.
 //!
@@ -15,7 +15,8 @@
 //! enough; `restart_shell_apps` stays as a manual fallback (an old breadbar
 //! without self-restart, or a failed re-exec).
 
-use serde::Serialize;
+#[path = "../shell_preview.rs"]
+mod shell_preview;
 
 use super::config;
 
@@ -27,29 +28,9 @@ fn shell_toml_path() -> std::path::PathBuf {
 /// `bread_theme::shell`'s own hardcoded fallback.
 const DEFAULT_THEME_ID: &str = "liquid-motion";
 
-#[derive(Serialize)]
-pub struct ShellThemeInfo {
-    id: String,
-    name: String,
-    /// `"builtin"`, `"system"`, or `"user"`, for a source badge in the picker.
-    source: String,
-}
-
 #[tauri::command]
-pub fn list_shell_themes() -> Vec<ShellThemeInfo> {
-    bread_theme::shell::list()
-        .into_iter()
-        .map(|t| ShellThemeInfo {
-            id: t.id,
-            name: t.name,
-            source: match t.source {
-                bread_theme::shell::ThemeSource::User => "user",
-                bread_theme::shell::ThemeSource::System => "system",
-                bread_theme::shell::ThemeSource::Builtin => "builtin",
-            }
-            .to_string(),
-        })
-        .collect()
+pub fn list_shell_themes() -> Vec<shell_preview::ThemeInfo> {
+    shell_preview::list()
 }
 
 #[tauri::command]
