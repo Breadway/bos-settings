@@ -1049,6 +1049,10 @@ pub(crate) fn blocks_from(
             kind: "input".into(),
             value: query.to_string(),
             placeholder: "Action or key combination".into(),
+            // TextField.svelte input: width 28ch (~237px at 13.5px Varela
+            // Round), 6px/10px padding and 1px transparent border.
+            tag: "textfield".into(),
+            amount: 237.0,
             ..button("shortcut-search", "Search shortcuts", "")
         },
         Row {

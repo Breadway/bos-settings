@@ -35,11 +35,7 @@ pub fn load() -> Option<Palette> {
         surface: color(&css, "surface").or_else(|| color(&css, "color0"))?,
         fg: color(&css, "fg").or_else(|| color(&css, "foreground"))?,
         accent: color(&css, "accent")?,
-        on_accent: color(&css, "on-accent").unwrap_or(Rgba {
-            r: 17,
-            g: 17,
-            b: 27,
-        }),
+        on_accent: color(&css, "on-accent").unwrap_or(Rgba { r: 4, g: 25, b: 26 }),
         red: color(&css, "red").unwrap_or(Rgba {
             r: 224,
             g: 115,
@@ -53,7 +49,7 @@ const DEFAULT_CSS: &str = "@define-color bg #0c0c0c;\n\
 @define-color fg #e8e8e8;\n\
 @define-color surface #1a1a1a;\n\
 @define-color accent #eab672;\n\
-@define-color on-accent #11111b;\n\
+@define-color on-accent #04191a;\n\
 @define-color red #b98749;";
 
 pub fn stamp() -> Option<std::time::SystemTime> {

@@ -11,11 +11,37 @@ pub struct Config {
     password: String,
 }
 
+impl Config {
+    #[cfg(test)]
+    pub(crate) fn fixture(repo: &str, password: Option<&str>) -> Self {
+        Self {
+            repo: repo.to_string(),
+            has_password: password.is_some(),
+            password: password.unwrap_or("").to_string(),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Snapshot {
     pub number: String,
     pub date: String,
     pub description: String,
+    pub kind: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SnapshotState {
+    Available,
+    NoConfig,
+    LiveSession,
+    Error,
+}
+
+#[derive(Clone, Debug)]
+pub struct SnapshotAvailability {
+    pub state: SnapshotState,
+    pub error: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -152,7 +178,11 @@ pub fn restic_snapshots() -> Result<Vec<ResticSnapshot>, String> {
     if !out.status.success() {
         return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
     }
-    let Ok(rows) = serde_json::from_slice::<serde_json::Value>(&out.stdout) else {
+    parse_restic_snapshots(&out.stdout)
+}
+
+fn parse_restic_snapshots(bytes: &[u8]) -> Result<Vec<ResticSnapshot>, String> {
+    let Ok(rows) = serde_json::from_slice::<serde_json::Value>(bytes) else {
         return Err("restic returned unreadable output".into());
     };
     Ok(rows
@@ -160,11 +190,14 @@ pub fn restic_snapshots() -> Result<Vec<ResticSnapshot>, String> {
         .map(|rows| {
             rows.iter()
                 .filter_map(|row| {
-                    let id = row
-                        .get("id")
-                        .or_else(|| row.get("short_id"))?
-                        .as_str()?
-                        .to_string();
+                    let short = row
+                        .get("short_id")
+                        .and_then(|value| value.as_str())
+                        .filter(|value| !value.is_empty());
+                    let id = match short {
+                        Some(short) => short.to_string(),
+                        None => row.get("id")?.as_str()?.to_string(),
+                    };
                     if id.is_empty() || !id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
                         return None;
                     }
@@ -250,21 +283,36 @@ pub fn restic_init() -> Result<String, String> {
     run_restic("restic init", &["init".into()], &config)
 }
 
-pub fn restic_backup() -> Result<String, String> {
+/// Runs restic backup once. The shipping Backup view decides when to
+/// initialize a new repository from the streamed error, so this helper
+/// leaves initialization to the caller (see `backup_now`).
+pub fn restic_backup_raw() -> Result<String, String> {
     let config = load();
     if !valid_repo(&config.repo) || !config.has_password {
         return Err("set a repository and password first".into());
     }
     let args = backup_args();
-    match run_restic("restic backup", &args, &config) {
-        // restic's explicit repository-not-found diagnostic. Authentication,
-        // network and permissions failures must not trigger initialization.
-        Err(error) if error.contains("repository does not exist") => {
+    run_restic("restic backup", &args, &config)
+}
+
+/// First backup to a new place: like Backup.svelte's backupNow(), a failure
+/// that names a missing repository initializes it and retries once. The
+/// bool reports whether this run initialized the repository.
+pub fn restic_backup() -> Result<(String, bool), String> {
+    let mut outcome = restic_backup_raw();
+    let mut initialized = false;
+    if let Err(error) = &outcome {
+        let lower = error.to_lowercase();
+        if lower.contains("does not exist")
+            || lower.contains("unable to open config")
+            || lower.contains("is there a repository")
+        {
             restic_init()?;
-            run_restic("restic backup", &args, &config)
+            outcome = restic_backup_raw();
+            initialized = outcome.is_ok();
         }
-        result => result,
     }
+    outcome.map(|output| (output, initialized))
 }
 
 fn backup_args() -> Vec<String> {
@@ -454,6 +502,98 @@ pub fn snapshot_available() -> (bool, bool) {
     (config, live)
 }
 
+/// Mirrors `get_snapshot_availability` in the Tauri crate: a missing config is
+/// an expected live-session/no-config absence, while a configured system
+/// whose snapper list fails or returns invalid JSON is a real error.
+pub fn snapshot_availability() -> SnapshotAvailability {
+    let config = Path::new("/etc/snapper/configs/root").is_file();
+    let live = Path::new("/run/archiso").exists();
+    snapshot_availability_with(config, live, || {
+        Command::new("snapper").args(["--jsonout", "list"]).output()
+    })
+}
+
+fn snapshot_availability_with(
+    config: bool,
+    live: bool,
+    run: impl FnOnce() -> std::io::Result<std::process::Output>,
+) -> SnapshotAvailability {
+    if !config {
+        return SnapshotAvailability {
+            state: if live {
+                SnapshotState::LiveSession
+            } else {
+                SnapshotState::NoConfig
+            },
+            error: None,
+        };
+    }
+    match run() {
+        Ok(output) if output.status.success() => {
+            match parse_snapper_json(&String::from_utf8_lossy(&output.stdout)) {
+                Ok(_) => SnapshotAvailability {
+                    state: SnapshotState::Available,
+                    error: None,
+                },
+                Err(error) => SnapshotAvailability {
+                    state: SnapshotState::Error,
+                    error: Some(error),
+                },
+            }
+        }
+        Ok(output) => {
+            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            SnapshotAvailability {
+                state: SnapshotState::Error,
+                error: Some(if stderr.is_empty() {
+                    format!("snapper list failed with status {}", output.status)
+                } else {
+                    stderr
+                }),
+            }
+        }
+        Err(error) => SnapshotAvailability {
+            state: SnapshotState::Error,
+            error: Some(format!("couldn't run snapper: {error}")),
+        },
+    }
+}
+
+fn parse_snapper_json(text: &str) -> Result<Vec<Snapshot>, String> {
+    let root: serde_json::Value = serde_json::from_str(text)
+        .map_err(|error| format!("couldn't read snapper output: {error}"))?;
+    let configs = root
+        .as_object()
+        .ok_or_else(|| "unexpected snapper output".to_string())?;
+    let list = configs
+        .get("root")
+        .or_else(|| configs.values().next())
+        .and_then(|value| value.as_array())
+        .ok_or_else(|| "snapper reported no configs".to_string())?;
+    Ok(list
+        .iter()
+        .filter_map(|row| {
+            let number = row.get("number")?.as_u64()?;
+            if number == 0 {
+                return None;
+            }
+            let text = |key: &str| {
+                row.get(key)
+                    .and_then(|value| value.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string()
+            };
+            Some(Snapshot {
+                number: number.to_string(),
+                date: text("date"),
+                description: text("description"),
+                kind: text("type"),
+            })
+        })
+        .collect())
+}
+
 pub fn snapshots() -> Result<Vec<Snapshot>, String> {
     let out = Command::new("snapper")
         .args(["--jsonout", "list"])
@@ -462,35 +602,164 @@ pub fn snapshots() -> Result<Vec<Snapshot>, String> {
     if !out.status.success() {
         return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
     }
-    let Ok(root) = serde_json::from_slice::<serde_json::Value>(&out.stdout) else {
-        return Err("snapper returned unreadable output".into());
+    parse_snapper_json(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// The readable snapshot title from `snapshotLabel.ts`.
+pub fn snapshot_label(description: &str, kind: &str) -> String {
+    let text = description.trim();
+    if text.is_empty() {
+        return String::new();
+    }
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let program = words[0].rsplit('/').next().unwrap_or("");
+    if matches!(program, "pacman" | "yay" | "paru") {
+        let ops: Vec<&str> = words[1..]
+            .iter()
+            .copied()
+            .filter(|word| word.starts_with('-') && !word.starts_with("--"))
+            .collect();
+        let targets: Vec<String> = words[1..]
+            .iter()
+            .filter(|word| !word.starts_with('-'))
+            .map(|word| package_name(word))
+            .filter(|name| !name.is_empty())
+            .collect();
+        let flags = ops.join("");
+        let verb = if flags.contains('R') {
+            "removing"
+        } else if flags.contains('S') && flags.contains('u') && targets.is_empty() {
+            "updating the system"
+        } else if flags.contains('S') && flags.contains('u') {
+            "updating"
+        } else {
+            "installing"
+        };
+        let list = summarize(&targets);
+        return if list.is_empty() {
+            format!("Before {verb}")
+        } else {
+            format!("Before {verb} {list}")
+        };
+    }
+    if kind == "post" {
+        let names: Vec<String> = words
+            .iter()
+            .map(|word| package_name(word))
+            .filter(|name| !name.is_empty())
+            .collect();
+        return format!("After changing {}", summarize(&names));
+    }
+    text.to_string()
+}
+
+fn package_name(arg: &str) -> String {
+    let file = arg.rsplit('/').next().unwrap_or(arg);
+    static PKG: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let pkg = PKG.get_or_init(|| {
+        regex::Regex::new(r"^(.+?)-[^-]+-[^-]+-[^-]+\.pkg\.tar(?:\.\w+)?$").unwrap()
+    });
+    if let Some(caps) = pkg.captures(file) {
+        if let Some(name) = caps.get(1) {
+            return name.as_str().to_string();
+        }
+    }
+    static TRAILING: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let trailing = TRAILING.get_or_init(|| regex::Regex::new(r"(?:-\d+){1,3}$").unwrap());
+    trailing.replace(file, "").into_owned()
+}
+
+fn summarize(names: &[String]) -> String {
+    let mut unique: Vec<&str> = Vec::new();
+    for name in names {
+        if !unique.contains(&name.as_str()) {
+            unique.push(name);
+        }
+    }
+    if unique.len() <= 3 {
+        unique.join(", ")
+    } else {
+        format!("{} and {} more", unique[..3].join(", "), unique.len() - 3)
+    }
+}
+
+pub fn today_local() -> String {
+    Command::new("date")
+        .arg("+%Y-%m-%d")
+        .output()
+        .ok()
+        .filter(|out| out.status.success())
+        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
+        .unwrap_or_default()
+}
+
+/// Snapper's "2026-10-07 16:32:00" rendered the way Snapshots.svelte's
+/// `when()` does: "Today, 04:32 PM" or "Oct 7, 04:32 PM".
+pub fn snapshot_when(date: &str, today: &str) -> String {
+    let text = date.trim();
+    let (day_part, time_part) = match text.split_once([' ', 'T']) {
+        Some(parts) => parts,
+        None => return date.to_string(),
     };
-    let rows = root
-        .get("root")
-        .and_then(|rows| rows.as_array())
-        .ok_or("Snapper did not return a root snapshot list")?;
-    Ok(rows
-        .iter()
-        .filter_map(|row| {
-            let number = row.get("number")?.as_u64()?;
-            if number == 0 {
-                return None;
+    let date_bits: Vec<&str> = day_part.split('-').collect();
+    let time_bits: Vec<&str> = time_part.split(':').collect();
+    if date_bits.len() != 3 || time_bits.len() < 2 {
+        return date.to_string();
+    }
+    let (Ok(_year), Ok(month), Ok(day)) = (
+        date_bits[0].parse::<i32>(),
+        date_bits[1].parse::<u32>(),
+        date_bits[2].parse::<u32>(),
+    ) else {
+        return date.to_string();
+    };
+    let (Ok(hour), Ok(minute)) = (time_bits[0].parse::<u32>(), time_bits[1].parse::<u32>()) else {
+        return date.to_string();
+    };
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || minute > 59 {
+        return date.to_string();
+    }
+    let hour12 = match hour % 12 {
+        0 => 12,
+        other => other,
+    };
+    let suffix = if hour < 12 { "AM" } else { "PM" };
+    let time = format!("{hour12:02}:{minute:02} {suffix}");
+    if day_part == today {
+        format!("Today, {time}")
+    } else {
+        const MONTHS: [&str; 12] = [
+            "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+        ];
+        format!("{} {day}, {time}", MONTHS[(month - 1) as usize])
+    }
+}
+
+/// restic returns RFC 3339 timestamps; the shipping sheet shows the browser's
+/// medium date and short time ("Dec 19, 2026, 1:38 PM").
+pub fn restic_time_label(time: &str) -> String {
+    let out = Command::new("date")
+        .args(["-d", time, "+%b %-d, %Y, %-I:%M %p"])
+        .output();
+    if let Ok(out) = out {
+        if out.status.success() {
+            let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !text.is_empty() {
+                return text;
             }
-            Some(Snapshot {
-                number: number.to_string(),
-                date: row
-                    .get("date")
-                    .and_then(|value| value.as_str())
-                    .unwrap_or("")
-                    .to_string(),
-                description: row
-                    .get("description")
-                    .and_then(|value| value.as_str())
-                    .unwrap_or("Snapshot")
-                    .to_string(),
-            })
-        })
-        .collect())
+        }
+    }
+    time.to_string()
+}
+
+pub fn home_dir_string() -> String {
+    home().to_string_lossy().into_owned()
+}
+
+pub fn snapshot_restore_confirmation(number: &str) -> String {
+    format!(
+        "Your computer restarts into the system as it was at snapshot #{number}. The current system is kept as a backup, so this can be undone. Your files in Home are not changed."
+    )
 }
 
 pub fn create_snapshot(description: &str) -> Result<Option<String>, String> {
@@ -651,5 +920,151 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+}
+
+#[cfg(test)]
+mod parity_tests {
+    use super::*;
+
+    #[test]
+    fn snapshot_label_matches_the_svelte_helpers() {
+        // frontend/src/lib/snapshotLabel.test.mjs anchors
+        assert_eq!(
+            snapshot_label(
+                "/usr/bin/pacman -U --noconfirm -- /tmp/codex-update-manager-484822-17910",
+                "pre"
+            ),
+            "Before installing codex-update-manager"
+        );
+        assert_eq!(
+            snapshot_label(
+                "pacman -U --noconfirm /home/b/dist/codex-desktop-1.2.0-1-x86_64.pkg.tar.zst",
+                "pre"
+            ),
+            "Before installing codex-desktop"
+        );
+        assert_eq!(
+            snapshot_label(
+                "pacman -Rs --noconfirm bos-settings breadhelp calamares python-pywal",
+                "pre"
+            ),
+            "Before removing bos-settings, breadhelp, calamares and 1 more"
+        );
+        assert_eq!(
+            snapshot_label("pacman -Syu", "pre"),
+            "Before updating the system"
+        );
+        assert_eq!(
+            snapshot_label(
+                "pacman -S --needed --noconfirm gnome-disk-utility gufw",
+                "pre"
+            ),
+            "Before installing gnome-disk-utility, gufw"
+        );
+        assert_eq!(
+            snapshot_label("codex-desktop", "post"),
+            "After changing codex-desktop"
+        );
+        assert_eq!(
+            snapshot_label("pre vanilla-BOS alignment", "single"),
+            "pre vanilla-BOS alignment"
+        );
+        // The long raw pacman command still humanizes cleanly.
+        assert_eq!(
+            snapshot_label(
+                "/usr/bin/pacman -U --needed --noconfirm --config /etc/pacman.conf -- /home/breadway/.cache/equibop-bin-1.2.3-1-x86_64.pkg.tar.zst",
+                "pre"
+            ),
+            "Before installing pacman.conf, equibop-bin"
+        );
+        assert_eq!(snapshot_label("   ", "pre"), "");
+    }
+
+    #[test]
+    fn snapshot_when_matches_svelte_when_for_en_us() {
+        // Snapshots.svelte when(): Today, HH:MM AM/PM or Mon D, HH:MM AM/PM.
+        assert_eq!(
+            snapshot_when("2026-12-19 13:38:45", "2026-12-19"),
+            "Today, 01:38 PM"
+        );
+        assert_eq!(
+            snapshot_when("2026-12-19 00:05:00", "2026-12-19"),
+            "Today, 12:05 AM"
+        );
+        assert_eq!(
+            snapshot_when("2026-12-19 12:00:00", "2026-12-19"),
+            "Today, 12:00 PM"
+        );
+        assert_eq!(
+            snapshot_when("2026-10-07 16:32:00", "2026-12-19"),
+            "Oct 7, 04:32 PM"
+        );
+        assert_eq!(snapshot_when("not a date", "2026-12-19"), "not a date");
+    }
+
+    #[test]
+    fn parse_snapper_json_keeps_kinds_and_drops_current() {
+        let text = r#"{
+          "root": [
+            {"number": 0, "type": "single", "date": "", "description": "current"},
+            {"number": 2, "type": "pre", "date": " 2026-10-01 15:30:19 ", "description": " pacman -Sy "},
+            {"number": 3, "type": "post", "date": "2026-10-01 15:31:06", "description": "gufw"}
+          ]
+        }"#;
+        let rows = parse_snapper_json(text).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].number, "2");
+        assert_eq!(rows[0].kind, "pre");
+        assert_eq!(rows[0].description, "pacman -Sy");
+        assert_eq!(rows[0].date, "2026-10-01 15:30:19");
+        assert_eq!(rows[1].kind, "post");
+        let fallback = parse_snapper_json(
+            r#"{"home": [{"number": 7, "type": "single", "date": "2026-01-02 03:04:05", "description": "x"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(fallback.len(), 1);
+        assert_eq!(fallback[0].number, "7");
+        assert!(parse_snapper_json("").is_err());
+        assert!(parse_snapper_json("[]").is_err());
+        assert!(parse_snapper_json(r#"{"root": 3}"#).is_err());
+    }
+
+    #[test]
+    fn snapshot_availability_maps_states_like_tauri() {
+        let no_config = snapshot_availability_with(false, false, || {
+            panic!("snapper must not run without a config")
+        });
+        assert_eq!(no_config.state, SnapshotState::NoConfig);
+        assert!(no_config.error.is_none());
+
+        let live = snapshot_availability_with(false, true, || {
+            panic!("snapper must not run in a live session without a config")
+        });
+        assert_eq!(live.state, SnapshotState::LiveSession);
+
+        let ok = snapshot_availability_with(true, false, || {
+            Command::new("printf").arg(r#"{"root": []}"#).output()
+        });
+        assert_eq!(ok.state, SnapshotState::Available);
+        assert!(ok.error.is_none());
+    }
+}
+
+#[cfg(test)]
+mod restic_id_tests {
+    use super::*;
+
+    #[test]
+    fn restic_snapshots_prefer_short_id_and_keep_full_id_fallback() {
+        let rows = br#"[{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","short_id":"12345678","time":"2026-12-19T13:38:45Z","paths":["/home/breadway"]},{"id":"abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789","time":"2026-12-18T09:00:00Z","paths":["/home/breadway"]}]"#;
+        let parsed = parse_restic_snapshots(rows).unwrap();
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].id, "12345678");
+        assert_eq!(
+            parsed[1].id,
+            "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
+        );
+        assert!(parse_restic_snapshots(b"not json").is_err());
     }
 }
