@@ -244,7 +244,9 @@ component SegControl inherits Rectangle {
     in property <int> selected: 0;
     in property <bool> accent: true;
     callback picked(int);
-    height: 32px;
+    // app.css .ui-seg: 3px padding around 6px-vertical-padding buttons at
+    // 12.5px text, so the track stands 35px tall and each pill 29px.
+    height: 35px;
     border-radius: 10px;
     background: Theme.surface-2;
     HorizontalLayout {
@@ -719,6 +721,12 @@ component HeroCard inherits Rectangle {
     in property <string> chart-area: "";
     in property <string> arc: "";
     in property <string> act-icon: "";
+    // Updates.svelte's hero while an operation runs (heroState "updating"
+    // or "checking"): the headline swaps copy, the primary reads
+    // "Updating…" disabled, and Check again goes away. Set only for the
+    // Updates hero; 0 is the idle card every other hero shows.
+    in property <int> busy-mode: 0;
+    in property <bool> action2-ghost: false;
     callback action-clicked();
     callback action2-clicked();
     callback toggled(bool);
@@ -789,7 +797,7 @@ component HeroCard inherits Rectangle {
             alignment: center;
             spacing: 3px;
             Text {
-                text: root.title;
+                text: root.busy-mode == 1 ? "Updating…" : root.busy-mode == 2 ? "Checking for updates…" : root.title;
                 font-family: Theme.body;
                 color: Theme.fg;
                 font-size: 18px;
@@ -798,7 +806,7 @@ component HeroCard inherits Rectangle {
                 wrap: word-wrap;
             }
             Text {
-                text: root.sub;
+                text: root.busy-mode == 1 ? "You can keep working. Don't turn the computer off." : root.busy-mode == 2 ? "This takes a few seconds." : root.sub;
                 font-family: Theme.body;
                 color: Theme.muted;
                 font-size: 12.5px;
@@ -870,20 +878,22 @@ component HeroCard inherits Rectangle {
                 // .hero-card .acts is a wrapping row (gap 8px): the primary
                 // action, the switch and any secondary action share one row
                 // at desktop widths.
-                if root.action != "": PillButton {
+                if root.action != "" && root.busy-mode != 2: PillButton {
                     width: self.preferred-width;
                     icon: root.act-icon;
-                    text: root.action;
+                    text: root.busy-mode == 1 ? "Updating…" : root.action;
                     primary: root.action-primary;
+                    enabled: root.busy-mode == 0;
                     clicked => { root.action-clicked(); }
                 }
                 if root.toggle-visible: Toggle {
                     checked: root.on;
                     toggled(v) => { root.toggled(v); }
                 }
-                if root.action2 != "": PillButton {
+                if root.action2 != "" && root.busy-mode == 0: PillButton {
                     text: root.action2;
                     small: true;
+                    ghost: root.action2-ghost;
                     clicked => { root.action2-clicked(); }
                 }
             }
@@ -1076,6 +1086,10 @@ component SpecRowView inherits VerticalLayout {
     in property <bool> first: false;
     // Set when settings search focused this exact row (BSET-137).
     in property <bool> attention: false;
+    // A long operation is running on this page (SpecPage actions-locked):
+    // action buttons take their disabled look here, matching the shipping
+    // disabled={busy} attributes, not just the click guard in SpecPage.
+    in property <bool> locked: false;
     callback act(string);
     property <bool> editing-account: false;
     property <bool> confirming-removal: false;
@@ -1486,7 +1500,9 @@ component SpecRowView inherits VerticalLayout {
                     small: true;
                     ghost: !data.primary;
                     primary: data.primary;
-                    enabled: data.enabled;
+                    // Navigation rows (open:) stay enabled-looking, as the
+                    // shipping rollback "Open" has no disabled attribute.
+                    enabled: data.enabled && !(root.locked && !data.action.starts-with("open:"));
                     clicked => {
                         if data.tag == "confirm" || data.tag == "confirm-aur" || data.tag == "confirm-explicit" {
                             root.confirmation-id = data.id;
@@ -1500,6 +1516,7 @@ component SpecRowView inherits VerticalLayout {
                     small: true;
                     ghost: !data.primary;
                     primary: false;
+                    enabled: data.enabled && !root.locked;
                     clicked => { root.act("action2"); }
                 }
                 if data.tag == "toggle": Toggle {
@@ -1544,12 +1561,14 @@ component SpecRowView inherits VerticalLayout {
             icon: data.icon;
             small: true;
             ghost: data.tag == "ghost";
+            enabled: !root.locked;
             clicked => { root.act("action"); }
         }
         PillButton {
             text: data.value;
             small: true;
             ghost: true;
+            enabled: !root.locked;
             clicked => { root.act("secondary"); }
         }
     }
@@ -1565,6 +1584,7 @@ component SpecRowView inherits VerticalLayout {
             text: data.label;
             small: true;
             ghost: true;
+            enabled: !root.locked;
             clicked => {
                 if data.tag == "confirm-explicit" {
                     root.confirmation-id = data.id;
@@ -1609,14 +1629,14 @@ component SpecRowView inherits VerticalLayout {
         PillButton {
             text: data.label;
             small: true;
-            enabled: data.enabled;
+            enabled: data.enabled && !root.locked;
             clicked => { root.act("action"); }
         }
         if data.value != "": PillButton {
             text: data.value;
             small: true;
             primary: true;
-            enabled: data.secondary-enabled;
+            enabled: data.secondary-enabled && !root.locked;
             clicked => { root.act("secondary"); }
         }
     }
@@ -3186,12 +3206,12 @@ component SpecRowView inherits VerticalLayout {
                     vertical-alignment: center;
                 }
                 if data.kind == "button": PillButton {
-                    text: data.action.starts-with("open:") ? "Open" : data.action;
+                    text: data.action == "open:firmware" ? "Open Firmware" : data.action.starts-with("open:") ? "Open" : data.action;
                     small: true;
                     ghost: !data.primary && data.tag != "solid";
                     primary: data.primary;
-                    enabled: data.enabled;
-                    clicked => { root.act("action"); }
+                    enabled: data.enabled && !root.locked;
+                    clicked => { root.act(data.action.starts-with("open:") ? data.action : "action"); }
                 }
                 if data.kind == "tag": Rectangle {
                     height: 18px;
@@ -3365,6 +3385,7 @@ component SpecRowView inherits VerticalLayout {
             small: data.tag != "regular";
             primary: data.primary;
             ghost: !data.primary && data.tag != "solid" && data.tag != "regular";
+            enabled: data.enabled && !root.locked;
             clicked => {
                 if data.id == "pe-done" && EditorDraft.id == "pe-name" && EditorDraft.base == data.tag {
                     let action = "done-place:" + EditorDraft.text;
@@ -3694,16 +3715,63 @@ component DevCard inherits Rectangle {
     }
 }
 
+// Updates.svelte:163-172 "Progress" group: the step list for an
+// update-everything run, nothing else by default. Single operations have
+// no steps and show no card on the Updates page (the hero carries the
+// "Updating…" state there); other pages keep their clean stage line.
+component OperationCard inherits VerticalLayout {
+    in property <[UpdateStep]> steps;
+    in property <string> stage;
+    in property <bool> show-stage: true;
+    alignment: start;
+    spacing: 0px;
+    GroupBox {
+        title: "PROGRESS";
+        if root.steps.length > 0: VerticalLayout {
+            spacing: 8px;
+            alignment: start;
+            for step in root.steps: HorizontalLayout {
+                spacing: 10px;
+                alignment: start;
+                Rectangle {
+                    width: 10px;
+                    height: 10px;
+                    border-radius: 5px;
+                    border-width: 2px;
+                    border-color: step.state == "failed" ? Theme.red : (step.state == "waiting" ? Theme.line : Theme.accent);
+                    background: step.state == "done" ? Theme.accent : (step.state == "failed" ? Theme.red : transparent);
+                }
+                Text {
+                    text: step.label;
+                    font-family: Theme.body;
+                    color: step.state == "failed" ? Theme.red : (step.state == "waiting" ? Theme.muted : Theme.fg);
+                    font-size: 13px;
+                    vertical-alignment: center;
+                }
+            }
+        }
+        if root.steps.length == 0 && root.show-stage && root.stage != "": Lede { text: root.stage; }
+    }
+}
+
 export component SpecPage inherits VerticalLayout {
     in property <string> crumb;
     in property <string> title;
     in property <string> lede;
     in property <string> status;
     in property <string> operation-stage;
+    in property <bool> operation-stage-visible: true;
     in property <[UpdateStep]> operation-steps;
     in property <string> operation-log;
     in property <bool> actions-locked;
-    private property <bool> log-open: true;
+    // The raw operation log lives behind a closed Details disclosure at
+    // the page foot (Updates.svelte:234-236), never open by default, and
+    // every new operation closes it again.
+    private property <bool> log-open: false;
+    property <bool> progress-visible: root.operation-steps.length > 0 || (root.operation-stage-visible && root.operation-stage != "");
+    changed actions-locked => {
+        if self.actions-locked { self.log-open = false; }
+    }
     in property <[SpecBlock]> blocks;
     in property <bool> header: true;
     // Settings search destination inside this page (BSET-137): the block
@@ -3746,46 +3814,13 @@ export component SpecPage inherits VerticalLayout {
     VerticalLayout {
         spacing: 14px;
         alignment: start;
-        if root.operation-stage != "" || root.operation-steps.length > 0 || root.operation-log != "": GroupBox {
-            title: "PROGRESS";
-            if root.operation-steps.length > 0: VerticalLayout {
-                spacing: 8px;
-                alignment: start;
-                for step in root.operation-steps: HorizontalLayout {
-                    spacing: 10px;
-                    alignment: start;
-                    Rectangle {
-                        width: 10px;
-                        height: 10px;
-                        border-radius: 5px;
-                        border-width: 2px;
-                        border-color: step.state == "failed" ? Theme.red : (step.state == "waiting" ? Theme.line : Theme.accent);
-                        background: step.state == "done" ? Theme.accent : (step.state == "failed" ? Theme.red : transparent);
-                    }
-                    Text {
-                        text: step.label;
-                        font-family: Theme.body;
-                        color: step.state == "failed" ? Theme.red : (step.state == "waiting" ? Theme.muted : Theme.fg);
-                        font-size: 13px;
-                        vertical-alignment: center;
-                    }
-                }
-            }
-            if root.operation-stage != "": Lede { text: root.operation-stage; }
-            if root.operation-log != "": HorizontalLayout {
-                alignment: start;
-                PillButton {
-                    text: root.log-open ? "Hide log" : "Show log";
-                    small: true;
-                    clicked => { root.log-open = !root.log-open; }
-                }
-            }
-            if root.log-open && root.operation-log != "": TextEdit {
-                read-only: true;
-                height: 170px;
-                text: root.operation-log;
-                wrap: word-wrap;
-            }
+        // Pages without a hero keep the progress card at the top; hero
+        // pages render it under the hero, where Updates.svelte puts its
+        // Progress group (below the hero card, above the sections).
+        if root.progress-visible && (root.blocks.length == 0 || root.blocks[0].kind != "hero"): OperationCard {
+            steps: root.operation-steps;
+            stage: root.operation-stage;
+            show-stage: root.operation-stage-visible;
         }
         for block[index] in root.blocks: VerticalLayout {
             spacing: 0px;
@@ -3804,6 +3839,7 @@ export component SpecPage inherits VerticalLayout {
                     data: row;
                     first: row-index == 0;
                     attention: root.focus-label != "" && row.label == root.focus-label;
+                    locked: root.actions-locked;
                     act(a) => { if !root.actions-locked { root.act(index, row-index, a); } }
                 }
             }
@@ -3872,6 +3908,7 @@ export component SpecPage inherits VerticalLayout {
                         data: row;
                         first: row-index == 0;
                         attention: root.focus-label != "" && row.label == root.focus-label;
+                        locked: root.actions-locked;
                         act(a) => { if !root.actions-locked { root.act(index, row-index, a); } }
                     }
                 }
@@ -3896,6 +3933,7 @@ export component SpecPage inherits VerticalLayout {
                         data: row;
                         first: row-index == 0;
                         attention: root.focus-label != "" && row.label == root.focus-label;
+                        locked: root.actions-locked;
                         act(a) => { if !root.actions-locked { root.act(index, row-index, a); } }
                     }
                 }
@@ -3917,6 +3955,7 @@ export component SpecPage inherits VerticalLayout {
                         data: row;
                         first: row-index == 0;
                         attention: root.focus-label != "" && row.label == root.focus-label;
+                        locked: root.actions-locked;
                         act(a) => { if !root.actions-locked { root.act(index, row-index, a); } }
                     }
                 }
@@ -3933,6 +3972,7 @@ export component SpecPage inherits VerticalLayout {
                     data: row;
                     first: row-index == 0;
                     attention: root.focus-label != "" && row.label == root.focus-label;
+                    locked: root.actions-locked;
                     act(a) => { if !root.actions-locked { root.act(index, row-index, a); } }
                 }
             }
@@ -3957,7 +3997,26 @@ export component SpecPage inherits VerticalLayout {
                 chart-area: block.chart-area;
                 arc: block.tag == "disk" ? "" : block.arc;
                 act-icon: block.action-icon;
+                // The Updates hero (tag "update-hero") swaps to its busy
+                // headlines while an operation or a recheck runs; the
+                // recheck stage line is the checking state, every other
+                // locked stage is updating.
+                busy-mode: block.tag == "update-hero" && root.actions-locked ? (root.operation-stage == "Checking for updates…" ? 2 : 1) : 0;
+                action2-ghost: block.tag == "update-hero";
                 toggled(v) => { root.block-act(index, "toggle"); }
+            }
+
+            // The Progress group sits under the hero (Updates.svelte:163):
+            // the 14px spacer matches the page gap between blocks.
+            if index == 0 && block.kind == "hero" && root.progress-visible: VerticalLayout {
+                spacing: 0px;
+                alignment: start;
+                Rectangle { height: 14px; }
+                OperationCard {
+                    steps: root.operation-steps;
+                    stage: root.operation-stage;
+                    show-stage: root.operation-stage-visible;
+                }
             }
 
             if block.kind == "chips": HorizontalLayout {
@@ -4181,6 +4240,81 @@ export component SpecPage inherits VerticalLayout {
                     if block.value != "": PillButton {
                         text: block.value;
                         clicked => { root.block-act(index, "again"); }
+                    }
+                }
+            }
+        }
+
+        // Updates.svelte:234-236: the streamed log at the foot of the
+        // page as a closed Details disclosure; LogView.svelte caps the
+        // box at 200px and grows it only to the lines present.
+        if root.operation-log != "": VerticalLayout {
+            spacing: 0px;
+            alignment: start;
+            Rectangle {
+                width: 100%;
+                HorizontalLayout {
+                    width: 100%;
+                    padding-top: 10px;
+                    padding-bottom: 10px;
+                    padding-left: 2px;
+                    spacing: 4px;
+                    alignment: start;
+                    VerticalLayout {
+                        horizontal-stretch: 0;
+                        alignment: center;
+                        Path {
+                            width: 11px;
+                            height: 11px;
+                            viewbox-width: 1;
+                            viewbox-height: 1;
+                            commands: root.log-open ? "M 0 0 L 1 0 L 0.5 1 Z" : "M 0 0 L 1 0.5 L 0 1 Z";
+                            fill: Theme.muted;
+                        }
+                    }
+                    Text {
+                        text: "Details";
+                        font-family: Theme.body;
+                        color: Theme.muted;
+                        font-size: 13px;
+                        vertical-alignment: center;
+                        horizontal-alignment: left;
+                    }
+                }
+                TouchArea {
+                    x: 0px;
+                    y: 0px;
+                    width: 100%;
+                    height: 100%;
+                    clicked => { root.log-open = !root.log-open; }
+                }
+            }
+            if root.log-open: VerticalLayout {
+                spacing: 0px;
+                alignment: start;
+                Rectangle { height: 8px; }
+                Rectangle {
+                    width: 100%;
+                    height: min(log-text.preferred-height + 24px, 200px);
+                    border-radius: 8px;
+                    background: Theme.surface;
+                    clip: true;
+                    Flickable {
+                        width: 100%;
+                        height: 100%;
+                        content-height: log-text.preferred-height + 24px;
+                        content-width: root.width;
+                        log-text := Text {
+                            x: 12px;
+                            y: 12px;
+                            width: root.width - 24px;
+                            text: root.operation-log;
+                            font-family: "monospace";
+                            color: Theme.fg;
+                            font-size: 12px;
+                            wrap: word-wrap;
+                            horizontal-alignment: left;
+                        }
                     }
                 }
             }

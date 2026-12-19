@@ -8694,6 +8694,139 @@ fn short_version(value: &str) -> String {
     format!("Version {head}")
 }
 
+/// Updates.svelte's hero card (heroState in updateHero.ts): a failed check
+/// is never "up to date", firmware-only reads as its own headline, and any
+/// package total reads ready even when a check also failed. The icon tile
+/// follows the same branch: alert for the failed headline, check only for
+/// the current headline, download for everything else (checking, ready and
+/// firmware-only included). Tag "update-hero" marks the block for the
+/// renderer: its Check again button is the ghost small one and the busy
+/// states swap the headline copy (Updates.svelte:144-161).
+fn updates_hero_block(
+    system: usize,
+    bread: usize,
+    firmware_count: usize,
+    system_failed: bool,
+    bread_failed: bool,
+    kernel: bool,
+    snapshot_note: &str,
+) -> Block {
+    let total = system + bread;
+    let failed = system_failed || bread_failed;
+    let firmware_sentence = if firmware_count == 0 {
+        String::new()
+    } else {
+        format!(
+            " {} firmware {} can be checked on the Firmware page.",
+            firmware_count,
+            if firmware_count == 1 {
+                "device"
+            } else {
+                "devices"
+            }
+        )
+    };
+    let mut h = if total == 0 && failed {
+        let mut failed_parts = Vec::new();
+        if system_failed {
+            failed_parts.push("system packages");
+        }
+        if bread_failed {
+            failed_parts.push("bread apps");
+        }
+        let parts = failed_parts.join(" and ");
+        hero(
+            "Couldn't check for updates",
+            &format!(
+                "BOS couldn't check {parts}. Check your connection and try again. Details are below."
+            ),
+        )
+    } else if total == 0 && firmware_count > 0 {
+        hero(
+            "No package updates",
+            &format!(
+                "{} firmware {} can be checked on the Firmware page.",
+                firmware_count,
+                if firmware_count == 1 {
+                    "device"
+                } else {
+                    "devices"
+                }
+            ),
+        )
+    } else if total == 0 {
+        hero("You're up to date", "System and bread apps are current.")
+    } else {
+        hero(
+            &format!(
+                "{total} {} ready",
+                if total == 1 { "update" } else { "updates" }
+            ),
+            &format!(
+                "{}{}{}.{}",
+                if system == 0 {
+                    String::new()
+                } else {
+                    format!(
+                        "{} system {}",
+                        system,
+                        if system == 1 { "package" } else { "packages" }
+                    )
+                },
+                if bread == 0 {
+                    String::new()
+                } else {
+                    format!(
+                        "{}{} bread {}",
+                        if system == 0 { "" } else { " and " },
+                        bread,
+                        if bread == 1 { "app" } else { "apps" }
+                    )
+                },
+                format!(
+                    "{snapshot_note}{}",
+                    if kernel {
+                        " · includes a new kernel, restart after"
+                    } else {
+                        ""
+                    }
+                ),
+                firmware_sentence
+            ),
+        )
+    };
+    h.icon = crate::icons::commands(if total == 0 && failed {
+        "alert"
+    } else if total == 0 && firmware_count == 0 {
+        "check"
+    } else {
+        "download"
+    })
+    .into();
+    h.tag = "update-hero".into();
+    h.value = "Check again".into();
+    if total > 0 || firmware_count > 0 {
+        h.action = "Update everything".into();
+        h.primary = true;
+    }
+    h
+}
+
+/// One "Bread apps" row from Updates.svelte:189-197. The hint is
+/// short(latest), the same Version formatting FirmwareDeviceList uses, not
+/// the raw bakery target string (system package rows keep the raw latest,
+/// Updates.svelte:204).
+fn bakery_update_row(update: &crate::updates::Pending) -> Row {
+    Row {
+        kind: "line".into(),
+        id: format!("upd:bakery:{}", update.name),
+        label: update.name.clone(),
+        hint: short_version(&update.latest),
+        action: "Update".into(),
+        ..Row::default()
+    }
+}
+
 fn updates() -> Page {
     let mut p = page(
         "updates",
@@ -8728,103 +8861,15 @@ fn updates() -> Page {
     } else {
         " · a safety snapshot is taken first"
     };
-    let firmware_sentence = if firmware.is_empty() {
-        String::new()
-    } else {
-        format!(
-            " {} firmware {} can be checked on the Firmware page.",
-            firmware.len(),
-            if firmware.len() == 1 {
-                "device"
-            } else {
-                "devices"
-            }
-        )
-    };
-    let mut h = if total == 0 && failed {
-        let mut failed_parts = Vec::new();
-        if pacman_error.is_some() {
-            failed_parts.push("system packages");
-        }
-        if bakery_error.is_some() {
-            failed_parts.push("bread apps");
-        }
-        let parts = failed_parts.join(" and ");
-        hero(
-            "Couldn't check for updates",
-            &format!(
-                "BOS couldn't check {parts}. Check your connection and try again. Details are below."
-            ),
-        )
-    } else if total == 0 && !firmware.is_empty() {
-        hero(
-            "No package updates",
-            &format!(
-                "{} firmware {} can be checked on the Firmware page.",
-                firmware.len(),
-                if firmware.len() == 1 {
-                    "device"
-                } else {
-                    "devices"
-                }
-            ),
-        )
-    } else if total == 0 {
-        hero("You're up to date", "System and bread apps are current.")
-    } else {
-        hero(
-            &format!(
-                "{total} {} ready",
-                if total == 1 { "update" } else { "updates" }
-            ),
-            &format!(
-                "{}{}{}.{}",
-                if pacman.is_empty() {
-                    String::new()
-                } else {
-                    format!(
-                        "{} system {}",
-                        pacman.len(),
-                        if pacman.len() == 1 {
-                            "package"
-                        } else {
-                            "packages"
-                        }
-                    )
-                },
-                if bakery.is_empty() {
-                    String::new()
-                } else {
-                    format!(
-                        "{}{} bread {}",
-                        if pacman.is_empty() { "" } else { " and " },
-                        bakery.len(),
-                        if bakery.len() == 1 { "app" } else { "apps" }
-                    )
-                },
-                format!(
-                    "{snapshot_note}{}",
-                    if kernel {
-                        " · includes a new kernel, restart after"
-                    } else {
-                        ""
-                    }
-                ),
-                firmware_sentence
-            ),
-        )
-    };
-    h.icon = crate::icons::commands(if total == 0 && !failed {
-        "check"
-    } else {
-        "download"
-    })
-    .into();
-    h.value = "Check again".into();
-    if total > 0 || !firmware.is_empty() {
-        h.action = "Update everything".into();
-        h.primary = true;
-    }
+    let h = updates_hero_block(
+        pacman.len(),
+        bakery.len(),
+        firmware.len(),
+        pacman_error.is_some(),
+        bakery_error.is_some(),
+        kernel,
+        &snapshot_note,
+    );
     p = p.push(h);
 
     if UPDATE_CONFIRMATION.load(std::sync::atomic::Ordering::Relaxed) {
@@ -8864,20 +8909,17 @@ fn updates() -> Page {
                 "Install driver"
             }
             .into(),
+            // Updates.svelte:179: the install button is primary until the
+            // driver is in; "Set up again" afterwards is a plain small one.
+            primary: !offer.installed,
             ..Row::default()
         }];
         p = p.push(graphics);
     }
 
+    // Updates.svelte:184 renders this group only when a list or a check
+    // error exists; with everything current there is no group at all.
     let mut what = group("What will update");
-    if total == 0 && !failed && firmware.is_empty() && firmware_result.is_ok() {
-        what.rows.push(Row {
-            kind: "hint".into(),
-            id: "up-to-date".into(),
-            label: "Nothing is waiting to be installed.".into(),
-            ..Row::default()
-        });
-    }
     if let Some(error) = &pacman_error {
         what.rows.push(Row {
             kind: "error".into(),
@@ -8913,14 +8955,7 @@ fn updates() -> Page {
         ));
         if open {
             for update in &bakery {
-                what.rows.push(Row {
-                    kind: "line".into(),
-                    id: format!("upd:bakery:{}", update.name),
-                    label: update.name.clone(),
-                    hint: update.latest.clone(),
-                    action: "Update".into(),
-                    ..Row::default()
-                });
+                what.rows.push(bakery_update_row(update));
             }
         }
     }
@@ -8970,28 +9005,43 @@ fn updates() -> Page {
                     ..Row::default()
                 });
             }
-            what.rows
-                .push(button("firmware-link", "Firmware", "open:firmware"));
+            // Updates.svelte:213: a plain small "Open Firmware" foot button
+            // (tag "solid" keeps the surface fill; navigation rides the
+            // open: action the renderer maps to that label).
+            what.rows.push(Row {
+                tag: "solid".into(),
+                ..button("firmware-link", "Firmware", "open:firmware")
+            });
         }
     }
-    if total > 0 || !firmware.is_empty() {
+    // Updates.svelte:216-223: always present inside the group, its three
+    // plain small buttons disabled per empty part (and while busy, which
+    // the renderer's locked state adds).
+    {
         let open = disclosure_open("upd-one", false);
         what.rows
             .push(disclosure("upd-one", "Update one part only".into(), open));
         if open {
             what.rows.push(Row {
                 enabled: !pacman.is_empty(),
+                tag: "solid".into(),
                 ..button("upd-one-pacman", "System packages", "Update")
             });
             what.rows.push(Row {
                 enabled: !bakery.is_empty(),
+                tag: "solid".into(),
                 ..button("upd-one-bakery", "Bread apps", "Update")
             });
-            what.rows
-                .push(button("upd-one-firmware", "Firmware", "open:firmware"));
+            what.rows.push(Row {
+                enabled: !firmware.is_empty(),
+                tag: "solid".into(),
+                ..button("upd-one-firmware", "Firmware", "open:firmware")
+            });
         }
     }
-    p = p.push(what);
+    if total > 0 || !firmware.is_empty() || failed {
+        p = p.push(what);
+    }
 
     p = p.rows(
         "If an update breaks something",
@@ -9035,12 +9085,16 @@ fn disclosure_state() -> &'static Mutex<HashMap<String, bool>> {
 }
 
 /// A disclosure's open state: the user's choice, else the page's default.
+/// The default is memoized on first read so a later toggle flips the
+/// rendered state: without this, a disclosure whose page default is closed
+/// (Bread apps with more than six updates) needed two clicks to open,
+/// where the shipping <details> toggles on the first.
 fn disclosure_open(id: &str, default: bool) -> bool {
     *disclosure_state()
         .lock()
         .unwrap_or_else(|error| error.into_inner())
-        .get(id)
-        .unwrap_or(&default)
+        .entry(id.to_string())
+        .or_insert(default)
 }
 
 fn updates_action(id: &str, action: &str) -> Result<(), String> {
@@ -12611,11 +12665,12 @@ fn secure_boot_block(status: &crate::secureboot::SecureBootStatus) -> Block {
             ..Row::default()
         });
     }
+    // Firmware.svelte:133-135: a bare primary small foot button under the
+    // state paragraph, no label or hint row of its own. The renderer's
+    // locked state adds the busy half of its disabled expression.
     block.rows.push(Row {
-        kind: "button".into(),
+        kind: "leftbutton".into(),
         id: "secureboot-enable".into(),
-        label: "Secure Boot".into(),
-        hint: crate::secureboot::enable_hint(&status.state).into(),
         action: "Enable Secure Boot".into(),
         enabled: status.can_enable,
         primary: true,
@@ -18825,7 +18880,7 @@ mod connect_parity_tests {
         // (bluetooth powered on), and empty service actions render as the
         // primary Start button plus Check again.
         let spec = include_str!("../ui/spec.slint");
-        assert!(spec.contains("if root.action != \"\": PillButton"));
+        assert!(spec.contains("if root.action != \"\" && root.busy-mode != 2: PillButton"));
         assert!(spec.contains("if root.toggle-visible: Toggle"));
         assert!(spec.contains("if block.action != \"\": PillButton"));
         assert!(spec.contains("if block.value != \"\": PillButton"));
@@ -19663,7 +19718,9 @@ mod secure_boot_page_tests {
                 .expect("enable button");
             assert_eq!(button.action, "Enable Secure Boot");
             assert_eq!(button.enabled, enabled, "{state} enablement");
-            assert!(!button.hint.is_empty(), "{state} hint");
+            // Firmware.svelte:133-135: a bare foot button, no label/hint row.
+            assert_eq!(button.kind, "leftbutton", "{state} foot button");
+            assert!(button.hint.is_empty(), "{state} has no hint row");
         }
     }
 
@@ -20501,6 +20558,89 @@ mod updates_storage_tests {
             certs_only.rows.last().unwrap().value,
             "Install firmware updates"
         );
+    }
+
+    #[test]
+    fn updates_hero_block_matches_svelte_hero_states() {
+        // Ready: counts, snapshot note, kernel and firmware sentence in
+        // Updates.svelte's summary order, download tile, both actions.
+        let ready = updates_hero_block(
+            3,
+            3,
+            14,
+            false,
+            false,
+            true,
+            " · a safety snapshot is taken first",
+        );
+        assert_eq!(ready.title, "6 updates ready");
+        assert_eq!(
+            ready.hint,
+            "3 system packages and 3 bread apps · a safety snapshot is taken first · includes a new kernel, restart after. 14 firmware devices can be checked on the Firmware page."
+        );
+        assert_eq!(ready.icon, crate::icons::commands("download"));
+        assert_eq!(ready.action, "Update everything");
+        assert!(ready.primary);
+        assert_eq!(ready.value, "Check again");
+        assert_eq!(ready.tag, "update-hero");
+
+        // A failed check with nothing pending is never "up to date" and
+        // takes the alert tile (heroState in updateHero.ts).
+        let failed = updates_hero_block(0, 0, 0, true, true, false, "");
+        assert_eq!(failed.title, "Couldn't check for updates");
+        assert_eq!(
+            failed.hint,
+            "BOS couldn't check system packages and bread apps. Check your connection and try again. Details are below."
+        );
+        assert_eq!(failed.icon, crate::icons::commands("alert"));
+        assert_eq!(failed.action, "");
+
+        // Firmware-only keeps the download tile and the primary action.
+        let firmware_only = updates_hero_block(0, 0, 14, false, false, false, "");
+        assert_eq!(firmware_only.title, "No package updates");
+        assert_eq!(
+            firmware_only.hint,
+            "14 firmware devices can be checked on the Firmware page."
+        );
+        assert_eq!(firmware_only.icon, crate::icons::commands("download"));
+        assert_eq!(firmware_only.action, "Update everything");
+
+        // Current is the only check-tile headline, with no primary action.
+        let current = updates_hero_block(0, 0, 0, false, false, false, "");
+        assert_eq!(current.title, "You're up to date");
+        assert_eq!(current.icon, crate::icons::commands("check"));
+        assert_eq!(current.action, "");
+
+        // A package total reads ready even when the other check failed.
+        let ready_despite_error = updates_hero_block(1, 0, 0, false, true, false, "");
+        assert_eq!(ready_despite_error.title, "1 update ready");
+        assert_eq!(ready_despite_error.icon, crate::icons::commands("download"));
+    }
+
+    #[test]
+    fn bakery_update_rows_use_the_svelte_short_version() {
+        let row = bakery_update_row(&crate::updates::Pending {
+            name: "bos-settings".into(),
+            current: "0.9.0".into(),
+            latest: "0.9.1-dev.20261002094801+63126c4".into(),
+        });
+        assert_eq!(row.id, "upd:bakery:bos-settings");
+        assert_eq!(row.label, "bos-settings");
+        assert_eq!(row.hint, "Version 0.9.1 (dev build)");
+        assert_eq!(row.action, "Update");
+    }
+
+    #[test]
+    fn disclosure_defaults_are_memoized_so_first_toggle_opens() {
+        let id = "test-disclosure-default";
+        disclosure_state().lock().unwrap().remove(id);
+        assert!(!disclosure_open(id, false));
+        // A later read with a different default keeps the rendered state,
+        // so the toggle handler flips it on the first click.
+        assert!(!disclosure_open(id, true));
+        disclosure_state().lock().unwrap().remove(id);
+        assert!(disclosure_open(id, true));
+        disclosure_state().lock().unwrap().remove(id);
     }
 
     #[test]
