@@ -1369,12 +1369,38 @@ fn bakery_track() -> String {
         .unwrap_or_else(|| "Unavailable".into())
 }
 
-pub fn set_hostname(name: &str) -> Result<(), String> {
-    if name.is_empty() || name.len() > 63 || name.contains(char::is_whitespace) {
-        return Err("use a short name without spaces".into());
+/// RFC 1123 labels (digit start allowed), no leading `-`. Linux static
+/// hostnames are also capped at `HOST_NAME_MAX` (64). Mirrors
+/// src/src/commands/about.rs valid_hostname.
+pub(crate) fn valid_hostname(name: &str) -> bool {
+    let name = name.trim();
+    if name.is_empty() || name.len() > 64 || name.starts_with('-') {
+        return false;
     }
-    let out = std::process::Command::new("hostnamectl")
-        .args(["set-hostname", "--", name])
+    if name.contains('\n') || name.contains('\r') || name.contains('\0') {
+        return false;
+    }
+    name.split('.').all(valid_dns_label)
+}
+
+fn valid_dns_label(label: &str) -> bool {
+    let b = label.as_bytes();
+    if b.is_empty() || b.len() > 63 {
+        return false;
+    }
+    if !b[0].is_ascii_alphanumeric() || !b[b.len() - 1].is_ascii_alphanumeric() {
+        return false;
+    }
+    b.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'-')
+}
+
+pub fn set_hostname(name: &str) -> Result<(), String> {
+    let name = name.trim();
+    if !valid_hostname(name) {
+        return Err("invalid hostname".into());
+    }
+    let out = Command::new("pkexec")
+        .args(["hostnamectl", "set-hostname", name])
         .output()
         .map_err(|error| error.to_string())?;
     if out.status.success() {

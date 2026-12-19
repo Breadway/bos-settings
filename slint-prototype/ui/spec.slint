@@ -13,6 +13,9 @@ export struct SpecRow {
     value: string,
     detail: string,
     icon: string,
+    app-icon: image,
+    has-app-icon: bool,
+    no-separator: bool,
     action: string,
     tag: string,
     avatar: string,
@@ -271,6 +274,10 @@ component InputBox inherits Rectangle {
 
 component IconTile inherits Rectangle {
     in property <string> icon;
+    // The app's real icon when the Startup resolver found one; the lucide
+    // glyph stays as the fallback so the tile never renders blank.
+    in property <image> app-icon;
+    in property <bool> has-app-icon: false;
     in property <length> tile-size: 34px;
     in property <length> tile-radius: 10px;
     in property <length> glyph-size: 18px;
@@ -282,7 +289,17 @@ component IconTile inherits Rectangle {
         alignment: center;
         HorizontalLayout {
             alignment: center;
-            VectorIcon { icon-size: glyph-size; commands: root.icon; tint: Theme.accent; }
+            if root.has-app-icon: Image {
+                width: root.tile-size - 14px;
+                height: root.tile-size - 14px;
+                source: root.app-icon;
+                image-fit: contain;
+            }
+            if !root.has-app-icon: VectorIcon {
+                icon-size: root.glyph-size;
+                commands: root.icon;
+                tint: Theme.accent;
+            }
         }
     }
 }
@@ -559,7 +576,7 @@ component SpecRowView inherits VerticalLayout {
     alignment: start;
 
     if root.attention: Rectangle { height: 3px; width: 100%; background: Theme.accent; }
-    if !root.first && data.kind != "shortcut-options": Rectangle { height: 1px; width: 100%; background: Theme.line; }
+    if !root.first && !data.no-separator && data.kind != "shortcut-options": Rectangle { height: 1px; width: 100%; background: Theme.line; }
 
     if data.kind == "item": HorizontalLayout {
         width: 100%;
@@ -572,7 +589,11 @@ component SpecRowView inherits VerticalLayout {
             horizontal-stretch: 0;
             alignment: center;
             if data.avatar != "": AvatarTile { text: data.avatar; }
-            if data.avatar == "": IconTile { icon: data.icon; }
+            if data.avatar == "": IconTile {
+                icon: data.icon;
+                app-icon: data.app-icon;
+                has-app-icon: data.has-app-icon;
+            }
         }
         VerticalLayout {
             horizontal-stretch: 1;
@@ -825,6 +846,68 @@ component SpecRowView inherits VerticalLayout {
                     checked: data.checked;
                     enabled: data.enabled;
                     toggled(v) => { root.act("toggle"); }
+                }
+            }
+        }
+    }
+
+    // Startup page paragraph (p.empty): muted 12.5px, 6px 2px 8px margins.
+    if data.kind == "empty-note": VerticalLayout {
+        width: 100%;
+        padding-top: 6px;
+        padding-bottom: 8px;
+        padding-left: 2px;
+        padding-right: 2px;
+        Text {
+            text: data.label;
+            width: 100%;
+            font-family: Theme.body;
+            color: Theme.muted;
+            font-size: 12.5px;
+            wrap: word-wrap;
+            horizontal-alignment: left;
+        }
+    }
+
+    // Startup .foot: Add an app (plus glyph, normal small button) and
+    // Add a command (ghost small button), side by side with an 8px gap.
+    if data.kind == "foot": HorizontalLayout {
+        width: 100%;
+        padding-top: 6px;
+        padding-bottom: 10px;
+        spacing: 8px;
+        alignment: start;
+        PillButton {
+            text: data.label;
+            icon: data.icon;
+            small: true;
+            clicked => { root.act("action"); }
+        }
+        PillButton {
+            text: data.value;
+            small: true;
+            ghost: true;
+            clicked => { root.act("secondary"); }
+        }
+    }
+
+    // Desktop services .foot single ghost button; confirming-action below
+    // presents the same inline confirmation as other guarded rows.
+    if data.kind == "footbutton": HorizontalLayout {
+        width: 100%;
+        padding-top: 6px;
+        padding-bottom: 10px;
+        alignment: start;
+        PillButton {
+            text: data.label;
+            small: true;
+            ghost: true;
+            clicked => {
+                if data.tag == "confirm-explicit" {
+                    root.confirmation-id = data.id;
+                    root.confirming-action = true;
+                } else {
+                    root.act("action");
                 }
             }
         }
@@ -1423,7 +1506,7 @@ component SpecRowView inherits VerticalLayout {
         }
     }
 
-    if data.kind != "item" && data.kind != "bar" && data.kind != "line" && data.kind != "detail" && data.kind != "hint" && data.kind != "error" && data.kind != "disclosure" && data.kind != "leftbutton" && data.kind != "chips" && data.kind != "tags" && data.kind != "provider" && data.kind != "place" && data.kind != "tagbutton" && data.kind != "user" && data.kind != "user-add" && data.kind != "empty" && data.kind != "volume" && data.kind != "multiline" && data.kind != "wifi-add" && data.kind != "buttons" && data.kind != "shortcut-key" && data.kind != "shortcut-options": HorizontalLayout {
+    if data.kind != "item" && data.kind != "bar" && data.kind != "line" && data.kind != "detail" && data.kind != "hint" && data.kind != "error" && data.kind != "disclosure" && data.kind != "leftbutton" && data.kind != "chips" && data.kind != "tags" && data.kind != "provider" && data.kind != "place" && data.kind != "tagbutton" && data.kind != "user" && data.kind != "user-add" && data.kind != "empty" && data.kind != "volume" && data.kind != "multiline" && data.kind != "wifi-add" && data.kind != "buttons" && data.kind != "shortcut-key" && data.kind != "shortcut-options" && data.kind != "empty-note" && data.kind != "foot" && data.kind != "footbutton": HorizontalLayout {
         width: 100%;
         padding-top: 11px;
         padding-bottom: 11px;
@@ -1551,12 +1634,18 @@ component SpecRowView inherits VerticalLayout {
                     field := InputBox {
                         text: data.value;
                         secret: data.id == "password" || data.id.ends-with("-password");
-                        box-width: 200px;
+                        // Sharing.svelte's hostname `.name` is 150px; other
+                        // text inputs keep the 200px default.
+                        box-width: data.amount > 0 ? data.amount * 1px : 200px;
                         accepted(text) => { root.act("input:" + text); }
                     }
                     if data.action != "": PillButton {
                         text: data.action;
                         small: true;
+                        // Sharing.svelte: Rename stays disabled while the name
+                        // is blank or unchanged from the shown hostname.
+                        enabled: data.enabled && (data.id != "hostname"
+                            || (field.text != "" && field.text != data.value));
                         clicked => { root.act("input:" + field.text); }
                     }
                     if data.kind == "shortcut-key": HorizontalLayout {

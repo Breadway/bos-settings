@@ -38,6 +38,7 @@ mod secureboot;
 mod service;
 mod shortcuts;
 mod sound;
+mod startup;
 mod theme;
 mod updates;
 mod users;

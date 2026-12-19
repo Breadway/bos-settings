@@ -556,6 +556,7 @@ dependencies = [
  "anyhow",
  "image",
  "regex",
+ "resvg",
  "serde",
  "serde_json",
  "slint",
