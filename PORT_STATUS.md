@@ -101,8 +101,8 @@ an empty note on [~], or an entry the original app does not have.
 - [x] command `display_rescue::write_record` -> slint-prototype/src/display_rescue.rs
 - [x] command `hyprland::get_live_monitors` -> slint-prototype/src/displays.rs
 - [-] command `hyprland::get_monitor_rules` (registered in Tauri; Svelte uses the guarded live display layout)
-- [x] command `hyprland::open_hyprland_conf` -> slint-prototype/src/pagedata.rs
-- [x] command `hyprland::open_keybinds_viewer` -> slint-prototype/src/pagedata.rs
+- [-] command `hyprland::open_hyprland_conf` (registered in Tauri; Svelte has no Displays card or other UI path for it)
+- [-] command `hyprland::open_keybinds_viewer` (registered in Tauri; Svelte has no Displays card or other UI path for it)
 - [-] command `hyprland::save_monitor_rules` (registered in Tauri; Svelte uses the guarded live display layout)
 - [x] command `nightlight::get_nightlight` -> slint-prototype/src/nightlight.rs
 - [x] command `nightlight::set_nightlight` -> slint-prototype/src/nightlight.rs
