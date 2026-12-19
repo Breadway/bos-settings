@@ -343,28 +343,195 @@ component IconTile inherits Rectangle {
 }
 
 // One device card from frontend/src/lib/views/Sound.svelte's `.dev-card.pick`:
-// a 34px icon tile, the short name and where it lives, in a responsive grid.
+// a 36px icon tile, the short name and where it lives. Sound.svelte lays the
+// cards out in `.devgrid.picks` (grid-template-columns: repeat(auto-fill,
+// minmax(190px, 1fr)); gap: 10px; padding: 2px 0 10px).
 component PickCard inherits Rectangle {
     in property <SpecRow> data;
     callback picked();
-    min-height: 58px;
+    // Slint keeps a wrapped Text's preferred-height at one line, so the card
+    // height follows the wrapped line count: CSS line boxes are 16px (13.5px
+    // label) and 14px (12px hint), with 12px padding and 1px border each side.
+    // At the 3-column width the 190px minimum yields a 150px text column.
+    property <length> body-width: max(1px, root.width - 70px);
+    property <int> label-lines: max(1, Math.ceil((data.label.character-count * 7.0) / (body-width / 1px)));
+    property <int> hint-lines: data.hint == "" ? 0 : max(1, Math.ceil((data.hint.character-count * 6.2) / (body-width / 1px)));
+    property <length> text-height: label-lines * 16px + hint-lines * 14px;
+    property <length> card-height: max(62px, text-height + 26px);
+    min-height: card-height;
+    preferred-height: card-height;
     border-radius: Theme.radius;
     background: Theme.surface;
     border-width: 1px;
-    border-color: data.checked ? Theme.accent : Theme.line;
-    HorizontalLayout {
+    border-color: data.checked ? Theme.accent-line : Theme.line;
+    VerticalLayout {
         padding: 12px;
-        spacing: 10px;
         alignment: start;
-        VerticalLayout {
-            horizontal-stretch: 0;
-            alignment: center;
-            IconTile { icon: data.icon; tile-size: 34px; tile-radius: 10px; glyph-size: 17px; }
+        HorizontalLayout {
+            alignment: start;
+            spacing: 10px;
+            VerticalLayout {
+                horizontal-stretch: 0;
+                alignment: center;
+                IconTile { icon: data.icon; tile-size: 36px; tile-radius: 11px; glyph-size: 18px; }
+            }
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                spacing: 1px;
+                Text {
+                    text: data.label;
+                    font-family: Theme.body;
+                    font-weight: 400;
+                    width: max(0px, root.width - 70px);
+                    color: Theme.fg;
+                    font-size: 13.5px;
+                    horizontal-alignment: left;
+                    wrap: word-wrap;
+                }
+                Text {
+                    text: data.hint;
+                    font-family: Theme.body;
+                    width: max(0px, root.width - 70px);
+                    color: Theme.muted;
+                    font-size: 12px;
+                    horizontal-alignment: left;
+                    wrap: word-wrap;
+                }
+            }
         }
+    }
+    TouchArea { clicked => { root.picked(); } }
+}
+
+// Sound.svelte `.btn.small.ghost.icon`: the device volume mute/unmute button.
+// CSS sizes the box to 38x28 (`.btn.small` padding 5px 10px + 16px glyph +
+// 1px border, radius 10px).
+component SoundIconButton inherits Rectangle {
+    in property <string> icon;
+    callback clicked();
+    width: 38px;
+    height: 28px;
+    border-radius: 10px;
+    background: transparent;
+    border-width: 1px;
+    border-color: Theme.line;
+    VerticalLayout {
+        alignment: center;
+        HorizontalLayout {
+            alignment: center;
+            VectorIcon { icon-size: 16px; commands: root.icon; tint: Theme.fg; }
+        }
+    }
+    TouchArea { clicked => { root.clicked(); } }
+}
+
+// Sound.svelte `.btn.small`: the "Open full mixer" action. A secondary
+// surface-2 button, 27px tall in the captured WebKit layout.
+component SoundSmallButton inherits Rectangle {
+    in property <string> text;
+    callback clicked();
+    height: 27px;
+    border-radius: 10px;
+    background: Theme.surface-2;
+    border-width: 1px;
+    border-color: Theme.line;
+    HorizontalLayout {
+        padding-left: 11px;
+        padding-right: 11px;
+        alignment: center;
+        Text {
+            text: root.text;
+            font-family: Theme.body;
+            color: Theme.fg;
+            font-size: 12.5px;
+            vertical-alignment: center;
+        }
+    }
+    TouchArea { clicked => { root.clicked(); } }
+}
+
+// Sound.svelte `.secondary.mute`: the per-app Mute/Muted button (padding 6px
+// 12px, radius 10px, surface-2 fill, 13.5px inherited body text).
+component SoundSecondaryButton inherits Rectangle {
+    in property <string> text;
+    callback clicked();
+    height: 30px;
+    border-radius: 10px;
+    background: Theme.surface-2;
+    border-width: 1px;
+    border-color: Theme.line;
+    HorizontalLayout {
+        padding-left: 13px;
+        padding-right: 12px;
+        alignment: center;
+        Text {
+            text: root.text;
+            font-family: Theme.body;
+            color: Theme.fg;
+            font-size: 13.5px;
+            vertical-alignment: center;
+        }
+    }
+    TouchArea { clicked => { root.clicked(); } }
+}
+
+// Sound.svelte `.vol`: the selected device's volume row. Padding 4px 0 12px,
+// icon button, range stretched between them, and a 5ch right-aligned percent.
+component SoundDeviceVolume inherits Rectangle {
+    in property <SpecRow> data;
+    callback act(string);
+    width: 100%;
+    height: 46px;
+    // The 1px left offset mirrors the shipping card border inside the 716px
+    // column; the range's x/width match the captured 787..1368 track inside
+    // the 737..1419 content box, with the 5ch pct box at the right.
+    SoundIconButton {
+        x: 1px;
+        y: 4px;
+        icon: data.icon;
+        clicked => { root.act("action"); }
+    }
+    AccentSlider {
+        x: 51px;
+        y: 6px;
+        width: max(0px, root.width - 103px);
+        height: 24px;
+        value: data.amount;
+        minimum: data.min;
+        maximum: data.max;
+        changed(v) => { root.act("slider:" + round(v)); }
+    }
+    Text {
+        x: root.width - 39px;
+        y: 4px;
+        width: 38px;
+        height: 28px;
+        text: data.value;
+        font-family: Theme.body;
+        color: Theme.muted;
+        font-size: 12px;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+    }
+}
+
+// Sound.svelte's per-app Row: label + Playback hint on the left; Mute,
+// 130px range and 5ch percent on the right (Row.svelte `.field-row`).
+component SoundStreamRow inherits Rectangle {
+    in property <SpecRow> data;
+    callback act(string);
+    width: 100%;
+    HorizontalLayout {
+        padding-top: 11px;
+        padding-bottom: 9px;
+        padding-left: 2px;
+        padding-right: 3px;
+        spacing: 14px;
         VerticalLayout {
             horizontal-stretch: 1;
             alignment: center;
-            spacing: 1px;
+            spacing: 2px;
             Text {
                 text: data.label;
                 font-family: Theme.body;
@@ -374,6 +541,7 @@ component PickCard inherits Rectangle {
                 wrap: word-wrap;
             }
             Text {
+                visible: data.hint != "";
                 text: data.hint;
                 font-family: Theme.body;
                 color: Theme.muted;
@@ -382,8 +550,30 @@ component PickCard inherits Rectangle {
                 wrap: word-wrap;
             }
         }
+        HorizontalLayout {
+            horizontal-stretch: 0;
+            spacing: 10px;
+            alignment: center;
+            SoundSecondaryButton { text: data.action; clicked => { root.act("action"); } }
+            AccentSlider {
+                width: 130px;
+                height: 30px;
+                value: data.amount;
+                minimum: data.min;
+                maximum: data.max;
+                changed(v) => { root.act("slider:" + round(v)); }
+            }
+            Text {
+                text: data.value;
+                width: 38px;
+                font-family: Theme.body;
+                color: Theme.muted;
+                font-size: 12px;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+            }
+        }
     }
-    TouchArea { clicked => { root.picked(); } }
 }
 
 component Chip inherits Rectangle {
@@ -761,7 +951,7 @@ component SpecRowView inherits VerticalLayout {
     alignment: start;
 
     if root.attention: Rectangle { height: 3px; width: 100%; background: Theme.accent; }
-    if !root.first && !data.no-separator && data.kind != "shortcut-options" && !(data.kind == "hint" && data.tag == "plain"): Rectangle { height: 1px; width: 100%; background: Theme.line; }
+    if !root.first && !data.no-separator && data.kind != "shortcut-options" && !(data.kind == "hint" && data.tag == "plain") && data.kind != "sound-button": Rectangle { height: 1px; width: 100%; background: Theme.line; }
 
     if data.kind == "item": HorizontalLayout {
         width: 100%;
@@ -2368,7 +2558,7 @@ component SpecRowView inherits VerticalLayout {
         moved(name, x, y) => { root.act("move:" + name + ":" + round(x) + ":" + round(y)); }
     }
 
-    if data.kind != "item" && data.kind != "bar" && data.kind != "line" && data.kind != "detail" && data.kind != "hint" && data.kind != "error" && data.kind != "disclosure" && data.kind != "leftbutton" && data.kind != "chips" && data.kind != "tags" && data.kind != "provider" && data.kind != "place" && data.kind != "tagbutton" && data.kind != "user" && data.kind != "user-add" && data.kind != "empty" && data.kind != "volume" && data.kind != "multiline" && data.kind != "wifi-add" && data.kind != "buttons" && data.kind != "shortcut-key" && data.kind != "shortcut-options" && data.kind != "monitor-stage" && data.kind != "empty-note" && data.kind != "foot" && data.kind != "footbutton" && data.kind != "warnbox" && data.kind != "timeline" && data.kind != "older" && data.kind != "muted" && data.kind != "uiitem" && data.kind != "password" && data.kind != "filefield" && data.kind != "backup-foot" && data.kind != "pick" && data.kind != "log" && data.kind != "sheet-title" && data.kind != "snapshot-actions" && data.kind != "delete-confirm" && data.kind != "sheet-actions" && data.kind != "errorline": HorizontalLayout {
+    if data.kind != "item" && data.kind != "bar" && data.kind != "line" && data.kind != "detail" && data.kind != "hint" && data.kind != "error" && data.kind != "disclosure" && data.kind != "leftbutton" && data.kind != "chips" && data.kind != "tags" && data.kind != "provider" && data.kind != "place" && data.kind != "tagbutton" && data.kind != "user" && data.kind != "user-add" && data.kind != "empty" && data.kind != "volume" && data.kind != "multiline" && data.kind != "wifi-add" && data.kind != "buttons" && data.kind != "shortcut-key" && data.kind != "shortcut-options" && data.kind != "monitor-stage" && data.kind != "empty-note" && data.kind != "foot" && data.kind != "footbutton" && data.kind != "warnbox" && data.kind != "timeline" && data.kind != "older" && data.kind != "muted" && data.kind != "uiitem" && data.kind != "password" && data.kind != "filefield" && data.kind != "backup-foot" && data.kind != "pick" && data.kind != "log" && data.kind != "sheet-title" && data.kind != "snapshot-actions" && data.kind != "delete-confirm" && data.kind != "sheet-actions" && data.kind != "errorline" && data.kind != "sound-button": HorizontalLayout {
         width: 100%;
         padding-top: 11px;
         padding-bottom: data.id == "backup-kind" ? 9px : 11px;
@@ -2600,63 +2790,30 @@ component SpecRowView inherits VerticalLayout {
         }
     }
 
+    // sound-button: Sound.svelte's "Open full mixer" `.vol` action (`.btn.small`).
+    if data.kind == "sound-button": HorizontalLayout {
+        width: 100%;
+        padding-top: 3px;
+        padding-bottom: 14px;
+        padding-left: 1px;
+        padding-right: 0px;
+        alignment: start;
+        SoundSmallButton {
+            text: data.action;
+            clicked => { root.act("action"); }
+        }
+    }
+
     // frontend/src/lib/components/EmptyState.svelte: a centred icon, a bold
     // title and a wrapped hint, 28px of padding.
-    // The shipping volume line: an icon-only mute button, the range and the
-    // percentage, with the app's name above it in the Apps group.
-    if data.kind == "volume": HorizontalLayout {
-        width: 100%;
-        padding-top: 6px;
-        padding-bottom: 12px;
-        spacing: 10px;
-        if data.label != "": VerticalLayout {
-            horizontal-stretch: 1;
-            alignment: center;
-            spacing: 1px;
-            Text {
-                text: data.label;
-                font-family: Theme.body;
-                color: Theme.fg;
-                font-size: 13.5px;
-                horizontal-alignment: left;
-            }
-            if data.hint != "": Text {
-                text: data.hint;
-                font-family: Theme.body;
-                color: Theme.muted;
-                font-size: 12px;
-                horizontal-alignment: left;
-                overflow: elide;
-            }
-        }
-        HorizontalLayout {
-            horizontal-stretch: data.label != "" ? 2 : 1;
-            spacing: 10px;
-            alignment: center;
-            PillButton {
-                icon: data.id.starts-with("stream:") ? "" : data.icon;
-                text: data.id.starts-with("stream:") ? data.action : "";
-                small: true;
-                ghost: true;
-                clicked => { root.act("action"); }
-            }
-            AccentSlider {
-                horizontal-stretch: 1;
-                value: data.amount;
-                minimum: data.min;
-                maximum: data.max;
-                changed(v) => { root.act("slider:" + round(v)); }
-            }
-            Text {
-                text: data.value;
-                min-width: 48px;
-                font-family: Theme.body;
-                color: Theme.muted;
-                font-size: 12px;
-                horizontal-alignment: right;
-                vertical-alignment: center;
-            }
-        }
+    // Sound.svelte's per-app Row and selected-device volume line.
+    if data.kind == "volume" && data.label != "": SoundStreamRow {
+        data: data;
+        act(a) => { root.act(a); }
+    }
+    if data.kind == "volume" && data.label == "": SoundDeviceVolume {
+        data: data;
+        act(a) => { root.act(a); }
     }
 
     if data.kind == "empty": VerticalLayout {
@@ -2938,6 +3095,9 @@ export component SpecPage inherits VerticalLayout {
                 literal: block.literal;
                 hint: block.hint;
                 attention: index == root.focus-block;
+                // Sound.svelte's Apps hint uses Group.svelte's 12px bottom
+                // margin; the shared GroupBox leaves 5px after its hint.
+                if block.tag == "sound": Rectangle { height: 7px; }
                 for row[row-index] in block.rows: SpecRowView {
                     data: row;
                     first: row-index == 0;
@@ -3014,30 +3174,107 @@ export component SpecPage inherits VerticalLayout {
                 title: block.title;
                 hint: block.hint;
                 attention: index == root.focus-block;
-                grid := GridLayout {
-                    spacing: 8px;
-                    // The group's inner width: the page width minus 16px of
-                    // padding on each side. Reading self.width here would make
-                    // the layout depend on itself.
-                    property <length> inner: max(0px, root.width - 32px);
-                    property <int> cols: max(1, Math.floor((inner / 1px + 8) / 190));
-                    property <length> card-width: (inner - (cols - 1) * 8px) / cols;
-                    // A wrapper per row: `if` drops the card entirely for
-                    // rows that are not devices, and an empty wrapper has no
-                    // height, so it does not stretch the grid.
+                // Sound.svelte `.devgrid.picks`: repeat(auto-fill,
+                // minmax(190px, 1fr)) with 10px gaps and 2px 0 10px padding.
+                GridLayout {
+                    spacing: 10px;
+                    padding-top: 2px;
+                    padding-bottom: 10px;
+                    padding-left: 1px;
+                    padding-right: 1px;
+                    // The group's inner width: the 716px content column minus
+                    // 16px padding each side and the 1px card border.
+                    property <length> inner: max(0px, root.width - 34px);
+                    property <int> cols: max(1, Math.floor((inner / 1px + 10) / 200));
+                    property <length> card-width: (inner - (cols - 1) * 10px) / cols;
                     for row[row-index] in block.rows: VerticalLayout {
+                        visible: row.kind == "pick";
+                        row: row.kind == "pick" ? Math.floor(Math.max(row.selected, 0) / cols) : 0;
+                        col: row.kind == "pick" ? Math.mod(Math.max(row.selected, 0), cols) : 0;
+                        width: card-width;
                         if row.kind == "pick": PickCard {
                             data: row;
-                            width: grid.card-width;
+                            width: 100%;
+                            vertical-stretch: 1;
                             picked => { root.act(index, row-index, "action"); }
                         }
                     }
                 }
-                for row[row-index] in block.rows: SpecRowView {
-                    visible: row.kind != "pick";
-                    data: row;
-                    attention: root.focus-label != "" && row.label == root.focus-label;
-                    act(a) => { root.act(index, row-index, a); }
+                for row[row-index] in block.rows: VerticalLayout {
+                    visible: row.kind == "disclosure";
+                    width: 100%;
+                    spacing: 0px;
+                    alignment: start;
+                    if row.kind == "disclosure": VerticalLayout {
+                        width: 100%;
+                        spacing: 0px;
+                        alignment: start;
+                        Rectangle {
+                            width: 100%;
+                            HorizontalLayout {
+                                width: 100%;
+                                padding-top: 10px;
+                                padding-bottom: 10px;
+                                padding-left: 1px;
+                                padding-right: 2px;
+                                spacing: 8px;
+                                alignment: start;
+                                VerticalLayout {
+                                    horizontal-stretch: 0;
+                                    alignment: center;
+                                    Path {
+                                        width: 7px;
+                                        height: 9px;
+                                        viewbox-width: 1;
+                                        viewbox-height: 1;
+                                        commands: row.checked ? "M 0 0 L 1 0 L 0.5 1 Z" : "M 0 0 L 1 0.5 L 0 1 Z";
+                                        fill: Theme.muted;
+                                    }
+                                }
+                                Text {
+                                    text: row.label;
+                                    font-family: Theme.body;
+                                    color: Theme.muted;
+                                    font-size: 13px;
+                                    vertical-alignment: center;
+                                    horizontal-stretch: 1;
+                                    horizontal-alignment: left;
+                                }
+                            }
+                            TouchArea {
+                                clicked => { root.act(index, row-index, "action"); }
+                            }
+                        }
+                        if row.checked: GridLayout {
+                            spacing: 10px;
+                            padding-top: 2px;
+                            padding-bottom: 10px;
+                            padding-left: 1px;
+                            padding-right: 1px;
+                            property <length> hidden-inner: max(0px, root.width - 34px);
+                            property <int> hidden-cols: max(1, Math.floor((hidden-inner / 1px + 10) / 200));
+                            property <length> hidden-card-width: (hidden-inner - (hidden-cols - 1) * 10px) / hidden-cols;
+                            for hrow[hrow-index] in block.rows: VerticalLayout {
+                                visible: hrow.kind == "hidden-pick";
+                                row: hrow.kind == "hidden-pick" ? Math.floor(Math.max(hrow.selected, 0) / hidden-cols) : 0;
+                                col: hrow.kind == "hidden-pick" ? Math.mod(Math.max(hrow.selected, 0), hidden-cols) : 0;
+                                width: hidden-card-width;
+                                if hrow.kind == "hidden-pick": PickCard {
+                                    data: hrow;
+                                    width: 100%;
+                                    vertical-stretch: 1;
+                                    picked => { root.act(index, hrow-index, "action"); }
+                                }
+                            }
+                        }
+                    }
+                }
+                for row[row-index] in block.rows: VerticalLayout {
+                    visible: row.kind == "volume";
+                    if row.kind == "volume": SoundDeviceVolume {
+                        data: row;
+                        act(a) => { root.act(index, row-index, a); }
+                    }
                 }
             }
 
