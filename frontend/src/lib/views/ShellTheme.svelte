@@ -5,11 +5,15 @@
 	import ViewScaffold from "$lib/components/ViewScaffold.svelte";
 	import Group from "$lib/components/Group.svelte";
 	import Hint from "$lib/components/Hint.svelte";
+	import { previewStyle, type PreviewTokens } from "$lib/themePreview";
 
 	interface ShellThemeInfo {
 		id: string;
 		name: string;
 		source: string; // "builtin" | "system" | "user"
+		// Token-derived swatches for builtin themes; null for custom themes,
+		// which keep the existing generic preview below.
+		preview: PreviewTokens | null;
 	}
 
 	let themes = $state<ShellThemeInfo[]>([]);
@@ -82,7 +86,11 @@
 						disabled={busy}
 						onclick={() => select(t.id)}
 					>
-						<span class="preview" data-theme={t.id} class:light={/daylight/.test(t.id)} aria-hidden="true"><i class="mini-bar"></i><i class="mini-window"></i></span>
+						{#if t.preview}
+							<span class="preview token" style={previewStyle(t.preview)} aria-hidden="true"><i class="mini-bar"><i class="mini-chip"></i></i><i class="mini-window"><i class="sel-row"></i><i class="txt-line"></i><i class="txt-line short"></i></i></span>
+						{:else}
+							<span class="preview" data-theme={t.id} aria-hidden="true"><i class="mini-bar"></i><i class="mini-window"></i></span>
+						{/if}
 						<span class="meta">
 							<span class="name">{t.name}</span>
 							<span class="sub">
@@ -102,7 +110,16 @@
 </ViewScaffold>
 
 <style>
- .preview{position:relative;display:block;width:100%;height:72px;border-radius:8px;background:linear-gradient(140deg,var(--accent-soft),var(--bg));overflow:hidden}.preview .mini-bar{position:absolute;left:8px;right:8px;top:6px;height:8px;background:var(--accent);border-radius:5px} .preview[data-theme="spotlight"] .mini-bar{left:38%;right:38%;height:7px;background:#0a0c0ed9}.preview[data-theme="console"] .mini-bar{left:0;right:0;top:0;border-radius:0;background:#0b0d0b}.preview[data-theme="strata"] .mini-bar{left:0;right:auto;top:0;bottom:0;width:12px;height:auto;border-radius:0}.preview[data-theme="kuro"] .mini-bar{top:auto;bottom:0;left:0;right:0;border-radius:0;background:#000}.preview[data-theme="glass-workbench"] .mini-bar{background:#ffffff2e;border:1px solid #ffffff4d}.preview[data-theme="liquid-motion"] .mini-bar{top:auto;bottom:5px;left:20%;right:20%;height:10px;background:#ffffff33}.preview[data-theme="daylight"] .mini-bar{left:0;right:0;top:0;border-radius:0;background:#f2efe8}.preview[data-theme="loaf"] .mini-bar{left:30%;right:30%;background:#d9a066;border-radius:4px}.preview.light{background:linear-gradient(140deg,#e8dccb,#c9b8a0)}.mini-window{position:absolute;left:16px;right:16px;top:22px;bottom:16px;border:1px solid var(--line);border-radius:6px;background:var(--surface)}
+ .preview{position:relative;display:block;width:100%;height:72px;border-radius:8px;background:linear-gradient(140deg,var(--accent-soft),var(--bg));overflow:hidden}.preview .mini-bar{position:absolute;left:8px;right:8px;top:6px;height:8px;background:var(--accent);border-radius:5px} .preview[data-theme="console"] .mini-bar{left:0;right:0;top:0;border-radius:0;background:#0b0d0b}.preview[data-theme="strata"] .mini-bar{left:0;right:auto;top:0;bottom:0;width:12px;height:auto;border-radius:0}.preview[data-theme="kuro"] .mini-bar{top:auto;bottom:0;left:0;right:0;border-radius:0;background:#000}.mini-window{position:absolute;left:16px;right:16px;top:22px;bottom:16px;border:1px solid var(--line);border-radius:6px;background:var(--surface)}
+ /* Builtin themes render from bread-theme tokens (see themePreview.ts):
+    every colour, alpha and radius below is a var the backend resolved. */
+ .preview.token{background:linear-gradient(140deg,var(--tp-backdrop-1),var(--tp-backdrop-2))}
+ .preview.token .mini-bar{left:var(--tp-bar-left);right:var(--tp-bar-right);top:var(--tp-bar-top);height:10px;background:var(--tp-bar-bg);border:var(--tp-bar-border);border-radius:var(--tp-bar-radius)}
+ .preview.token .mini-chip{display:block;width:18px;height:4px;margin:3px 0 0 6px;border-radius:3px;background:linear-gradient(90deg,var(--tp-accent),var(--tp-accent-to))}
+ .preview.token .mini-window{background:var(--tp-panel-bg);border-color:var(--tp-panel-border-color);border-radius:var(--tp-panel-radius)}
+ .preview.token .sel-row{position:absolute;left:6px;right:6px;top:6px;height:9px;border-radius:var(--tp-selected-radius);background:var(--tp-selected-bg)}
+ .preview.token .txt-line{position:absolute;left:10px;top:21px;width:55%;height:3px;border-radius:2px;background:var(--tp-fg-dim)}
+ .preview.token .txt-line.short{top:29px;width:38%;background:var(--tp-fg-faint)}
 	.cards {
 		display: grid;
 		grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));

@@ -37,7 +37,7 @@ toml_edit = { version = "0.22", features = ["serde"] }
 tokio = { version = "1", features = ["process", "io-util", "time", "macros", "signal"] }
 notify = "7"
 regex = "1"
-bread-theme = { git = "https://git.breadway.dev/Breadway/bread-ecosystem", tag = "v0.8.0" }
+bread-theme = { git = "https://git.breadway.dev/Breadway/bread-ecosystem", tag = "v0.8.2" }
 # breadbug core: config paths, the report history and queue, the consent text.
 bread-bug = { git = "https://git.breadway.dev/Breadway/bread", tag = "v0.10.1" }
 bread-utils = { git = "https://git.breadway.dev/Breadway/bread-ecosystem", tag = "v0.8.2", features = ["toml", "bread-client"] }

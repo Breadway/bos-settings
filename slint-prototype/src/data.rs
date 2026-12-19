@@ -1340,9 +1340,102 @@ mod tests {
         assert_eq!(stored["gaps_in"], 9);
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// Builtin preview rows carry tokens resolved from bread-theme's
+    /// registry, distinct per theme; custom and removed-builtin rows do
+    /// not (their existing preview rendering is untouched).
+    #[test]
+    fn builtin_preview_rows_carry_resolved_tokens() {
+        let ids: Vec<&str> = BUILTIN_THEMES.iter().map(|(id, _)| *id).collect();
+        assert_eq!(ids, ["liquid-motion", "glass-workbench", "spotlight"]);
+
+        // One palette snapshot for derivation and expectations alike: the
+        // live palette is read from disk/env, so a concurrent test that
+        // sandboxes HOME must not flip values mid-assertion.
+        let palette = bread_theme::load_palette();
+        let by_name = palette_hex_by_name(&palette);
+        let tokens_for = |id: &str| {
+            let theme = bread_theme::shell::load_named(id).expect("builtin must resolve");
+            preview_tokens_for(&theme, &by_name)
+        };
+        let lm = tokens_for("liquid-motion");
+        let gw = tokens_for("glass-workbench");
+        let spot = tokens_for("spotlight");
+        for tokens in [&lm, &gw, &spot] {
+            for hex in [&tokens.bar_bg, &tokens.accent, &tokens.selected, &tokens.fg] {
+                assert!(
+                    hex.starts_with('#') && hex.len() == 7,
+                    "expected #rrggbb from the palette, got: {hex}"
+                );
+            }
+            assert!(!tokens.light);
+        }
+        assert_eq!(
+            (lm.radius_bar, gw.radius_bar, spot.radius_bar),
+            (16, 0, 999)
+        );
+        assert_eq!(lm.bar_border, "full");
+        assert_eq!(gw.bar_border, "bottom");
+        assert!(spot.bar_centered && !lm.bar_centered && !gw.bar_centered);
+        assert_eq!((lm.selected_alpha, gw.selected_alpha), (0.22, 0.28));
+
+        assert_eq!(lm.accent, palette.color4);
+        assert_eq!(gw.accent, palette.color2);
+        assert_eq!(spot.accent, palette.foreground);
+        assert_eq!(spot.selected, palette.foreground);
+        assert_ne!(lm.accent, gw.accent);
+        assert_ne!(lm.accent, spot.accent);
+    }
+
+    #[test]
+    fn custom_and_removed_rows_get_no_preview_tokens() {
+        // A user theme extending spotlight (spotlight-varela) is custom:
+        // tokens must stay None however it resolves on disk.
+        assert!(preview_tokens("spotlight-varela", true).is_none());
+        assert!(preview_tokens("spotlight", true).is_none());
+        assert!(preview_tokens("liquid-motion", true).is_none());
+        for id in ["loaf", "daylight"] {
+            assert!(
+                preview_tokens(id, false).is_none(),
+                "'{id}' must stay unpreviewed"
+            );
+            assert!(
+                !BUILTIN_THEMES.iter().any(|(b, _)| b == &id),
+                "'{id}' must not be a listed builtin"
+            );
+        }
+    }
 }
 
 // ---- Appearance hub: shell themes, wallpapers, text settings ----
+
+/// Preview swatches for one standard (builtin) shell theme, resolved from
+/// bread-theme's declarative registry at runtime: the loaded `ShellTheme`'s
+/// `[tokens]` / `[launcher]` / window spec, palette token names resolved
+/// against the live session palette via
+/// `bread_theme::css_custom_properties`. Mirrors the shipping backend in
+/// `src/src/commands/shell_theme.rs` (separate crates; this prototype has
+/// no shared code path with the Tauri crate, and no per-theme hex is
+/// hard-coded in either).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PreviewTokens {
+    pub bar_bg: String,
+    pub bar_alpha: f64,
+    pub panel_alpha: f64,
+    pub accent: String,
+    pub accent_to: String,
+    pub selected: String,
+    pub selected_alpha: f64,
+    pub fg: String,
+    pub line: String,
+    pub line_alpha: f64,
+    pub radius_bar: i64,
+    pub radius_panel: i64,
+    pub radius_row: i64,
+    pub bar_border: String,
+    pub bar_centered: bool,
+    pub light: bool,
+}
 
 pub struct ThemeInfo {
     pub id: String,
@@ -1351,6 +1444,9 @@ pub struct ThemeInfo {
     /// selectors do: only an exact id picks a specialised bar.
     pub preview: String,
     pub custom: bool,
+    /// Token-derived preview for builtin themes; `None` for custom themes,
+    /// which keep their existing preview rendering untouched.
+    pub preview_tokens: Option<PreviewTokens>,
 }
 
 pub struct LibItem {
@@ -1377,14 +1473,89 @@ pub struct MonitorInfo {
     pub mode: String,
 }
 
-/// bread_theme's compiled-in themes, in presentation order.
+/// bread_theme's standard compiled-in themes, in presentation order.
+/// Daylight and Loaf are being removed upstream, so they are neither
+/// listed nor previewed here even though the pinned bread-theme tag
+/// (v0.8.2, same as the shipping app) still ships them.
 const BUILTIN_THEMES: &[(&str, &str)] = &[
     ("liquid-motion", "Liquid Motion"),
     ("glass-workbench", "Glass Workbench"),
     ("spotlight", "Spotlight"),
-    ("daylight", "Daylight"),
-    ("loaf", "Loaf"),
 ];
+
+fn is_removed_builtin(id: &str) -> bool {
+    matches!(id, "loaf" | "daylight")
+}
+
+fn palette_hex_by_name(
+    palette: &bread_theme::Palette,
+) -> std::collections::HashMap<String, String> {
+    bread_theme::css_custom_properties(palette)
+        .lines()
+        .filter_map(|line| {
+            let line = line.trim().trim_end_matches(';');
+            let (name, value) = line.strip_prefix("--").and_then(|s| s.split_once(':'))?;
+            Some((name.trim().to_string(), value.trim().to_string()))
+        })
+        .collect()
+}
+
+fn preview_tokens_for(
+    theme: &bread_theme::shell::ShellTheme,
+    by_name: &std::collections::HashMap<String, String>,
+) -> PreviewTokens {
+    let resolve = |name: &str| -> String {
+        by_name
+            .get(name)
+            .cloned()
+            .unwrap_or_else(|| name.to_string())
+    };
+    let t = theme.tokens();
+    let l = theme.launcher();
+    // Same panel/ink swap as bread_theme::shell::style::subst_pairs.
+    let (panel_name, ink_name) = if t.light() {
+        ("on-bg", "bg")
+    } else {
+        ("bg", "on-bg")
+    };
+    let line_alpha = match t.bar_border() {
+        bread_theme::shell::BarBorder::Bottom => 0.07,
+        bread_theme::shell::BarBorder::Segmented => 0.10,
+        bread_theme::shell::BarBorder::Full => 0.08,
+    };
+    let anchors = &theme.window().anchors;
+    let spans_edges = anchors.iter().any(|a| a == "left") && anchors.iter().any(|a| a == "right");
+    PreviewTokens {
+        bar_bg: resolve(panel_name),
+        bar_alpha: t.bg_alpha(),
+        panel_alpha: l.panel_alpha,
+        accent: resolve(&t.accent_from()),
+        accent_to: resolve(&t.accent_to()),
+        selected: resolve(&t.accent_from()),
+        selected_alpha: l.selection_alpha,
+        fg: resolve(ink_name),
+        line: resolve(ink_name),
+        line_alpha,
+        radius_bar: t.radius_bar(),
+        radius_panel: l.radius as i64,
+        radius_row: l.row_radius as i64,
+        bar_border: t.bar_border().as_str().to_string(),
+        bar_centered: !spans_edges,
+        light: t.light(),
+    }
+}
+
+/// `None` for custom themes (including a user's `spotlight-varela`, which
+/// extends spotlight but is found on disk) and for removed builtins: those
+/// rows keep their existing preview and never route through tokens.
+pub fn preview_tokens(id: &str, custom: bool) -> Option<PreviewTokens> {
+    if custom || is_removed_builtin(id) {
+        return None;
+    }
+    let theme = bread_theme::shell::load_named(id).ok()?;
+    let by_name = palette_hex_by_name(&bread_theme::load_palette());
+    Some(preview_tokens_for(&theme, &by_name))
+}
 
 const WALLPAPER_EXTS: &[&str] = &["png", "jpg", "jpeg", "webp", "gif", "bmp"];
 const MAX_THUMBS: usize = 12;
@@ -1515,6 +1686,7 @@ fn themes() -> (Vec<ThemeInfo>, String) {
                 name,
                 preview,
                 custom: true,
+                preview_tokens: None,
             });
         }
     }
@@ -1525,6 +1697,7 @@ fn themes() -> (Vec<ThemeInfo>, String) {
                 name: (*name).into(),
                 preview: (*id).into(),
                 custom: false,
+                preview_tokens: preview_tokens(id, false),
             });
         }
     }

@@ -164,7 +164,7 @@ export const SEARCH_INDEX: SearchHit[] = [
 		page: "appearance",
 		tab: "shelltheme",
 		label: "Shell theme",
-		keywords: "shell theme breadbar breadbox bar launcher style liquid motion glass workbench spotlight daylight layout animation",
+		keywords: "shell theme breadbar breadbox bar launcher style liquid motion glass workbench spotlight layout animation",
 	},
 	{
 		page: "appearance",

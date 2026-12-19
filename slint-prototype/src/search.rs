@@ -155,7 +155,7 @@ const CURATED: &[Curated] = &[
     Curated { page: "displays", tab: "", label: "Displays", keywords: "monitor scale resolution arrange rotate vrr hyprland breadmon", target: "" },
     Curated { page: "displays", tab: "nightlight", label: "Night light", keywords: "night light hyprsunset temperature warmth sunset", target: "" },
     Curated { page: "appearance", tab: "", label: "Wallpaper", keywords: "wallpaper theme palette colours breadpaper accent per monitor multi monitor background", target: "" },
-    Curated { page: "appearance", tab: "shelltheme", label: "Shell theme", keywords: "shell theme breadbar breadbox bar launcher style liquid motion glass workbench spotlight daylight layout animation", target: "" },
+    Curated { page: "appearance", tab: "shelltheme", label: "Shell theme", keywords: "shell theme breadbar breadbox bar launcher style liquid motion glass workbench spotlight layout animation", target: "" },
     Curated { page: "appearance", tab: "shelltheme", label: "Theme", keywords: "theme dark mode light mode dark theme light theme night mode daylight night color colour scheme colours appearance look and feel style", target: "" },
     Curated { page: "appearance", tab: "text", label: "Text size", keywords: "text size font size larger smaller", target: "" },
     Curated { page: "appearance", tab: "text", label: "Font", keywords: "font family typeface", target: "" },

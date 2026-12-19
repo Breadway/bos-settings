@@ -1174,21 +1174,68 @@ fn capitalize(text: &str) -> String {
     }
 }
 
+fn slint_color(hex: &str) -> slint::Color {
+    let h = hex.trim_start_matches('#');
+    let ch = |i: usize| u8::from_str_radix(h.get(i..i + 2).unwrap_or("00"), 16).unwrap_or(0);
+    slint::Color::from_rgb_u8(ch(0), ch(2), ch(4))
+}
+
 fn apply_extra(window: &AppWindow, extra: &data::Extra) {
     let cards: Vec<ThemeCard> = extra
         .themes
         .iter()
-        .map(|theme| ThemeCard {
-            id: theme.id.clone().into(),
-            name: theme.name.clone().into(),
-            preview: theme.preview.clone().into(),
-            sub: if theme.custom {
-                // ShellTheme.svelte renders "Custom theme" through a
-                // capitalize transform, so it reads as "Custom Theme".
-                "Custom Theme".into()
-            } else {
-                "".into()
-            },
+        .map(|theme| {
+            // Token preview fields default to inert values when a row has
+            // no tokens (custom themes): `has-preview-tokens` gates the
+            // whole token branch in appearance.slint, so nothing renders.
+            let empty = data::PreviewTokens {
+                bar_bg: "#000000".into(),
+                bar_alpha: 0.0,
+                panel_alpha: 0.0,
+                accent: "#000000".into(),
+                accent_to: "#000000".into(),
+                selected: "#000000".into(),
+                selected_alpha: 0.0,
+                fg: "#000000".into(),
+                line: "#000000".into(),
+                line_alpha: 0.0,
+                radius_bar: 0,
+                radius_panel: 0,
+                radius_row: 0,
+                bar_border: String::new(),
+                bar_centered: false,
+                light: false,
+            };
+            let t = theme.preview_tokens.as_ref().unwrap_or(&empty);
+            ThemeCard {
+                id: theme.id.clone().into(),
+                name: theme.name.clone().into(),
+                preview: theme.preview.clone().into(),
+                sub: if theme.custom {
+                    // ShellTheme.svelte renders "Custom theme" through a
+                    // capitalize transform, so it reads as "Custom Theme".
+                    "Custom Theme".into()
+                } else {
+                    "".into()
+                },
+                has_preview_tokens: theme.preview_tokens.is_some(),
+                bar_color: slint_color(&t.bar_bg),
+                bar_alpha: t.bar_alpha as f32,
+                panel_alpha: t.panel_alpha as f32,
+                accent: slint_color(&t.accent),
+                accent_to: slint_color(&t.accent_to),
+                selected: slint_color(&t.selected),
+                selected_alpha: t.selected_alpha as f32,
+                fg: slint_color(&t.fg),
+                line_color: slint_color(&t.line),
+                line_alpha: t.line_alpha as f32,
+                bar_radius: t.radius_bar as f32,
+                panel_radius: t.radius_panel as f32,
+                row_radius: t.radius_row as f32,
+                bar_border: t.bar_border.clone().into(),
+                bar_centered: t.bar_centered,
+                preview_light: t.light,
+            }
         })
         .collect();
     window.set_themes(slint::ModelRc::new(slint::VecModel::from(cards)));

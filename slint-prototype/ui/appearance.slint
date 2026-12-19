@@ -5,6 +5,26 @@ export struct ThemeCard {
     name: string,
     preview: string,
     sub: string,
+    // Token-derived swatches for builtin themes (bread-theme registry,
+    // resolved in data.rs). has-preview-tokens gates the whole token
+    // branch: custom themes keep their existing preview below.
+    has-preview-tokens: bool,
+    bar-color: color,
+    bar-alpha: float,
+    panel-alpha: float,
+    accent: color,
+    accent-to: color,
+    selected: color,
+    selected-alpha: float,
+    fg: color,
+    line-color: color,
+    line-alpha: float,
+    bar-radius: length,
+    panel-radius: length,
+    row-radius: length,
+    bar-border: string,
+    bar-centered: bool,
+    preview-light: bool,
 }
 
 export struct MonitorOption {
@@ -18,92 +38,122 @@ export struct WallpaperThumb {
     image: image,
 }
 
-// A mini screen per theme id, matching ShellTheme.svelte's preview CSS
-// bar for bar: the default bar sits 8px in at the top, and the per-theme
-// rules move, resize or recolour it. Ids with no rule (custom themes
+// A mini screen per theme. Builtin themes render from bread-theme tokens
+// (resolved in data.rs, mirrored in ShellTheme.svelte): bar span follows
+// the theme's bar shape (flush edge-to-edge for a bottom-border bar, a
+// centered pill for top-only anchors, an inset island otherwise), and
+// every colour/alpha/radius is a token field. Custom themes keep the
+// existing hand-drawn bars below: ids with no rule (spotlight-varela
 // included) keep the default accent bar, exactly as the shipping
 // data-theme selectors leave them.
 component ThemePreview inherits Rectangle {
     in property <string> look;
-    property <bool> light: look == "daylight";
+    in property <bool> has-preview-tokens: false;
+    in property <color> bar-color;
+    in property <float> bar-alpha: 0;
+    in property <float> panel-alpha: 0;
+    in property <color> accent;
+    in property <color> accent-to;
+    in property <color> selected;
+    in property <float> selected-alpha: 0;
+    in property <color> fg;
+    in property <color> line-color;
+    in property <float> line-alpha: 0;
+    in property <length> bar-radius: 0px;
+    in property <length> panel-radius: 0px;
+    in property <length> row-radius: 0px;
+    in property <string> bar-border: "";
+    in property <bool> bar-centered: false;
     clip: true;
     border-radius: 8px;
     background: @linear-gradient(140deg, Theme.accent-soft 0%, Theme.bg 100%);
 
-    if light: Rectangle {
+    // Token-derived preview (builtin themes only).
+    if root.has-preview-tokens: Rectangle {
         width: 100%;
         height: 100%;
-        background: @linear-gradient(140deg, #e8dccb 0%, #c9b8a0 100%);
+        background: @linear-gradient(140deg, root.accent.with-alpha(0.45) 0%, root.bar-color.with-alpha(0.92) 100%);
+    }
+    if root.has-preview-tokens: Rectangle {
+        // Bar: span and corners from tokens, active chip from the accent gradient.
+        x: root.bar-border == "bottom" ? 0px : (root.bar-centered ? parent.width * 0.32 : 8px);
+        y: root.bar-border == "bottom" ? 0px : 6px;
+        width: root.bar-border == "bottom" ? parent.width : (root.bar-centered ? parent.width * 0.36 : parent.width - 16px);
+        height: 10px;
+        border-radius: min(root.bar-radius, 5px);
+        border-width: 1px;
+        border-color: root.line-color.with-alpha(root.line-alpha);
+        background: root.bar-color.with-alpha(root.bar-alpha);
+        Rectangle {
+            x: 6px;
+            y: 3px;
+            width: 18px;
+            height: 4px;
+            border-radius: 2px;
+            background: @linear-gradient(90deg, root.accent 0%, root.accent-to 100%);
+        }
+    }
+    if root.has-preview-tokens: Rectangle {
+        // Launcher panel: selected row plus text lines over the panel tint.
+        x: 16px;
+        y: 22px;
+        width: parent.width - 32px;
+        height: parent.height - 38px;
+        border-radius: min(root.panel-radius, 10px);
+        border-width: 1px;
+        border-color: root.fg.with-alpha(0.28);
+        background: root.bar-color.with-alpha(root.panel-alpha);
+        Rectangle {
+            x: 6px;
+            y: 6px;
+            width: parent.width - 12px;
+            height: 9px;
+            border-radius: min(root.row-radius, 4px);
+            background: root.selected.with-alpha(root.selected-alpha);
+        }
+        Rectangle {
+            x: 10px;
+            y: 21px;
+            width: 55%;
+            height: 3px;
+            border-radius: 2px;
+            background: root.fg.with-alpha(0.4);
+        }
+        Rectangle {
+            x: 10px;
+            y: 29px;
+            width: 38%;
+            height: 3px;
+            border-radius: 2px;
+            background: root.fg.with-alpha(0.22);
+        }
     }
 
-    // Bars, in screen order.
-    if look == "spotlight": Rectangle {
-        x: parent.width * 0.38;
-        y: 6px;
-        width: parent.width * 0.24;
-        height: 7px;
-        border-radius: 5px;
-        background: #0a0c0ed9;
-    }
-    if look == "liquid-motion": Rectangle {
-        x: parent.width * 0.2;
-        y: parent.height - 15px;
-        width: parent.width * 0.6;
-        height: 10px;
-        border-radius: 5px;
-        background: #ffffff33;
-    }
-    if look == "glass-workbench": Rectangle {
-        x: 8px;
-        y: 6px;
-        width: parent.width - 16px;
-        height: 8px;
-        border-radius: 5px;
-        background: #ffffff2e;
-        border-width: 1px;
-        border-color: #ffffff4d;
-    }
-    if look == "daylight": Rectangle {
-        x: 0;
-        y: 0;
-        width: 100%;
-        height: 8px;
-        background: #f2efe8;
-    }
-    if look == "loaf": Rectangle {
-        x: parent.width * 0.3;
-        y: 6px;
-        width: parent.width * 0.4;
-        height: 8px;
-        border-radius: 4px;
-        background: #d9a066;
-    }
-    if look == "strata": Rectangle {
+    // Custom-theme bars, unchanged. Builtin ids never reach here: their
+    // rows carry tokens and take the branch above.
+    if !root.has-preview-tokens && look == "strata": Rectangle {
         x: 0;
         y: 0;
         width: 12px;
         height: 100%;
         background: Theme.accent;
     }
-    if look == "console": Rectangle {
+    if !root.has-preview-tokens && look == "console": Rectangle {
         x: 0;
         y: 0;
         width: 100%;
         height: 8px;
         background: #0b0d0b;
     }
-    if look == "kuro": Rectangle {
+    if !root.has-preview-tokens && look == "kuro": Rectangle {
         x: 0;
         y: parent.height - 8px;
         width: 100%;
         height: 8px;
         background: #000000;
     }
-    property <bool> known:
-        look == "spotlight" || look == "liquid-motion" || look == "glass-workbench"
-        || look == "daylight" || look == "loaf" || look == "strata"
-        || look == "console" || look == "kuro";
-    if !known: Rectangle {
+    property <bool> known: look == "strata" || look == "console" || look == "kuro";
+    if !root.has-preview-tokens && !known: Rectangle {
         x: 8px;
         y: 6px;
         width: parent.width - 16px;
@@ -112,7 +162,7 @@ component ThemePreview inherits Rectangle {
         background: Theme.accent;
     }
 
-    Rectangle {
+    if !root.has-preview-tokens: Rectangle {
         x: 16px;
         y: 22px;
         width: parent.width - 32px;
@@ -248,6 +298,22 @@ export component AppearancePage inherits VerticalLayout {
                     ThemePreview {
                         height: 72px;
                         look: card.preview;
+                        has-preview-tokens: card.has-preview-tokens;
+                        bar-color: card.bar-color;
+                        bar-alpha: card.bar-alpha;
+                        panel-alpha: card.panel-alpha;
+                        accent: card.accent;
+                        accent-to: card.accent-to;
+                        selected: card.selected;
+                        selected-alpha: card.selected-alpha;
+                        fg: card.fg;
+                        line-color: card.line-color;
+                        line-alpha: card.line-alpha;
+                        bar-radius: card.bar-radius;
+                        panel-radius: card.panel-radius;
+                        row-radius: card.row-radius;
+                        bar-border: card.bar-border;
+                        bar-centered: card.bar-centered;
                         horizontal-stretch: 1;
                     }
                     VerticalLayout {
