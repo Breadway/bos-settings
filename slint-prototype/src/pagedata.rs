@@ -2213,6 +2213,172 @@ fn startup() -> Page {
 
 // --------------------------------------------------------------------- storage
 
+/// One disk summary card, Storage.svelte:38-45: "{available} free" over
+/// "{location} · {used} of {total} used", a horizontal bar under the text,
+/// and the amber warning inside the card under the bar when the disk is
+/// over 85% full. The hero block carries this as tag "disk" with amount =
+/// percent used; value holds the warning line only past the threshold
+/// (spec.slint draws the bar and warning from those fields, no ring).
+fn disk_hero(location: &str, total: u64, used: u64, available: u64) -> Block {
+    let pct = if total == 0 {
+        0.0
+    } else {
+        100.0 * used as f32 / total as f32
+    };
+    let mut card = hero(
+        &format!("{} free", size(Some(available))),
+        &format!(
+            "{location} · {} of {} used",
+            size(Some(used)),
+            size(Some(total))
+        ),
+    );
+    card.tag = "disk".into();
+    card.amount = pct;
+    if pct > 85.0 {
+        card.value = "Getting full. Clearing the items below can help.".into();
+    }
+    card
+}
+
+/// Storage.svelte:47-64 "Free up space" rows, in source order with source
+/// hints. The cache review sub-list ends with the Close-an-app paragraph
+/// (Storage.svelte:53); there is no App cache folder button in Svelte.
+fn free_up_rows(
+    sizes: [Option<u64>; 3],
+    caches: &Option<Vec<(String, u64)>>,
+    unused: &Option<Vec<String>>,
+    selected: &[String],
+    revision: u64,
+) -> Vec<Row> {
+    let [packages_size, cache_size, trash_size] = sizes;
+    let mut free = vec![
+        cleanup_row(
+            "package-cache",
+            "Old package downloads",
+            &format!(
+                "{} · BOS keeps the last 3 versions of each package.",
+                size(packages_size)
+            ),
+            "Clean",
+        ),
+        Row {
+            hint: format!("{} · apps rebuild these when needed.", size(cache_size)),
+            ..button("app-cache", "App caches", "Review")
+        },
+    ];
+    if let Some(caches) = caches {
+        if caches.is_empty() {
+            free.push(row("hint", "No app caches found."));
+        }
+        for (name, bytes) in caches {
+            let mut cache =
+                cleanup_row(&format!("cache:{name}"), name, &size(Some(*bytes)), "Clean");
+            cache
+                .detail
+                .push_str(" Close the app first. It will rebuild its cache when needed.");
+            free.push(cache);
+        }
+        free.push(Row {
+            kind: "hint".into(),
+            tag: "plain".into(),
+            label: "Close an app before cleaning its cache.".into(),
+            no_separator: true,
+            ..Row::default()
+        });
+    }
+    let mut trash = cleanup_row("trash", "Trash", &size(trash_size), "Empty");
+    trash.enabled = trash_size != Some(0);
+    free.push(trash);
+    free.push(Row {
+        hint: "Installed to support apps that are gone now.".into(),
+        ..button("unused", "Unused packages", "Review")
+    });
+    if let Some(packages) = unused {
+        if packages.is_empty() {
+            free.push(row("hint", "Nothing unused."));
+        } else {
+            for package in packages {
+                free.push(Row {
+                    kind: "check".into(),
+                    id: format!("unused:{package}"),
+                    checked: selected.contains(package),
+                    label: package.clone(),
+                    ..Row::default()
+                });
+            }
+            let count = selected.len();
+            free.push(Row {
+                enabled: count != 0,
+                detail: format!("Remove these unused dependencies? {}. Only the selected packages will be removed.", selected.join(", ")),
+                ..cleanup_row(&format!("unused-remove:{revision}"), "Unused dependencies", "", &format!("Remove {count} selected"))
+            });
+        }
+    }
+    free
+}
+
+/// Storage.svelte:65-72 "Where space goes": the Measure folders row (with
+/// its hint) only until folders have been measured; afterwards one value
+/// row per entry plus the snapshots-shared-space paragraph. The Measure
+/// row never appears alongside measured entries.
+fn breakdown_rows(
+    entries: Option<[(&'static str, Option<u64>); 3]>,
+    root_used: Option<u64>,
+) -> Vec<Row> {
+    match entries {
+        None => vec![Row {
+            hint: "Takes a moment on a full disk.".into(),
+            ..button("breakdown", "Measure folders", "Measure")
+        }],
+        Some(entries) => {
+            let mut rows: Vec<Row> = entries
+                .iter()
+                .map(|(label, bytes)| Row {
+                    value: if *label == "System snapshots"
+                        && bytes
+                            .zip(root_used)
+                            .is_some_and(|(bytes, used)| bytes > used)
+                    {
+                        "Shared with the system".into()
+                    } else {
+                        size(*bytes)
+                    },
+                    ..row("value", label)
+                })
+                .collect();
+            rows.push(Row {
+                kind: "hint".into(),
+                tag: "plain".into(),
+                label: "Snapshots share space with the system, so these numbers overlap. Folders only the system can read aren't counted.".into(),
+                no_separator: true,
+                ..Row::default()
+            });
+            rows
+        }
+    }
+}
+
+/// Storage.svelte:76: Refresh and Open your files are bare ghost buttons
+/// below the cards, in one wrapping row (the actions div), not rows in a
+/// card of their own. The foot row kind renders its two labels as the two
+/// buttons; tag "ghost" makes both ghost style.
+fn storage_actions_block() -> Block {
+    Block {
+        kind: "bare".into(),
+        rows: vec![Row {
+            kind: "foot".into(),
+            id: "storage-actions".into(),
+            label: "Refresh".into(),
+            value: "Open your files".into(),
+            tag: "ghost".into(),
+            no_separator: true,
+            ..Row::default()
+        }],
+        ..Block::default()
+    }
+}
+
 fn storage() -> Page {
     let mut p = page(
         "storage",
@@ -2245,109 +2411,19 @@ fn storage() -> Page {
             path.to_str().unwrap_or("Home")
         };
         source = Some(device);
-        let pct = if total == 0 {
-            0.0
-        } else {
-            100.0 * used as f32 / total as f32
-        };
-        let mut card = hero(
-            &format!("{} free", size(Some(available))),
-            &format!(
-                "{location} · {} of {} used",
-                size(Some(used)),
-                size(Some(total))
-            ),
-        );
-        card.amount = pct;
-        card.arc = ring_arc(pct);
-        p = p.push(card);
-        if pct > 85.0 {
-            p = p.push(note("Getting full. Clearing the items below can help."));
-        }
+        p = p.push(disk_hero(location, total, used, available));
     }
-    let mut free = vec![
-        cleanup_row(
-            "package-cache",
-            "Old package downloads",
-            &format!(
-                "{} · BOS keeps the last 3 versions of each package.",
-                size(packages_size)
-            ),
-            "Clean",
-        ),
-        Row {
-            hint: format!("{} · apps rebuild these when needed.", size(cache_size)),
-            ..button("app-cache", "App caches", "Review")
-        },
-    ];
-    if let Some(caches) = state.caches {
-        if caches.is_empty() {
-            free.push(row("hint", "No app caches found."));
-        }
-        for (name, bytes) in caches {
-            let mut cache =
-                cleanup_row(&format!("cache:{name}"), &name, &size(Some(bytes)), "Clean");
-            cache
-                .detail
-                .push_str(" Close the app first. It will rebuild its cache when needed.");
-            free.push(cache);
-        }
-        free.push(button("cache-open", "App cache folder", "Open"));
-    }
-    let mut trash = cleanup_row("trash", "Trash", &size(trash_size), "Empty");
-    trash.enabled = trash_size != Some(0);
-    free.push(trash);
-    free.push(Row {
-        hint: "Installed to support apps that are gone now.".into(),
-        ..button("unused", "Unused packages", "Review")
-    });
-    if let Some(packages) = state.unused {
-        if packages.is_empty() {
-            free.push(row("hint", "Nothing unused."));
-        } else {
-            for package in packages {
-                free.push(Row {
-                    kind: "check".into(),
-                    id: format!("unused:{package}"),
-                    checked: state.selected.contains(&package),
-                    label: package,
-                    ..Row::default()
-                });
-            }
-            let count = state.selected.len();
-            free.push(Row {
-                enabled: count != 0,
-                detail: format!("Remove these unused dependencies? {}. Only the selected packages will be removed.", state.selected.join(", ")),
-                ..cleanup_row(&format!("unused-remove:{}", state.revision), "Unused dependencies", "", &format!("Remove {count} selected"))
-            });
-        }
-    }
-    p = p.rows("Free up space", free);
-    let mut breakdown = vec![button("breakdown", "Measure folders", "Measure")];
-    if let Some(entries) = state.breakdown {
-        for (label, bytes) in entries {
-            breakdown.push(Row {
-                value: if label == "System snapshots"
-                    && bytes
-                        .zip(root_used)
-                        .is_some_and(|(bytes, used)| bytes > used)
-                {
-                    "Shared with the system".into()
-                } else {
-                    size(bytes)
-                },
-                ..row("value", label)
-            });
-        }
-        breakdown.push(row("hint", "Snapshots share space with the system, so these numbers overlap. Folders only the system can read aren't counted."));
-    }
-    p.rows("Where space goes", breakdown).rows(
-        "",
-        vec![
-            button("storage-refresh", "Refresh storage", "Refresh"),
-            button("storage-open", "Open your files", "Open"),
-        ],
-    )
+    let free = free_up_rows(
+        [packages_size, cache_size, trash_size],
+        &state.caches,
+        &state.unused,
+        &state.selected,
+        state.revision,
+    );
+    let breakdown = breakdown_rows(state.breakdown, root_used);
+    p.rows("Free up space", free)
+        .rows("Where space goes", breakdown)
+        .push(storage_actions_block())
 }
 
 #[derive(Clone, Default)]
@@ -2546,11 +2622,17 @@ fn storage_action(id: &str, action: &str) -> Result<(), String> {
                 .spawn()
                 .map_err(|error| error.to_string())?;
         }
-        ("storage-refresh", "action") => {
+        ("storage-refresh" | "storage-actions", "action") => {
             let mut state = STORAGE.lock().unwrap();
             if state.caches.is_some() {
                 state.caches = Some(cache_entries()?);
             }
+        }
+        ("storage-actions", "secondary") => {
+            Command::new("xdg-open")
+                .arg(home_dir())
+                .spawn()
+                .map_err(|error| error.to_string())?;
         }
         ("package-cache", "confirmed") => write("pkexec", &["paccache", "-r", "-k", "3"])?,
         ("trash", "confirmed") => write("gio", &["trash", "--empty"])?,
@@ -2571,7 +2653,10 @@ fn storage_action(id: &str, action: &str) -> Result<(), String> {
         }
         _ => {}
     }
-    if action == "confirmed" || id == "storage-refresh" {
+    if action == "confirmed"
+        || id == "storage-refresh"
+        || (id == "storage-actions" && action == "action")
+    {
         *STORAGE_SIZES.lock().unwrap() = None;
     }
     Ok(())
@@ -2603,9 +2688,13 @@ pub(crate) fn dir_size(path: &PathBuf) -> Option<u64> {
 }
 
 fn size(bytes: Option<u64>) -> String {
+    // Storage.svelte's size(): whole MiB under a GiB via toFixed(0)
+    // (rounded, not truncated), one decimal GiB above that.
     match bytes {
         None => "Unavailable".into(),
-        Some(b) if b < 1024u64.pow(3) => format!("{} MiB", (b / 1024u64.pow(2)) as i64),
+        Some(b) if b < 1024u64.pow(3) => {
+            format!("{} MiB", (b as f64 / 1024f64.powi(2)).round() as u64)
+        }
         Some(b) => format!("{:.1} GiB", b as f64 / 1024f64.powi(3)),
     }
 }
@@ -6797,6 +6886,173 @@ fn firewall_action(id: &str, action: &str) -> Result<(), String> {
 static UPDATE_CONFIRMATION: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
+/// Firmware.svelte:95-118 "Device firmware" group, shared by the stacked
+/// section on Updates and the standalone Firmware page: hardware devices
+/// on the main list in fwupd order, Secure Boot certificate lists grouped
+/// in a disclosure whose count is the grouped entries, then the foot row
+/// with Check for firmware updates and (only when any device is listed,
+/// certificates included) the primary Install firmware updates button.
+/// Row ids keep the caller's prefix so existing action routing is intact.
+fn device_firmware_block(
+    devices: &[crate::updates::Firmware],
+    prefix: &str,
+    disclosure_id: &str,
+    foot_id: &str,
+) -> Block {
+    let (regular, databases) = crate::updates::split_firmware(devices);
+    let mut block = group("Device firmware");
+    if regular.is_empty() {
+        block.rows.push(Row {
+            kind: "hint".into(),
+            id: format!("{prefix}-none"),
+            label: "No parts of this computer can update their firmware from here.".into(),
+            ..Row::default()
+        });
+    }
+    for device in &regular {
+        block.rows.push(Row {
+            kind: "line".into(),
+            id: format!("{prefix}-{}", device.name),
+            label: device.name.clone(),
+            hint: format!("Version {}", device.version),
+            ..Row::default()
+        });
+    }
+    if !databases.is_empty() {
+        let open = disclosure_open(disclosure_id, false);
+        block.rows.push(Row {
+            kind: "disclosure".into(),
+            id: disclosure_id.into(),
+            label: format!("Secure Boot certificate lists ({})", databases.len()),
+            action: if open { "Hide" } else { "Show" }.into(),
+            ..Row::default()
+        });
+        if open {
+            block.rows.push(Row {
+                kind: "hint".into(),
+                id: format!("{disclosure_id}-hint"),
+                label: "Lists of trusted and revoked boot software. They update together with the firmware.".into(),
+                no_separator: true,
+                ..Row::default()
+            });
+            for device in &databases {
+                block.rows.push(Row {
+                    kind: "line".into(),
+                    id: format!("{disclosure_id}-{}", device.name),
+                    label: device.name.clone(),
+                    hint: format!("Version {}", device.version),
+                    ..Row::default()
+                });
+            }
+        }
+    }
+    block.rows.push(Row {
+        kind: "firmware-foot".into(),
+        id: foot_id.into(),
+        label: "Check for firmware updates".into(),
+        value: if devices.is_empty() {
+            String::new()
+        } else {
+            "Install firmware updates".into()
+        },
+        no_separator: true,
+        ..Row::default()
+    });
+    block
+}
+
+/// Channel.svelte:56-71 "Bread apps channel": group hint, the segmented
+/// control on its own full-width row (segrow), the current channel's
+/// explanatory line under it, then the Update bread apps now button.
+/// `current` is the bakery track (stable/beta/dev) or the caller-formatted
+/// error text. Unknown track names select nothing and show no blurb,
+/// matching BLURBS[track.current] ?? "" in Svelte.
+fn channel_block(seg_id: &str, update_id: &str, current: Result<String, String>) -> Block {
+    let mut block = group("Bread apps channel");
+    block.hint = "How new the bread apps you get are. Nothing changes until you update.".into();
+    match current {
+        Ok(current) => {
+            let selected = match current.as_str() {
+                "stable" => 0,
+                "beta" => 1,
+                "dev" => 2,
+                _ => -1,
+            };
+            block.rows.push(Row {
+                kind: "segrow".into(),
+                id: seg_id.into(),
+                options: vec!["Stable".into(), "Beta".into(), "Development".into()],
+                selected,
+                no_separator: true,
+                ..Row::default()
+            });
+            let blurb = match current.as_str() {
+                "stable" => "Finished releases. The safest choice.",
+                "beta" => "Releases being tested before they become stable.",
+                "dev" => "Every change as soon as it is made. Newest, and sometimes broken.",
+                _ => "",
+            };
+            if !blurb.is_empty() {
+                block.rows.push(Row {
+                    kind: "hint".into(),
+                    id: format!("{seg_id}-blurb"),
+                    label: blurb.into(),
+                    tag: "plain".into(),
+                    no_separator: true,
+                    ..Row::default()
+                });
+            }
+        }
+        Err(error) => {
+            block.rows.push(Row {
+                kind: "hint".into(),
+                id: format!("{seg_id}-error"),
+                label: error,
+                tag: "plain".into(),
+                no_separator: true,
+                ..Row::default()
+            });
+        }
+    }
+    block.rows.push(Row {
+        kind: "leftbutton".into(),
+        id: update_id.into(),
+        action: "Update bread apps now".into(),
+        // Firmware/Channel foot buttons in Svelte are .btn.small (surface
+        // fill, not ghost); tag "solid" renders the leftbutton that way.
+        tag: "solid".into(),
+        no_separator: true,
+        ..Row::default()
+    });
+    block
+}
+
+/// FirmwareDeviceList.svelte's short(): "0.9.1-dev.20261002094801+63126c4"
+/// becomes "Version 0.9.1 (dev build)". The leading digit/dot run is the
+/// version even when the rest is not (a drive firmware string starting
+/// with a digit shows that digit), exactly as the unanchored regex does.
+fn short_version(value: &str) -> String {
+    let digits: usize = value
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '.')
+        .count();
+    if digits == 0 {
+        return value.to_string();
+    }
+    let (head, rest) = value.split_at(digits);
+    // The regex suffix [.\d]* may match empty, so "-devanything" still
+    // captures "dev" as the channel and the rest is ignored.
+    for channel in ["dev", "beta", "rc"] {
+        if rest
+            .strip_prefix('-')
+            .is_some_and(|r| r.starts_with(channel))
+        {
+            return format!("Version {head} ({channel} build)");
+        }
+    }
+    format!("Version {head}")
+}
+
 fn updates() -> Page {
     let mut p = page(
         "updates",
@@ -7067,7 +7323,9 @@ fn updates() -> Page {
                     kind: "line".into(),
                     id: format!("firmware-device:{}", device.name),
                     label: device.name.clone(),
-                    hint: format!("Firmware · version {}", device.version),
+                    // FirmwareDeviceList.svelte shows short(version) here,
+                    // unlike the Firmware tab's full "Version {version}".
+                    hint: short_version(&device.version),
                     ..Row::default()
                 });
             }
@@ -7113,117 +7371,21 @@ fn updates() -> Page {
     // The shipping Updates hub stacks its Firmware and Channel sections
     // under Updates (Hub.svelte renders every tab section), so stack them
     // here too instead of linking away to standalone pages.
-    let mut fw = group("Device firmware");
+    let mut fw = device_firmware_block(firmware, "upd-fw", "upd-fwdb", "upd-fw-foot");
     fw.hint =
         "Updates for the computer itself: the BIOS, camera, dock and other parts that support it."
             .into();
-    let regular: Vec<&crate::updates::Firmware> = firmware
-        .iter()
-        .filter(|device| !device.security_database)
-        .collect();
-    let databases: Vec<&crate::updates::Firmware> = firmware
-        .iter()
-        .filter(|device| device.security_database)
-        .collect();
-    if regular.is_empty() {
-        fw.rows.push(Row {
-            kind: "hint".into(),
-            id: "upd-fw-none".into(),
-            label: "No parts of this computer can update their firmware from here.".into(),
-            ..Row::default()
-        });
-    }
-    for device in &regular {
-        fw.rows.push(Row {
-            kind: "line".into(),
-            id: format!("upd-fw-{}", device.name),
-            label: device.name.clone(),
-            hint: format!("Version {}", device.version),
-            ..Row::default()
-        });
-    }
-    if !databases.is_empty() {
-        let open = disclosure_open("upd-fwdb", false);
-        fw.rows.push(disclosure(
-            "upd-fwdb",
-            format!("Secure Boot certificate lists ({})", databases.len()),
-            open,
-        ));
-        if open {
-            fw.rows.push(Row {
-                kind: "hint".into(),
-                id: "upd-fwdb-hint".into(),
-                label: "Lists of trusted and revoked boot software. They update together with the firmware.".into(),
-                ..Row::default()
-            });
-            for device in &databases {
-                fw.rows.push(Row {
-                    kind: "line".into(),
-                    id: format!("upd-fwdb-{}", device.name),
-                    label: device.name.clone(),
-                    hint: format!("Version {}", device.version),
-                    ..Row::default()
-                });
-            }
-        }
-    }
-    fw.rows.push(Row {
-        kind: "leftbutton".into(),
-        id: "upd-fw-check".into(),
-        action: "Check for firmware updates".into(),
-        ..Row::default()
-    });
-    if !firmware.is_empty() {
-        fw.rows.push(Row {
-            kind: "leftbutton".into(),
-            id: "upd-fw-install".into(),
-            action: "Install firmware updates".into(),
-            primary: true,
-            ..Row::default()
-        });
-    }
     p = p.push(fw);
-
-    let mut channel_block = group("Bread apps channel");
-    channel_block.hint =
-        "How new the bread apps you get are. Nothing changes until you update.".into();
-    match crate::updates::track() {
-        Ok(current) => {
-            let selected = match current.as_str() {
-                "stable" => 0,
-                "beta" => 1,
-                "dev" => 2,
-                _ => -1,
-            };
-            channel_block.rows.push(Row {
-                kind: "seg".into(),
-                id: "upd-channel".into(),
-                label: "Channel".into(),
-                options: vec!["Stable".into(), "Beta".into(), "Development".into()],
-                selected,
-                ..Row::default()
-            });
-            channel_block.rows.push(row(
-                "hint",
-                match current.as_str() {
-                    "beta" => "Releases being tested before they become stable.",
-                    "dev" => "Every change as soon as it is made. Newest, and sometimes broken.",
-                    _ => "Finished releases. The safest choice.",
-                },
-            ));
-        }
-        Err(error) => {
-            channel_block.rows.push(row("hint", &error));
-        }
-    }
-    channel_block.rows.push(Row {
-        kind: "leftbutton".into(),
-        id: "upd-channel-update".into(),
-        action: "Update bread apps now".into(),
-        ..Row::default()
-    });
-    p = p.push(channel_block);
-    p
+    // Firmware.svelte's second group stacks here too: the Hub renders the
+    // whole Firmware tab, Secure Boot card included.
+    p = p.push(secure_boot_block(
+        &crate::secureboot::get_secure_boot_status(),
+    ));
+    p.push(channel_block(
+        "upd-channel",
+        "upd-channel-update",
+        crate::updates::track(),
+    ))
 }
 
 fn disclosure_state() -> &'static Mutex<HashMap<String, bool>> {
@@ -7252,6 +7414,13 @@ fn updates_action(id: &str, action: &str) -> Result<(), String> {
     if id == "upd-fw-install" && action == "action" {
         return crate::updates::update("firmware", "");
     }
+    // device_firmware_block foot row: action is Check, secondary is Install.
+    if id == "upd-fw-foot" && action == "action" {
+        return crate::updates::firmware_refresh();
+    }
+    if id == "upd-fw-foot" && action == "secondary" {
+        return crate::updates::update("firmware", "");
+    }
     if id == "upd-channel" && action.starts_with("seg:") {
         let index = action
             .trim_start_matches("seg:")
@@ -7261,6 +7430,9 @@ fn updates_action(id: &str, action: &str) -> Result<(), String> {
     }
     if id == "upd-channel-update" && action == "action" {
         return crate::updates::update("bakery", "");
+    }
+    if id == "secureboot-enable" && action == "action" {
+        return crate::secureboot::enable_secure_boot();
     }
     if action == "action" && id.starts_with("upd-") && id != "upd-one-firmware" {
         if id == "upd-one-pacman" {
@@ -10748,73 +10920,14 @@ fn firmware_page(
         "Firmware",
         "Updates for the computer itself: the BIOS, camera, dock and other parts that support it.",
     );
-    let regular: Vec<&crate::updates::Firmware> = devices
-        .iter()
-        .filter(|device| !device.security_database)
-        .collect();
-    let databases: Vec<&crate::updates::Firmware> = devices
-        .iter()
-        .filter(|device| device.security_database)
-        .collect();
-    let mut block = group("Device firmware");
     // The shipping get_updatable_firmware returns an empty list on any
     // failure, so a failed check reads as "no parts" here too; fwupdmgr's
-    // raw JSON error must not be dumped into the page (BSET-135).
-    if regular.is_empty() {
-        block.rows.push(Row {
-            kind: "hint".into(),
-            id: "firmware-none".into(),
-            label: "No parts of this computer can update their firmware from here.".into(),
-            ..Row::default()
-        });
-    }
-    for device in regular {
-        block.rows.push(Row {
-            kind: "item".into(),
-            id: format!("firmware-{}", device.name),
-            label: device.name.clone(),
-            hint: format!("Version {}", device.version),
-            ..Row::default()
-        });
-    }
-    if !databases.is_empty() {
-        block.rows.push(Row {
-            kind: "hint".into(),
-            id: "firmware-databases".into(),
-            label: format!(
-                "{} secure boot certificate lists. Lists of trusted and revoked boot software; they update with the firmware.",
-                databases.len()
-            ),
-            ..Row::default()
-        });
-        for device in databases {
-            block.rows.push(Row {
-                kind: "value".into(),
-                id: format!("firmware-db-{}", device.name),
-                label: device.name.clone(),
-                value: device.version.clone(),
-                ..Row::default()
-            });
-        }
-    }
-    block.rows.push(Row {
-        kind: "line".into(),
-        id: "firmware-check".into(),
-        label: "Check for firmware updates".into(),
-        action: "Check".into(),
-        enabled: command_exists("fwupdmgr"),
-        ..Row::default()
-    });
-    if !devices.is_empty() {
-        block.rows.push(Row {
-            kind: "line".into(),
-            id: "firmware-install".into(),
-            label: "Install firmware updates".into(),
-            action: "Install".into(),
-            primary: true,
-            ..Row::default()
-        });
-    }
+    // raw JSON error must not be dumped into the page (BSET-135). The
+    // group itself is shared with the Updates page stacked section:
+    // hardware rows, the certificate-lists disclosure, and the foot row
+    // whose Install button is present only when devices are listed
+    // (Firmware.svelte:114-117; busy disabling is the spec actions lock).
+    let block = device_firmware_block(devices, "firmware", "firmware-databases", "firmware-foot");
     p = p.push(block);
     p.push(secure_boot_block(secure_boot))
 }
@@ -10868,49 +10981,19 @@ fn secure_boot_block(status: &crate::secureboot::SecureBootStatus) -> Block {
 }
 
 fn channel() -> Page {
-    let mut p = page(
+    let p = page(
         "channel",
         "System",
         "Update channel",
         "How new the bread apps you get are. Nothing changes until you update.",
     );
-    let current = crate::updates::track();
-    let options = vec!["Stable".into(), "Beta".into(), "Development".into()];
-    let selected = match current.as_deref() {
-        Ok("stable") => 0,
-        Ok("beta") => 1,
-        Ok("dev") => 2,
-        _ => -1,
-    };
-    let blurb = match selected {
-        1 => "Releases being tested before they become stable.",
-        2 => "Every change as soon as it is made. Newest, and sometimes broken.",
-        _ => "Finished releases. The safest choice.",
-    };
-    let mut block = group("Bread apps channel");
-    block.hint = current
-        .as_ref()
-        .map(|_| blurb.into())
-        .unwrap_or_else(|error| format!("Couldn't read the update channel: {error}"));
-    block.rows = vec![
-        Row {
-            kind: "seg".into(),
-            id: "channel".into(),
-            label: "Channel".into(),
-            options,
-            selected,
-            ..Row::default()
-        },
-        Row {
-            kind: "line".into(),
-            id: "channel-update".into(),
-            label: "Update bread apps now".into(),
-            action: "Update".into(),
-            enabled: command_exists("bakery"),
-            ..Row::default()
-        },
-    ];
-    p.push(block)
+    // Same block as the stacked Channel section on Updates (Channel.svelte
+    // is one tab component in both presentations): wide segmented row,
+    // per-channel explanatory line under it, Update bread apps now below.
+    // A failed track read keeps its longer standalone error wording.
+    let current = crate::updates::track()
+        .map_err(|error| format!("Couldn't read the update channel: {error}"));
+    p.push(channel_block("channel", "channel-update", current))
 }
 
 fn getapps_from(
@@ -12622,10 +12705,19 @@ fn dispatch_action(page: &str, block: usize, row: usize, action: &str, current: 
                 }
             }
             "firmware" => {
-                if id == "firmware-check" {
+                if id == "firmware-check" || (id == "firmware-foot" && action == "action") {
                     crate::updates::firmware_refresh().err()
-                } else if id == "firmware-install" {
+                } else if id == "firmware-install"
+                    || (id == "firmware-foot" && action == "secondary")
+                {
                     crate::updates::update("firmware", "").err()
+                } else if id == "firmware-databases" && action == "action" {
+                    let mut state = disclosure_state()
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner());
+                    let open = !*state.get(id.as_str()).unwrap_or(&false);
+                    state.insert(id.to_string(), open);
+                    None
                 } else if id == "secureboot-enable" && action == "action" {
                     crate::secureboot::enable_secure_boot().err()
                 } else {
@@ -18244,5 +18336,343 @@ mod sharing_tests {
         assert!(!crate::data::valid_hostname("bos\n-set-hostname evil"));
         assert!(!crate::data::valid_hostname("--help"));
         assert!(!crate::data::valid_hostname(&"a".repeat(65)));
+    }
+}
+
+#[cfg(test)]
+mod updates_storage_tests {
+    use super::*;
+
+    fn fw(name: &str, version: &str, security_database: bool) -> crate::updates::Firmware {
+        crate::updates::Firmware {
+            name: name.into(),
+            version: version.into(),
+            security_database,
+        }
+    }
+
+    #[test]
+    fn disk_hero_bar_and_warning_follow_the_svelte_threshold() {
+        const GIB: u64 = 1024 * 1024 * 1024;
+        // Storage.svelte:40-43: title, sub, bar fraction, and the warning
+        // inside the card only when used/total is strictly over 0.85.
+        let full = disk_hero("This computer", 100 * GIB, 90 * GIB, 10 * GIB);
+        assert_eq!(full.kind, "hero");
+        assert_eq!(full.tag, "disk");
+        assert_eq!(full.title, "10.0 GiB free");
+        assert_eq!(full.hint, "This computer · 90.0 GiB of 100.0 GiB used");
+        assert_eq!(full.amount, 90.0);
+        assert_eq!(
+            full.value,
+            "Getting full. Clearing the items below can help."
+        );
+        assert_eq!(full.arc, "", "no ring gauge on the disk card");
+
+        let edge = disk_hero("This computer", 100 * GIB, 85 * GIB, 15 * GIB);
+        assert_eq!(edge.amount, 85.0);
+        assert_eq!(edge.value, "", "exactly 85% is not over the threshold");
+
+        let roomy = disk_hero("/home/breadway", 100 * GIB, 50 * GIB, 50 * GIB);
+        assert_eq!(roomy.hint, "/home/breadway · 50.0 GiB of 100.0 GiB used");
+        assert_eq!(roomy.value, "");
+
+        let zero = disk_hero("This computer", 0, 0, 0);
+        assert_eq!(zero.amount, 0.0);
+        assert_eq!(zero.value, "");
+    }
+
+    #[test]
+    fn storage_size_formatting_matches_storage_svelte() {
+        assert_eq!(size(None), "Unavailable");
+        assert_eq!(
+            size(Some(1536 * 1024)),
+            "2 MiB",
+            "MiB rounds like toFixed(0)"
+        );
+        assert_eq!(size(Some(1024 * 1024)), "1 MiB");
+        assert_eq!(size(Some(1024 * 1024 * 1024)), "1.0 GiB");
+    }
+
+    #[test]
+    fn free_up_rows_match_the_svelte_hints_and_sub_lists() {
+        const GIB: u64 = 1024 * 1024 * 1024;
+        let rows = free_up_rows(
+            [Some(3 * GIB), Some(GIB + GIB / 2), Some(0)],
+            &Some(vec![("mozilla".into(), 2 * 1024 * 1024)]),
+            &Some(vec!["a".into(), "b".into()]),
+            &["b".into()],
+            7,
+        );
+        let by_id = |id: &str| rows.iter().find(|row| row.id == id).expect(id);
+        assert_eq!(
+            by_id("package-cache").hint,
+            "3.0 GiB · BOS keeps the last 3 versions of each package."
+        );
+        assert_eq!(by_id("package-cache").action, "Clean");
+        assert_eq!(
+            by_id("app-cache").hint,
+            "1.5 GiB · apps rebuild these when needed."
+        );
+        assert_eq!(by_id("app-cache").action, "Review");
+
+        let cache = by_id("cache:mozilla");
+        assert_eq!(cache.label, "mozilla");
+        assert_eq!(cache.hint, "2 MiB");
+        assert_eq!(cache.action, "Clean");
+        assert!(cache
+            .detail
+            .contains("Close the app first. It will rebuild its cache when needed."));
+        assert!(
+            rows.iter()
+                .any(|row| row.label == "Close an app before cleaning its cache."),
+            "the cache sub-list paragraph from Storage.svelte:53"
+        );
+        assert!(
+            rows.iter()
+                .all(|row| row.id != "cache-open" && row.label != "App cache folder"),
+            "Svelte has no App cache folder button"
+        );
+
+        let trash = by_id("trash");
+        assert_eq!(trash.hint, "0 MiB", "Trash is value-only, no suffix text");
+        assert!(!trash.enabled, "Empty is disabled when Trash is 0");
+        assert_eq!(trash.action, "Empty");
+
+        assert_eq!(
+            by_id("unused").hint,
+            "Installed to support apps that are gone now."
+        );
+        assert_eq!(by_id("unused").action, "Review");
+        assert!(!by_id("unused:a").checked);
+        assert!(by_id("unused:b").checked);
+        let remove = by_id("unused-remove:7");
+        assert!(remove.enabled);
+        assert_eq!(remove.action, "Remove 1 selected");
+        assert_eq!(
+            remove.detail,
+            "Remove these unused dependencies? b. Only the selected packages will be removed."
+        );
+
+        // Unmeasured state: no cache rows, no unused sub-list, Trash
+        // unknown (None) stays enabled as in Svelte (trash !== 0).
+        let bare = free_up_rows([None, None, None], &None, &None, &[], 0);
+        assert_eq!(bare.len(), 4, "the four Free up space rows only");
+        assert!(bare.iter().find(|row| row.id == "trash").unwrap().enabled);
+        assert_eq!(
+            bare[0].hint,
+            "Unavailable · BOS keeps the last 3 versions of each package."
+        );
+    }
+
+    #[test]
+    fn breakdown_rows_measure_only_until_measured() {
+        let unmeasured = breakdown_rows(None, Some(100));
+        assert_eq!(unmeasured.len(), 1);
+        assert_eq!(unmeasured[0].id, "breakdown");
+        assert_eq!(unmeasured[0].label, "Measure folders");
+        assert_eq!(unmeasured[0].hint, "Takes a moment on a full disk.");
+        assert_eq!(unmeasured[0].action, "Measure");
+
+        let measured = breakdown_rows(
+            Some([
+                ("System directories", Some(20 * 1024 * 1024)),
+                ("Your files", None),
+                ("System snapshots", Some(999)),
+            ]),
+            Some(100),
+        );
+        assert!(
+            measured.iter().all(|row| row.id != "breakdown"),
+            "no Measure row alongside measured entries"
+        );
+        assert_eq!(measured.len(), 4);
+        assert_eq!(measured[0].label, "System directories");
+        assert_eq!(measured[0].value, "20 MiB");
+        assert_eq!(measured[1].value, "Unavailable");
+        assert_eq!(
+            measured[2].value, "Shared with the system",
+            "snapshots over the disk used total show the shared note"
+        );
+        assert_eq!(
+            measured[3].label,
+            "Snapshots share space with the system, so these numbers overlap. Folders only the system can read aren't counted."
+        );
+    }
+
+    #[test]
+    fn storage_actions_are_bare_ghost_buttons_below_the_cards() {
+        let block = storage_actions_block();
+        assert_eq!(block.kind, "bare");
+        assert_eq!(block.rows.len(), 1);
+        let row = &block.rows[0];
+        assert_eq!(row.kind, "foot");
+        assert_eq!(row.id, "storage-actions");
+        assert_eq!(row.label, "Refresh");
+        assert_eq!(row.value, "Open your files");
+        assert_eq!(row.tag, "ghost");
+    }
+
+    #[test]
+    fn channel_block_selects_each_track_with_its_svelte_blurb() {
+        for (current, selected, blurb) in [
+            ("stable", 0, "Finished releases. The safest choice."),
+            (
+                "beta",
+                1,
+                "Releases being tested before they become stable.",
+            ),
+            (
+                "dev",
+                2,
+                "Every change as soon as it is made. Newest, and sometimes broken.",
+            ),
+        ] {
+            let block = channel_block("channel", "channel-update", Ok(current.into()));
+            assert_eq!(block.title, "Bread apps channel");
+            assert_eq!(
+                block.hint,
+                "How new the bread apps you get are. Nothing changes until you update."
+            );
+            let seg = &block.rows[0];
+            assert_eq!(seg.kind, "segrow", "{current}: segmented on its own row");
+            assert_eq!(seg.id, "channel");
+            assert_eq!(seg.options, ["Stable", "Beta", "Development"]);
+            assert_eq!(seg.selected, selected, "{current} selected");
+            assert_eq!(seg.label, "", "no Channel label beside the segments");
+            assert_eq!(block.rows[1].kind, "hint");
+            assert_eq!(block.rows[1].label, blurb, "{current} blurb");
+            let update = &block.rows[2];
+            assert_eq!(update.kind, "leftbutton");
+            assert_eq!(update.action, "Update bread apps now");
+            assert_eq!(update.tag, "solid", ".btn.small, not ghost");
+        }
+
+        // Unknown track strings (the Tauri parser returns the raw lowered
+        // value for an unrecognized "current track:" line): nothing
+        // selected, no blurb, matching BLURBS[current] ?? "".
+        let unknown = channel_block("channel", "channel-update", Ok("nightly".into()));
+        assert_eq!(unknown.rows[0].selected, -1);
+        assert_eq!(unknown.rows.len(), 2, "segrow plus the update button only");
+
+        let failed = channel_block(
+            "channel",
+            "channel-update",
+            Err("Couldn't read the update channel: boom".into()),
+        );
+        assert_eq!(failed.rows[0].kind, "hint");
+        assert_eq!(
+            failed.rows[0].label,
+            "Couldn't read the update channel: boom"
+        );
+    }
+
+    #[test]
+    fn device_firmware_block_groups_certificates_and_foot_buttons() {
+        let devices = vec![
+            fw("Hub", "88.16", false),
+            fw("KEK CA", "2023", true),
+            fw("Integrated Camera", "10.7", false),
+            fw("Option ROM UEFI CA", "2023", true),
+            fw("System Firmware", "1662189609", false),
+            fw("UEFI dbx", "0", true),
+            fw("Windows UEFI CA", "2023", true),
+        ];
+        let block =
+            device_firmware_block(&devices, "firmware", "firmware-databases", "firmware-foot");
+        let labels: Vec<&str> = block.rows.iter().map(|row| row.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            [
+                "Hub",
+                "Integrated Camera",
+                "System Firmware",
+                "Secure Boot certificate lists (4)",
+                "Check for firmware updates",
+            ],
+            "certificates are not main-list rows; count is the grouped entries"
+        );
+        assert_eq!(block.rows[0].hint, "Version 88.16");
+        assert_eq!(block.rows[2].hint, "Version 1662189609");
+        let disclosure = &block.rows[3];
+        assert_eq!(disclosure.kind, "disclosure");
+        assert_eq!(
+            disclosure.action, "Show",
+            "closed by default, as in Firmware.svelte"
+        );
+
+        let foot = block.rows.last().unwrap();
+        assert_eq!(foot.kind, "firmware-foot");
+        assert_eq!(foot.label, "Check for firmware updates");
+        assert_eq!(foot.value, "Install firmware updates");
+        assert!(foot.enabled && foot.secondary_enabled);
+
+        // Open disclosure: muted paragraph then certificate rows, each
+        // with the full Version text from Firmware.svelte.
+        disclosure_state()
+            .lock()
+            .unwrap()
+            .insert("test-fwdb".into(), true);
+        let open = device_firmware_block(&devices, "test", "test-fwdb", "test-foot");
+        disclosure_state().lock().unwrap().remove("test-fwdb");
+        let labels: Vec<&str> = open.rows.iter().map(|row| row.label.as_str()).collect();
+        assert_eq!(
+            labels[4],
+            "Lists of trusted and revoked boot software. They update together with the firmware."
+        );
+        assert_eq!(
+            &labels[5..9],
+            [
+                "KEK CA",
+                "Option ROM UEFI CA",
+                "UEFI dbx",
+                "Windows UEFI CA"
+            ]
+        );
+        assert_eq!(open.rows[5].hint, "Version 2023");
+
+        // No devices at all: Install is absent (Firmware.svelte renders it
+        // only when devices?.length), Check always present.
+        let empty = device_firmware_block(&[], "firmware", "firmware-databases", "firmware-foot");
+        assert_eq!(
+            empty.rows[0].label,
+            "No parts of this computer can update their firmware from here."
+        );
+        let foot = empty.rows.last().unwrap();
+        assert_eq!(foot.label, "Check for firmware updates");
+        assert_eq!(foot.value, "", "no Install button without devices");
+
+        // Certificates only: main list reads empty, but Install stays
+        // because devices?.length counts every listed device.
+        let certs_only = device_firmware_block(
+            &[fw("KEK CA", "2023", true)],
+            "firmware",
+            "firmware-databases",
+            "firmware-foot",
+        );
+        assert_eq!(
+            certs_only.rows[0].label,
+            "No parts of this computer can update their firmware from here."
+        );
+        assert_eq!(
+            certs_only.rows[1].label,
+            "Secure Boot certificate lists (1)"
+        );
+        assert_eq!(
+            certs_only.rows.last().unwrap().value,
+            "Install firmware updates"
+        );
+    }
+
+    #[test]
+    fn short_version_matches_firmware_device_list() {
+        assert_eq!(
+            short_version("0.9.1-dev.20261002094801+63126c4"),
+            "Version 0.9.1 (dev build)"
+        );
+        assert_eq!(short_version("1.2.3-beta.4"), "Version 1.2.3 (beta build)");
+        assert_eq!(short_version("2023"), "Version 2023");
+        assert_eq!(short_version("5L1QKXF7"), "Version 5");
+        assert_eq!(short_version("unknown"), "unknown");
+        assert_eq!(short_version(""), "");
     }
 }

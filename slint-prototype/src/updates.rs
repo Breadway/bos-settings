@@ -207,6 +207,74 @@ pub fn package_total(pacman: &[Pending], bakery: &[Pending]) -> usize {
 // The escaping strip lives in util; a second copy here could drift from it.
 use crate::util::strip_ansi;
 
+/// Port of is_security_database in src/src/commands/firmware.rs: the
+/// Secure Boot PK/KEK/db/dbx certificate lists, identified by device name
+/// or by fwupd plugin. Live fwupdmgr reports plugin names with underscores
+/// (uefi_kek, uefi_db, uefi_dbx) where the Tauri fixtures use hyphens, so
+/// the plugin is normalized before comparing; the categories are the same.
+fn is_security_database(name: &str, plugin: Option<&str>) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.contains("uefi dbx")
+        || lower.contains("uefi ca")
+        || lower.contains("kek ca")
+        || plugin.is_some_and(|plugin| {
+            let normalized = plugin.to_ascii_lowercase().replace('_', "-");
+            ["uefi-dbx", "uefi-kek", "uefi-db", "uefi-pk"].contains(&normalized.as_str())
+        })
+}
+
+/// The updatable devices from a fwupdmgr get-devices JSON response, in
+/// response order. Kept apart from running fwupdmgr so the grouping can be
+/// fixture-tested.
+fn parse_firmware_devices(root: &serde_json::Value) -> Vec<Firmware> {
+    let Some(devices) = root.get("Devices").and_then(|value| value.as_array()) else {
+        return Vec::new();
+    };
+    devices
+        .iter()
+        .filter(|device| {
+            device
+                .get("Flags")
+                .and_then(|flags| flags.as_array())
+                .map(|flags| flags.iter().any(|flag| flag.as_str() == Some("updatable")))
+                .unwrap_or(false)
+        })
+        .filter_map(|device| {
+            let name = device.get("Name")?.as_str()?;
+            Some(Firmware {
+                version: device
+                    .get("Version")
+                    .and_then(|value| value.as_str())
+                    .unwrap_or("unknown")
+                    .to_string(),
+                security_database: is_security_database(
+                    name,
+                    device.get("Plugin").and_then(|value| value.as_str()),
+                ),
+                name: name.to_string(),
+            })
+        })
+        .collect()
+}
+
+/// Split devices the way Firmware.svelte does: hardware rows on the main
+/// list, Secure Boot certificate lists in their own disclosure under the
+/// group. Order is preserved within each part (FirmwareDeviceList and the
+/// Firmware view filter, never sort), and the disclosure count is the
+/// number of grouped certificate entries.
+pub fn split_firmware(devices: &[Firmware]) -> (Vec<&Firmware>, Vec<&Firmware>) {
+    (
+        devices
+            .iter()
+            .filter(|device| !device.security_database)
+            .collect(),
+        devices
+            .iter()
+            .filter(|device| device.security_database)
+            .collect(),
+    )
+}
+
 pub fn firmware() -> Result<Vec<Firmware>, String> {
     let output = Command::new("fwupdmgr")
         .args(["get-devices", "--json"])
@@ -220,35 +288,14 @@ pub fn firmware() -> Result<Vec<Firmware>, String> {
     }
     let root: serde_json::Value = serde_json::from_slice(&output.stdout)
         .map_err(|error| format!("Could not read the firmware device list: {error}"))?;
-    let devices = root
+    if root
         .get("Devices")
         .and_then(|value| value.as_array())
-        .ok_or("Firmware response contained no device list")?;
-    Ok(devices
-        .iter()
-        .filter(|device| {
-            device
-                .get("Flags")
-                .and_then(|flags| flags.as_array())
-                .map(|flags| flags.iter().any(|flag| flag.as_str() == Some("updatable")))
-                .unwrap_or(false)
-        })
-        .filter_map(|device| {
-            let name = device.get("Name")?.as_str()?.to_string();
-            let lower = name.to_ascii_lowercase();
-            Some(Firmware {
-                version: device
-                    .get("Version")
-                    .and_then(|value| value.as_str())
-                    .unwrap_or("unknown")
-                    .to_string(),
-                security_database: lower.contains("dbx")
-                    || lower.contains("secure boot")
-                    || lower.contains("certificate"),
-                name,
-            })
-        })
-        .collect())
+        .is_none()
+    {
+        return Err("Firmware response contained no device list".into());
+    }
+    Ok(parse_firmware_devices(&root))
 }
 
 /// What an update runs, kept apart from running it so the arguments can be
@@ -468,17 +515,27 @@ pub fn track() -> Result<String, String> {
     Ok(parse_track(&body))
 }
 
+/// Port of parse_track_show in src/src/commands/channel.rs. Live bakery
+/// prints "Track  dev", which no exact-line check matches: the shipping
+/// app reaches "dev" through the substring fallback below, while the old
+/// Slint parser fell through to the "stable" default.
 fn parse_track(text: &str) -> String {
+    const TRACKS: [&str; 3] = ["stable", "beta", "dev"];
+    let text = strip_ansi(text);
     for line in text.lines() {
-        let line = line.trim().to_ascii_lowercase();
-        if let Some(rest) = line.strip_prefix("current track:") {
-            let track = rest.trim();
-            if ["stable", "beta", "dev"].contains(&track) {
-                return track.to_string();
-            }
+        let line = line.trim();
+        let lower = line.to_ascii_lowercase();
+        if let Some(rest) = lower.strip_prefix("current track:") {
+            return line[line.len() - rest.len()..].trim().to_ascii_lowercase();
         }
-        if ["stable", "beta", "dev"].contains(&line.as_str()) {
-            return line;
+        if TRACKS.contains(&line) {
+            return line.to_string();
+        }
+    }
+    let lower = text.to_ascii_lowercase();
+    for track in TRACKS {
+        if lower.contains(track) {
+            return track.to_string();
         }
     }
     "stable".into()
@@ -548,6 +605,114 @@ Would update  breadcast  1.2.3
     fn track_line_wins() {
         assert_eq!(parse_track("current track: dev\n"), "dev");
         assert_eq!(parse_track("beta"), "beta");
+    }
+
+    #[test]
+    fn track_parses_live_bakery_output() {
+        // `bakery track show` on the dev track prints exactly this; the
+        // shipping fallback finds "dev" as a substring (stable and beta do
+        // not appear in the text).
+        assert_eq!(parse_track("Track  dev\n"), "dev");
+        assert_eq!(parse_track("Track  beta\n"), "beta");
+        assert_eq!(parse_track("Track  stable\n"), "stable");
+        assert_eq!(parse_track("Current track: beta\n"), "beta");
+        // The substring fallback runs in stable, beta, dev order, matching
+        // parse_track_show in channel.rs.
+        assert_eq!(parse_track("was stable, now on dev\n"), "stable");
+        assert_eq!(parse_track("no track here\n"), "stable");
+    }
+
+    #[test]
+    fn security_database_classification_matches_the_tauri_command() {
+        for (name, plugin) in [
+            ("UEFI dbx", None),
+            ("UEFI dbx", Some("uefi_capsule")),
+            ("Microsoft UEFI CA", None),
+            ("KEK CA", Some("uefi_kek")),
+            ("Option ROM UEFI CA", Some("uefi_db")),
+            ("Windows UEFI CA", Some("uefi_db")),
+            ("Certificates", Some("uefi-kek")),
+            ("Platform Key", Some("uefi-pk")),
+            ("Secure Boot lists", Some("uefi-dbx")),
+        ] {
+            assert!(
+                is_security_database(name, plugin),
+                "{name} / {plugin:?} is a certificate database"
+            );
+        }
+        for (name, plugin) in [
+            ("System Firmware", Some("uefi_capsule")),
+            ("UEFI Device Firmware", Some("uefi_capsule")),
+            ("Hub", Some("genesys")),
+            ("Integrated Camera", Some("dfu")),
+            ("Secure Boot", Some("uefi_capsule")),
+        ] {
+            assert!(
+                !is_security_database(name, plugin),
+                "{name} / {plugin:?} is hardware, not a certificate list"
+            );
+        }
+    }
+
+    #[test]
+    fn firmware_grouping_keeps_hardware_on_main_list_and_certificates_at_count_four() {
+        // Live-shaped fwupdmgr output (names, plugins, versions trimmed to
+        // the updatable subset): two identical Hubs stay separate rows and
+        // order is response order within each group.
+        let root: serde_json::Value = serde_json::from_str(
+            r#"{"Devices":[
+                {"Name":"Hub","Plugin":"genesys","Version":"88.16","Flags":["updatable"]},
+                {"Name":"Hub","Plugin":"genesys","Version":"88.17","Flags":["updatable"]},
+                {"Name":"Integrated Camera","Plugin":"dfu","Version":"10.7","Flags":["updatable"]},
+                {"Name":"KEK CA","Plugin":"uefi_kek","Version":"2023","Flags":["updatable"]},
+                {"Name":"MZAL81T0HFLB-00BL2","Plugin":"nvme","Version":"5L1QKXF7","Flags":["updatable"]},
+                {"Name":"Option ROM UEFI CA","Plugin":"uefi_db","Version":"2023","Flags":["updatable"]},
+                {"Name":"System Firmware","Plugin":"uefi_capsule","Version":"1662189609","Flags":["updatable"]},
+                {"Name":"UEFI Device Firmware","Plugin":"uefi_capsule","Version":"16777219","Flags":["updatable"]},
+                {"Name":"UEFI Device Firmware","Plugin":"uefi_capsule","Flags":["updatable"]},
+                {"Name":"UEFI dbx","Plugin":"uefi_dbx","Version":"0","Flags":["updatable"]},
+                {"Name":"Windows UEFI CA","Plugin":"uefi_db","Version":"2023","Flags":["updatable"]},
+                {"Name":"Not updatable","Plugin":"uefi_dbx","Version":"1","Flags":[]}
+            ]}"#,
+        )
+        .unwrap();
+        let devices = parse_firmware_devices(&root);
+        assert_eq!(devices.len(), 11, "non-updatable devices are excluded");
+        let (regular, databases) = split_firmware(&devices);
+        fn names<'a>(group: &[&'a Firmware]) -> Vec<&'a str> {
+            group
+                .iter()
+                .map(|device| device.name.as_str())
+                .collect::<Vec<_>>()
+        }
+        assert_eq!(
+            names(&regular),
+            [
+                "Hub",
+                "Hub",
+                "Integrated Camera",
+                "MZAL81T0HFLB-00BL2",
+                "System Firmware",
+                "UEFI Device Firmware",
+                "UEFI Device Firmware",
+            ]
+        );
+        assert_eq!(
+            names(&databases),
+            [
+                "KEK CA",
+                "Option ROM UEFI CA",
+                "UEFI dbx",
+                "Windows UEFI CA"
+            ],
+            "the disclosure count is the grouped certificate entries"
+        );
+        assert_eq!(databases.len(), 4);
+        assert_eq!(regular[0].version, "88.16");
+        assert_eq!(
+            regular[6].version, "unknown",
+            "a missing Version reads as unknown, as in the Tauri command"
+        );
     }
 
     #[test]
