@@ -2,67 +2,107 @@
 //! page data.
 //!
 //! Home reads the same sources the shipping dashboard does (nmcli, bluetoothctl,
-//! upower, df, pacman). Appearance reads and writes `hypr/settings.json` with
-//! the same merge the Tauri command uses: only the keys this page owns are
-//! replaced, everything else in the file stays, and the previous file is kept
-//! as a sibling backup. A failed Hyprland reload is reported, not hidden.
+//! upower, df, pacman, bakery). Appearance reads and writes
+//! `hypr/settings.json` with the same merge the Tauri command uses: only the
+//! keys this page owns are replaced, everything else in the file stays, and the
+//! previous file is kept as a sibling backup. A failed Hyprland reload is
+//! reported, not hidden.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq)]
+pub struct ConnectedDevice {
+    pub name: String,
+    pub battery: Option<u32>,
+}
+
+/// Battery rows from the shipping `get_power_info` command, before the
+/// frontend derives its Home strings. `status` is the human label
+/// (`Fully charged`, `On battery`, ...), and the two time fields are only
+/// filled for the state where upower's estimate is meaningful.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct PowerState {
+    pub charge: Option<String>,
+    pub status: Option<String>,
+    pub time_remaining: Option<String>,
+    pub time_until_full: Option<String>,
+    pub health: Option<String>,
+    pub power_source: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Summary {
+    Battery { label: String, detail: String },
+    Device { name: String, detail: String },
+    Storage { detail: String, fraction: f32 },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct QuickTileData {
+    pub id: &'static str,
+    pub title: String,
+    pub detail: String,
+    pub glyph: &'static str,
+    pub on: bool,
+    pub enabled: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum BtStatus {
+    NoAdapter,
+    ServiceOff,
+    On,
+    Off,
+}
+
+struct Bluetooth {
+    status: BtStatus,
+    connected: Vec<ConnectedDevice>,
+    note: Option<String>,
+}
+
 pub struct Home {
     pub account_name: String,
     pub hostname: String,
     pub greeting: String,
     pub lede: String,
-    pub wifi_on: bool,
-    pub wifi_detail: String,
-    pub bluetooth_on: bool,
-    pub bluetooth_detail: String,
-    pub battery_percent: String,
-    pub battery_fraction: f32,
-    pub battery_detail: String,
-    pub updates: String,
-    pub update_count: usize,
-    pub storage_detail: String,
-    pub storage_used: f32,
+    pub tiles: Vec<QuickTileData>,
+    pub summaries: Vec<Summary>,
     pub notes: Vec<String>,
-    pub night_installed: bool,
-    pub night_on: bool,
-    pub dnd_on: bool,
-    pub dnd_detail: String,
-    pub power_mode: String,
-    pub power_mode_detail: String,
-    pub automatic_power: bool,
-    pub airplane_available: bool,
-    pub airplane_on: bool,
-    pub connected: String,
-    pub backup_ready: bool,
-    /// Package cache, app cache and Trash together, when they can be read.
     pub cache_bytes: Option<u64>,
+    pub update_count: usize,
+    pub update_error: bool,
+    pub backup_ready: bool,
+    pub wifi_on: bool,
+    pub bluetooth_on: bool,
+    pub automatic_power: bool,
+    pub power_mode: String,
+    pub power_profiles: Vec<String>,
+    pub airplane_on: bool,
 }
 
 pub fn load_home() -> Home {
     let account = account();
     let wifi = wifi();
     let bluetooth = bluetooth();
-    let battery = battery();
+    let power = load_power();
     let updates = updates();
-    let storage = storage();
+    let (storage, storage_note) = storage();
     let night = crate::nightlight::load();
     let night_installed = command_exists("hyprsunset");
-    let (dnd_on, dnd_detail) = notification_state();
-    let (power_mode, power_mode_detail, automatic_power) = power_state();
+    let dnd = notification_state();
+    let automatic_power = automatic_power();
+    let modes = power_modes();
     let (airplane_available, airplane_on) = airplane_state();
     let backup_ready = backup_repo().is_some();
     let mut notes = Vec::new();
-    notes.extend(wifi.note);
-    notes.extend(bluetooth.note);
+    notes.extend(wifi.note.clone());
+    notes.extend(bluetooth.note.clone());
     notes.extend(updates.note.clone());
-    notes.extend(storage.note.clone());
+    notes.extend(storage_note);
 
     let hour = local_hour();
     let greeting_word = if hour < 5 {
@@ -74,68 +114,339 @@ pub fn load_home() -> Home {
     } else {
         "Good evening"
     };
-    let mut lede_parts = Vec::new();
-    if let Some(ssid) = &wifi.ssid {
-        lede_parts.push(format!("On {ssid}"));
+    let person = account.display_name.trim();
+    let greeting = if person.is_empty() {
+        if hour < 5 {
+            "Still up?".to_string()
+        } else {
+            greeting_word.to_string()
+        }
+    } else if hour < 5 {
+        format!("Still up, {person}?")
     } else {
-        lede_parts.push("Your desktop at a glance".into());
-    }
-    if !battery.percent.is_empty() {
-        lede_parts.push(format!("battery {}", battery.percent));
-    }
-    if !battery.detail.is_empty() {
-        lede_parts.push(battery.detail.clone());
-    }
+        format!("{greeting_word}, {person}")
+    };
+
+    let connected_names: Vec<String> = bluetooth
+        .connected
+        .iter()
+        .map(|device| device.name.clone())
+        .collect();
+    let lede = build_lede(wifi.ssid.as_deref(), &power, &connected_names);
+    let summaries = summary_inventory(&power, &bluetooth.connected, storage.as_ref());
+
+    let bt_on = matches!(bluetooth.status, BtStatus::On);
+    let bt_detail = match bluetooth.status {
+        BtStatus::On if connected_names.is_empty() => "On".to_string(),
+        BtStatus::On => connected_names.join(", "),
+        BtStatus::Off => "Off".to_string(),
+        BtStatus::ServiceOff => "Service off".to_string(),
+        BtStatus::NoAdapter => "No adapter".to_string(),
+    };
+    let bt_enabled = matches!(bluetooth.status, BtStatus::On | BtStatus::Off);
+
+    let night_detail = if night_installed {
+        if night.enabled {
+            "On"
+        } else {
+            "Off"
+        }
+    } else {
+        "Not installed"
+    };
+    let (dnd_on, dnd_detail, dnd_enabled) = match &dnd {
+        Some((on, detail)) => (*on, detail.clone(), true),
+        None => (false, "Not available".to_string(), false),
+    };
+    let mode_detail = match modes.current.as_str() {
+        "power-saver" => "Battery saver".to_string(),
+        "balanced" => "Balanced".to_string(),
+        "performance" => "Performance".to_string(),
+        _ if modes.tlp_setup_available => "Set up in Power".to_string(),
+        _ => "Not available".to_string(),
+    };
+    let power_title = if automatic_power {
+        "Power mode · Auto".to_string()
+    } else {
+        "Power mode".to_string()
+    };
+    let power_on = !modes.current.is_empty();
+    let power_enabled =
+        !automatic_power && (!modes.profiles.is_empty() || modes.tlp_setup_available);
+    let plane_detail = if airplane_available {
+        if airplane_on {
+            "Radios off"
+        } else {
+            "Off"
+        }
+    } else {
+        "No radios found"
+    };
+    let tiles = vec![
+        QuickTileData {
+            id: "wifi",
+            title: "Wi-Fi".to_string(),
+            detail: wifi.detail.clone(),
+            glyph: "wifi",
+            on: wifi.on,
+            enabled: wifi.available,
+        },
+        QuickTileData {
+            id: "bluetooth",
+            title: "Bluetooth".to_string(),
+            detail: bt_detail,
+            glyph: "bluetooth",
+            on: bt_on,
+            enabled: bt_enabled,
+        },
+        QuickTileData {
+            id: "night",
+            title: "Night light".to_string(),
+            detail: night_detail.to_string(),
+            glyph: "moon",
+            on: night.enabled,
+            enabled: night_installed,
+        },
+        QuickTileData {
+            id: "dnd",
+            title: "Do not disturb".to_string(),
+            detail: dnd_detail,
+            glyph: "bell",
+            on: dnd_on,
+            enabled: dnd_enabled,
+        },
+        QuickTileData {
+            id: "power",
+            title: power_title,
+            detail: mode_detail,
+            glyph: "zap",
+            on: power_on,
+            enabled: power_enabled,
+        },
+        QuickTileData {
+            id: "plane",
+            title: "Airplane mode".to_string(),
+            detail: plane_detail.to_string(),
+            glyph: "plane",
+            on: airplane_on,
+            enabled: airplane_available,
+        },
+    ];
+
     Home {
-        greeting: format!("{greeting_word}, {}", account.display_name),
-        lede: lede_parts.join(" · ") + ".",
+        greeting,
+        lede,
         account_name: account.display_name,
         hostname: if account.hostname.is_empty() {
             "Bread OS".into()
         } else {
             format!("{} · Bread OS", account.hostname)
         },
-        wifi_on: wifi.on,
-        wifi_detail: wifi.detail,
-        bluetooth_on: bluetooth.on,
-        bluetooth_detail: bluetooth.detail,
-        battery_percent: battery.percent,
-        battery_fraction: battery.fraction,
-        battery_detail: battery.detail,
-        updates: updates.summary,
-        update_count: updates.count,
-        storage_detail: storage.detail,
-        storage_used: storage.fraction,
+        tiles,
+        summaries,
         notes,
-        night_installed,
-        night_on: night.enabled,
-        dnd_on,
-        dnd_detail,
-        power_mode,
-        power_mode_detail,
-        automatic_power,
-        airplane_available,
-        airplane_on,
-        connected: bluetooth.connected.join(", "),
+        cache_bytes: cache_bytes(),
+        update_count: updates.count,
+        update_error: updates.error,
         backup_ready,
-        cache_bytes: {
-            let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
-            let package =
-                crate::pagedata::dir_size(&std::path::PathBuf::from("/var/cache/pacman/pkg"));
-            let app = home
-                .as_ref()
-                .and_then(|home| crate::pagedata::dir_size(&home.join(".cache")));
-            let trash = home
-                .as_ref()
-                .and_then(|home| crate::pagedata::dir_size(&home.join(".local/share/Trash")));
-            match (package, app, trash) {
-                (None, None, None) => None,
-                (package, app, trash) => {
-                    Some(package.unwrap_or(0) + app.unwrap_or(0) + trash.unwrap_or(0))
-                }
-            }
-        },
+        wifi_on: wifi.on,
+        bluetooth_on: bt_on,
+        automatic_power,
+        power_mode: modes.current,
+        power_profiles: modes.profiles,
+        airplane_on,
     }
+}
+
+/// The Home lede, mirroring Home.svelte line 89:
+/// base (SSID or desktop), ` · battery <charge>`, `, <note>`, ` · <names>
+/// connected`, then a period. The note prefers the discharging estimate, then
+/// the charging estimate, then the lowercased battery state label.
+pub fn build_lede(ssid: Option<&str>, power: &PowerState, connected: &[String]) -> String {
+    let mut text = match ssid.filter(|value| !value.is_empty()) {
+        Some(ssid) => format!("On {ssid}"),
+        None => "Your desktop at a glance".to_string(),
+    };
+    if let Some(charge) = &power.charge {
+        text.push_str(&format!(" · battery {charge}"));
+    }
+    let note = battery_note(power);
+    if !note.is_empty() {
+        text.push_str(&format!(", {note}"));
+    }
+    if !connected.is_empty() {
+        text.push_str(&format!(" · {} connected", connected.join(", ")));
+    }
+    text.push('.');
+    text
+}
+
+pub fn battery_note(power: &PowerState) -> String {
+    if let Some(time) = &power.time_remaining {
+        format!("about {time} left")
+    } else if let Some(time) = &power.time_until_full {
+        format!("charging, full in {time}")
+    } else if let Some(status) = &power.status {
+        status.to_lowercase()
+    } else {
+        String::new()
+    }
+}
+
+/// The Battery summary card's small line, mirroring Home.svelte line 104.
+pub fn battery_sublabel(power: &PowerState) -> String {
+    let state = if let Some(time) = &power.time_remaining {
+        format!("{time} left")
+    } else if let Some(time) = &power.time_until_full {
+        format!("Full in {time}")
+    } else if let Some(status) = &power.status {
+        status.clone()
+    } else {
+        power.power_source.clone()
+    };
+    let health = power
+        .health
+        .clone()
+        .unwrap_or_else(|| "Health unavailable".to_string());
+    format!("{state} · {health}")
+}
+
+pub fn battery_ring_label(power: &PowerState) -> String {
+    power.charge.clone().unwrap_or_else(|| "AC".to_string())
+}
+
+pub fn device_detail(device: &ConnectedDevice) -> String {
+    match device.battery {
+        Some(percent) => format!("Connected · {percent}% battery"),
+        None => "Connected".to_string(),
+    }
+}
+
+fn summary_inventory(
+    power: &PowerState,
+    connected: &[ConnectedDevice],
+    storage: Option<&Storage>,
+) -> Vec<Summary> {
+    let mut cards = vec![Summary::Battery {
+        label: battery_ring_label(power),
+        detail: battery_sublabel(power),
+    }];
+    for device in connected {
+        cards.push(Summary::Device {
+            name: device.name.clone(),
+            detail: device_detail(device),
+        });
+    }
+    if let Some(storage) = storage {
+        cards.push(Summary::Storage {
+            detail: storage.detail.clone(),
+            fraction: storage.fraction,
+        });
+    }
+    cards
+}
+
+/// `battery_state_label` from src/src/commands/power.rs.
+pub fn battery_state_label(state: &str) -> &str {
+    match state {
+        "charging" => "Charging",
+        "discharging" => "On battery",
+        "fully-charged" => "Fully charged",
+        "pending-charge" => "Plugged in, not charging",
+        "pending-discharge" => "About to discharge",
+        "empty" => "Empty",
+        other => other,
+    }
+}
+
+/// Build the power state the way `get_power_info` does: upower only (no sysfs
+/// fallback), with time estimates restricted to the matching battery state.
+pub fn parse_power_info(battery: Option<&str>, ac: Option<&str>) -> PowerState {
+    let state = battery
+        .and_then(|text| upower_field(text, "state"))
+        .unwrap_or_default();
+    let status = if state.is_empty() {
+        None
+    } else {
+        Some(battery_state_label(&state).to_string())
+    };
+    let charge = battery.and_then(|text| upower_field(text, "percentage"));
+    let time_remaining = if matches!(state.as_str(), "discharging" | "pending-discharge") {
+        battery.and_then(|text| upower_field(text, "time to empty"))
+    } else {
+        None
+    };
+    let time_until_full = if state == "charging" {
+        battery.and_then(|text| upower_field(text, "time to full"))
+    } else {
+        None
+    };
+    let health = battery.and_then(|text| {
+        let full = upower_field(text, "energy-full");
+        let design = upower_field(text, "energy-full-design");
+        battery_health(full.as_deref(), design.as_deref())
+    });
+    let power_source = match ac {
+        Some(text) => match upower_field(text, "online") {
+            Some(value) if value == "yes" => "AC power".to_string(),
+            Some(_) => "Battery".to_string(),
+            None => "Unknown".to_string(),
+        },
+        None => "Unknown".to_string(),
+    };
+    PowerState {
+        charge,
+        status,
+        time_remaining,
+        time_until_full,
+        health,
+        power_source,
+    }
+}
+
+fn battery_health(full: Option<&str>, design: Option<&str>) -> Option<String> {
+    let full: f64 = full?.split_whitespace().next()?.parse().ok()?;
+    let design: f64 = design?.split_whitespace().next()?.parse().ok()?;
+    (design > 0.0).then(|| format!("{:.0}% of design capacity", full / design * 100.0))
+}
+
+fn upower_field(text: &str, name: &str) -> Option<String> {
+    text.lines()
+        .find_map(|line| {
+            let (key, value) = line.split_once(':')?;
+            (key.trim() == name).then(|| value.trim().to_string())
+        })
+        .filter(|value| !value.is_empty())
+}
+
+fn upower_devices() -> Option<Vec<String>> {
+    let out = Command::new("upower").arg("-e").output().ok()?;
+    Some(
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .map(str::to_string)
+            .collect(),
+    )
+}
+
+fn upower_device_info(path: &str) -> Option<String> {
+    let out = Command::new("upower").args(["-i", path]).output().ok()?;
+    Some(String::from_utf8_lossy(&out.stdout).to_string())
+}
+
+fn load_power() -> PowerState {
+    let devices = upower_devices().unwrap_or_default();
+    let bat = devices
+        .iter()
+        .find(|line| line.to_lowercase().contains("bat"))
+        .cloned();
+    let ac = devices
+        .iter()
+        .find(|line| line.to_lowercase().contains("ac"))
+        .cloned();
+    let battery_text = bat.and_then(|path| upower_device_info(&path));
+    let ac_text = ac.and_then(|path| upower_device_info(&path));
+    parse_power_info(battery_text.as_deref(), ac_text.as_deref())
 }
 
 struct Account {
@@ -172,6 +483,7 @@ struct Wifi {
     on: bool,
     ssid: Option<String>,
     detail: String,
+    available: bool,
     note: Option<String>,
 }
 
@@ -182,6 +494,7 @@ fn wifi() -> Wifi {
             on: false,
             ssid: None,
             detail: "Unavailable".into(),
+            available: false,
             note: Some("Wi-Fi: nmcli is not installed.".into()),
         };
     };
@@ -219,206 +532,172 @@ fn wifi() -> Wifi {
         on,
         detail,
         ssid,
+        available: true,
         note: None,
     }
 }
 
-struct Bluetooth {
-    on: bool,
-    detail: String,
-    note: Option<String>,
-    connected: Vec<String>,
+fn bluetooth_adapter_present() -> bool {
+    std::fs::read_dir("/sys/class/bluetooth")
+        .map(|mut entries| {
+            entries.any(|entry| {
+                entry
+                    .map(|entry| entry.file_name().to_string_lossy().starts_with("hci"))
+                    .unwrap_or(false)
+            })
+        })
+        .unwrap_or(false)
+}
+
+fn parse_controller_show(text: &str) -> Option<bool> {
+    if !text.trim_start().starts_with("Controller") {
+        return None;
+    }
+    Some(text.lines().any(|line| line.trim() == "Powered: yes"))
+}
+
+fn classify_bluetooth(powered: Option<bool>, adapter: bool) -> BtStatus {
+    match powered {
+        Some(true) => BtStatus::On,
+        Some(false) => BtStatus::Off,
+        None if adapter => BtStatus::ServiceOff,
+        None => BtStatus::NoAdapter,
+    }
+}
+
+fn parse_device_lines(text: &str) -> Vec<(String, String)> {
+    text.lines()
+        .filter_map(|line| {
+            let rest = line.strip_prefix("Device ")?;
+            let (address, name) = rest.split_once(' ')?;
+            let address = address.trim();
+            let name = name.trim();
+            (!address.is_empty() && !name.is_empty())
+                .then(|| (address.to_string(), name.to_string()))
+        })
+        .collect()
+}
+
+fn parse_bt_battery(info: &str) -> Option<u32> {
+    let line = info
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("Battery Percentage:"))?;
+    let (_, value) = line.split_once('(')?;
+    value
+        .trim()
+        .trim_end_matches(')')
+        .parse::<u32>()
+        .ok()
+        .filter(|percent| *percent <= 100)
+}
+
+fn connected_devices() -> Vec<ConnectedDevice> {
+    let Ok(connected_out) = Command::new("bluetoothctl")
+        .args(["devices", "Connected"])
+        .output()
+    else {
+        return Vec::new();
+    };
+    let connected_addresses: Vec<String> =
+        parse_device_lines(&String::from_utf8_lossy(&connected_out.stdout))
+            .into_iter()
+            .map(|(address, _)| address)
+            .collect();
+    if connected_addresses.is_empty() {
+        return Vec::new();
+    }
+    let Ok(paired_out) = Command::new("bluetoothctl")
+        .args(["devices", "Paired"])
+        .output()
+    else {
+        return Vec::new();
+    };
+    parse_device_lines(&String::from_utf8_lossy(&paired_out.stdout))
+        .into_iter()
+        .filter(|(address, _)| connected_addresses.contains(address))
+        .map(|(address, name)| {
+            let battery = Command::new("bluetoothctl")
+                .args(["info", &address])
+                .output()
+                .ok()
+                .filter(|out| out.status.success())
+                .and_then(|out| parse_bt_battery(&String::from_utf8_lossy(&out.stdout)));
+            ConnectedDevice { name, battery }
+        })
+        .collect()
 }
 
 fn bluetooth() -> Bluetooth {
-    let Ok(out) = Command::new("bluetoothctl").args(["show"]).output() else {
-        return Bluetooth {
-            on: false,
-            detail: "Unavailable".into(),
-            note: Some("Bluetooth: bluetoothctl is not installed.".into()),
-            connected: Vec::new(),
-        };
+    let service_active = Command::new("systemctl")
+        .args(["is-active", "--quiet", "bluetooth.service"])
+        .status()
+        .is_ok_and(|status| status.success());
+    let mut note = None;
+    let powered = if service_active {
+        match Command::new("bluetoothctl").args(["show"]).output() {
+            Ok(out) if out.status.success() => {
+                parse_controller_show(&String::from_utf8_lossy(&out.stdout))
+            }
+            Ok(_) => None,
+            Err(_) => {
+                note = Some("Bluetooth: bluetoothctl is not installed.".into());
+                None
+            }
+        }
+    } else {
+        None
     };
-    let text = String::from_utf8_lossy(&out.stdout);
-    if !out.status.success() || !text.trim_start().starts_with("Controller") {
-        return Bluetooth {
-            on: false,
-            detail: "No adapter".into(),
-            note: None,
-            connected: Vec::new(),
-        };
-    }
-    let on = text.lines().any(|l| l.trim() == "Powered: yes");
-    let connected = if on {
-        Command::new("bluetoothctl")
-            .args(["devices", "Connected"])
-            .output()
-            .ok()
-            .map(|o| {
-                String::from_utf8_lossy(&o.stdout)
-                    .lines()
-                    .filter_map(|l| {
-                        l.strip_prefix("Device ")
-                            .and_then(|r| r.split_once(' '))
-                            .map(|(_, name)| name.trim().to_string())
-                    })
-                    .filter(|n| !n.is_empty())
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default()
+    let status = classify_bluetooth(powered, bluetooth_adapter_present());
+    let connected = if matches!(status, BtStatus::On) {
+        connected_devices()
     } else {
         Vec::new()
     };
-    let detail = if !on {
-        "Off".into()
-    } else if connected.is_empty() {
-        "On".into()
-    } else {
-        connected.join(", ")
-    };
     Bluetooth {
-        on,
-        detail,
-        note: None,
+        status,
         connected,
-    }
-}
-
-pub struct Battery {
-    pub percent: String,
-    pub fraction: f32,
-    pub detail: String,
-}
-
-fn battery() -> Battery {
-    battery_upower().unwrap_or_else(battery_sysfs)
-}
-
-fn battery_upower() -> Option<Battery> {
-    let out = Command::new("upower").args(["-e"]).output().ok()?;
-    let path = String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .find(|l| l.contains("battery_"))
-        .unwrap_or("")
-        .trim()
-        .to_string();
-    if path.is_empty() {
-        return None;
-    }
-    let info = Command::new("upower").args(["-i", &path]).output().ok()?;
-    if !info.status.success() {
-        return None;
-    }
-    let text = String::from_utf8_lossy(&info.stdout);
-    let field = |name: &str| {
-        text.lines().find_map(|line| {
-            let (key, value) = line.split_once(':')?;
-            (key.trim() == name).then(|| value.trim().to_string())
-        })
-    };
-    let percent_raw = field("percentage")?;
-    let fraction = percent_raw
-        .trim_end_matches('%')
-        .trim()
-        .parse::<f32>()
-        .unwrap_or(0.0)
-        / 100.0;
-    let percent = format!("{}%", percent_raw.trim_end_matches('%').trim());
-    let time = field("time to empty").filter(|s| !s.is_empty());
-    let state = field("state").unwrap_or_default();
-    let detail = if let Some(time) = time {
-        format!("about {time} left")
-    } else if state == "charging" {
-        "Charging".into()
-    } else {
-        String::new()
-    };
-    Some(Battery {
-        percent,
-        fraction,
-        detail,
-    })
-}
-
-fn battery_sysfs() -> Battery {
-    let Ok(entries) = std::fs::read_dir("/sys/class/power_supply") else {
-        return Battery {
-            percent: String::new(),
-            fraction: 0.0,
-            detail: String::new(),
-        };
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let kind = std::fs::read_to_string(path.join("type")).unwrap_or_default();
-        if !kind.to_ascii_lowercase().contains("battery") {
-            continue;
-        }
-        if let Ok(cap) = std::fs::read_to_string(path.join("capacity")) {
-            let cap = cap.trim();
-            if !cap.is_empty() {
-                return Battery {
-                    percent: format!("{cap}%"),
-                    fraction: cap.parse::<f32>().unwrap_or(0.0) / 100.0,
-                    detail: String::new(),
-                };
-            }
-        }
-    }
-    Battery {
-        percent: String::new(),
-        fraction: 0.0,
-        detail: String::new(),
+        note,
     }
 }
 
 struct Updates {
-    summary: String,
     count: usize,
+    error: bool,
     note: Option<String>,
 }
 
 fn updates() -> Updates {
-    match Command::new("pacman").args(["-Qu"]).output() {
-        Ok(out) => {
-            let empty_ok =
-                out.status.success() || (out.status.code() == Some(1) && out.stderr.is_empty());
-            if !empty_ok {
-                return Updates {
-                    summary: "Couldn't check".into(),
-                    count: 0,
-                    note: Some("Updates: pacman -Qu failed.".into()),
-                };
-            }
-            let count = String::from_utf8_lossy(&out.stdout)
-                .lines()
-                .filter(|l| !l.trim().is_empty())
-                .count();
-            Updates {
-                summary: if count == 0 {
-                    "Nothing waiting".into()
-                } else {
-                    format!("{count} system updates")
-                },
-                count,
-                note: None,
-            }
+    let pacman = crate::updates::pacman_updates();
+    let bakery = crate::updates::bakery_updates();
+    let mut notes = Vec::new();
+    let pacman_list = match pacman {
+        Ok(list) => list,
+        Err(error) => {
+            notes.push(format!("Updates: {error}"));
+            Vec::new()
         }
-        Err(_) => Updates {
-            summary: "Not checked".into(),
-            count: 0,
-            note: Some("Updates: pacman is not installed (this host is not Arch).".into()),
-        },
+    };
+    let bakery_list = match bakery {
+        Ok(list) => list,
+        Err(error) => {
+            notes.push(format!("Updates: {error}"));
+            Vec::new()
+        }
+    };
+    let count = crate::updates::package_total(&pacman_list, &bakery_list);
+    Updates {
+        count,
+        error: !notes.is_empty(),
+        note: (!notes.is_empty()).then(|| notes.join(" ")),
     }
 }
 
 struct Storage {
     detail: String,
     fraction: f32,
-    note: Option<String>,
 }
 
-fn storage() -> Storage {
+fn storage() -> (Option<Storage>, Option<String>) {
     match Command::new("df")
         .args(["-B1", "--output=size,used,avail", "/"])
         .output()
@@ -433,21 +712,19 @@ fn storage() -> Storage {
                 .collect();
             let total: u64 = fields.first().and_then(|s| s.parse().ok()).unwrap_or(0);
             let used: u64 = fields.get(1).and_then(|s| s.parse().ok()).unwrap_or(0);
-            Storage {
-                detail: format!("{} of {} used", gib(used), gib(total)),
-                fraction: if total == 0 {
-                    0.0
-                } else {
-                    used as f32 / total as f32
-                },
-                note: None,
-            }
+            (
+                Some(Storage {
+                    detail: format!("{} of {} used", gib(used), gib(total)),
+                    fraction: if total == 0 {
+                        0.0
+                    } else {
+                        used as f32 / total as f32
+                    },
+                }),
+                None,
+            )
         }
-        _ => Storage {
-            detail: String::new(),
-            fraction: 0.0,
-            note: Some("Storage: df failed.".into()),
-        },
+        _ => (None, Some("Storage: df failed.".into())),
     }
 }
 
@@ -462,10 +739,8 @@ pub fn command_exists(name: &str) -> bool {
         .is_ok_and(|status| status.success())
 }
 
-fn notification_state() -> (bool, String) {
-    let Ok(prefs) = crate::notifications::load() else {
-        return (false, "Not available".into());
-    };
+fn notification_state() -> Option<(bool, String)> {
+    let prefs = crate::notifications::load().ok()?;
     let effective = prefs
         .get("effective_dnd")
         .and_then(serde_json::Value::as_bool)
@@ -475,7 +750,7 @@ fn notification_state() -> (bool, String) {
         .get("schedule")
         .and_then(serde_json::Value::as_bool)
         .unwrap_or(false);
-    (
+    Some((
         effective,
         if effective {
             "On".into()
@@ -484,32 +759,73 @@ fn notification_state() -> (bool, String) {
         } else {
             "Off".into()
         },
-    )
+    ))
 }
 
-fn power_state() -> (String, String, bool) {
-    let read = |program: &str| {
-        Command::new(program)
-            .arg("get")
-            .output()
-            .ok()
-            .filter(|out| out.status.success())
-            .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
-    };
-    let current = read("powerprofilesctl")
-        .or_else(|| read("tlpctl"))
-        .unwrap_or_default();
-    let detail = match current.as_str() {
-        "power-saver" => "Battery saver",
-        "balanced" => "Balanced",
-        "performance" => "Performance",
-        _ => "Not available",
-    };
-    let automatic = Command::new("systemctl")
+/// Toggle Do Not Disturb like Home.svelte does: turning it off also clears the
+/// schedule flag, so an enabled schedule cannot keep effective_dnd on.
+pub fn toggle_dnd() -> Result<(), String> {
+    let mut prefs = crate::notifications::load()?;
+    let object = prefs
+        .as_object_mut()
+        .ok_or("notification settings must be an object")?;
+    let was_on = object
+        .get("effective_dnd")
+        .and_then(serde_json::Value::as_bool)
+        .or_else(|| object.get("dnd").and_then(serde_json::Value::as_bool))
+        .unwrap_or(false);
+    object.insert("dnd".into(), serde_json::Value::Bool(!was_on));
+    if was_on {
+        object.insert("schedule".into(), serde_json::Value::Bool(false));
+    }
+    crate::notifications::save(&prefs)
+}
+
+struct PowerModes {
+    backend: String,
+    current: String,
+    profiles: Vec<String>,
+    tlp_setup_available: bool,
+}
+
+fn command_text(program: &str, args: &[&str]) -> Option<String> {
+    let out = Command::new(program).args(args).output().ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+fn power_modes() -> PowerModes {
+    for backend in ["powerprofilesctl", "tlpctl"] {
+        if let Some(list) = command_text(backend, &["list"]) {
+            let profiles = ["power-saver", "balanced", "performance"]
+                .into_iter()
+                .filter(|profile| list.contains(profile))
+                .map(str::to_string)
+                .collect::<Vec<_>>();
+            if !profiles.is_empty() {
+                return PowerModes {
+                    backend: backend.to_string(),
+                    current: command_text(backend, &["get"]).unwrap_or_default(),
+                    profiles,
+                    tlp_setup_available: false,
+                };
+            }
+        }
+    }
+    PowerModes {
+        backend: String::new(),
+        current: String::new(),
+        profiles: Vec::new(),
+        tlp_setup_available: command_exists("tlp") && !command_exists("tlpctl"),
+    }
+}
+
+fn automatic_power() -> bool {
+    Command::new("systemctl")
         .args(["is-enabled", "bos-settings-power-auto.timer"])
         .output()
-        .is_ok_and(|out| out.status.success());
-    (current, detail.into(), automatic)
+        .is_ok_and(|out| out.status.success())
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -566,19 +882,6 @@ fn block_radios(blocked: bool, ids: &[u32]) -> Result<(), String> {
     Ok(())
 }
 
-pub fn restore_radios(radios: &[Radio]) -> Result<(), String> {
-    let current = radio_states()?;
-    for radio in radios {
-        if current
-            .iter()
-            .any(|entry| entry.id == radio.id && entry.kind == radio.kind)
-        {
-            block_radios(radio.blocked, &[radio.id])?;
-        }
-    }
-    Ok(())
-}
-
 fn airplane_state() -> (bool, bool) {
     let Ok(radios) = radio_states() else {
         return (false, false);
@@ -586,12 +889,7 @@ fn airplane_state() -> (bool, bool) {
     if radios.is_empty() {
         return (false, false);
     }
-    (
-        true,
-        radios
-            .iter()
-            .all(|radio| radio.blocked || radio.hardware_blocked),
-    )
+    (true, radios.iter().all(|radio| radio.blocked))
 }
 
 pub fn backup_repo() -> Option<String> {
@@ -634,12 +932,11 @@ pub fn set_bluetooth_power(on: bool) -> Result<(), String> {
 }
 
 pub fn set_power_mode(profile: &str) -> Result<(), String> {
-    let program = if command_exists("powerprofilesctl") {
-        "powerprofilesctl"
-    } else {
-        "tlpctl"
-    };
-    let out = Command::new(program)
+    let modes = power_modes();
+    if modes.backend.is_empty() || !modes.profiles.iter().any(|item| item == profile) {
+        return Err("This power profile is not available".into());
+    }
+    let out = Command::new(&modes.backend)
         .args(["set", profile])
         .output()
         .map_err(|error| error.to_string())?;
@@ -650,36 +947,51 @@ pub fn set_power_mode(profile: &str) -> Result<(), String> {
     }
 }
 
-fn airplane_snapshot() -> &'static std::sync::Mutex<Option<Vec<Radio>>> {
-    static SNAPSHOT: std::sync::OnceLock<std::sync::Mutex<Option<Vec<Radio>>>> =
-        std::sync::OnceLock::new();
-    SNAPSHOT.get_or_init(|| std::sync::Mutex::new(None))
-}
-
 pub fn set_airplane(enabled: bool) -> Result<(), String> {
     let radios = radio_states()?;
     let ids: Vec<u32> = radios.iter().map(|radio| radio.id).collect();
     if ids.is_empty() {
         return Err("No wireless radios found".into());
     }
-    if enabled {
-        // Remember which radios were already off, so turning airplane mode
-        // back off leaves those off rather than switching them on (the same
-        // restore the shipping dashboard does).
-        *airplane_snapshot()
-            .lock()
-            .unwrap_or_else(|error| error.into_inner()) = Some(radios);
-        return block_radios(true, &ids);
+    block_radios(enabled, &ids)
+}
+
+fn cache_bytes() -> Option<u64> {
+    let package = dir_size_allocated(Path::new("/var/cache/pacman/pkg"));
+    let app = absolute_env("XDG_CACHE_HOME")
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))
+        .and_then(|path| dir_size_allocated(&path));
+    let trash = absolute_env("XDG_DATA_HOME")
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")))
+        .and_then(|path| dir_size_allocated(&path.join("Trash")));
+    match (package, app, trash) {
+        (None, None, None) => None,
+        (package, app, trash) => Some(package.unwrap_or(0) + app.unwrap_or(0) + trash.unwrap_or(0)),
     }
-    block_radios(false, &ids)?;
-    let saved = airplane_snapshot()
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .take();
-    if let Some(saved) = saved {
-        restore_radios(&saved)?;
+}
+
+fn absolute_env(name: &str) -> Option<PathBuf> {
+    std::env::var_os(name)
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+}
+
+/// Match src/src/commands/storage.rs size(): missing paths count as zero and
+/// du runs in allocated 1-byte blocks (-s -B1), not apparent size (-sb).
+fn dir_size_allocated(path: &Path) -> Option<u64> {
+    if !path.exists() {
+        return Some(0);
     }
-    Ok(())
+    let out = Command::new("du")
+        .args(["-s", "-B1", "--"])
+        .arg(path)
+        .output()
+        .ok()?;
+    String::from_utf8_lossy(&out.stdout)
+        .split_whitespace()
+        .next()?
+        .parse()
+        .ok()
 }
 
 fn local_hour() -> u32 {
@@ -692,6 +1004,221 @@ fn local_hour() -> u32 {
         .trim()
         .parse()
         .unwrap_or(12)
+}
+
+#[cfg(test)]
+mod home_tests {
+    use super::*;
+
+    const AC_ONLINE: &str = "  online:             yes\n";
+    const DISCHARGING: &str = "\
+  state:               discharging
+  energy-rate:         10 W
+  percentage:          97%
+  time to empty:       50.3 hours
+  energy-full:         60 Wh
+  energy-full-design:  64.5 Wh
+";
+    const CHARGING: &str = "\
+  state:               charging
+  percentage:          80%
+  time to full:        45 minutes
+  energy-full:         51.6 Wh
+  energy-full-design:  64.5 Wh
+";
+    const FULL: &str = "\
+  state:               fully-charged
+  percentage:          97%
+  time to empty:       50.3 hours
+  energy-full:         62.6 Wh
+  energy-full-design:  67.3 Wh
+";
+
+    fn storage_fixture() -> Storage {
+        Storage {
+            detail: "541.0 GiB of 732.9 GiB used".into(),
+            fraction: 541.0 / 732.9,
+        }
+    }
+
+    fn device(name: &str, battery: Option<u32>) -> ConnectedDevice {
+        ConnectedDevice {
+            name: name.into(),
+            battery,
+        }
+    }
+
+    #[test]
+    fn lede_composition_matches_svelte_across_battery_states() {
+        let discharging = parse_power_info(Some(DISCHARGING), Some(AC_ONLINE));
+        let connected = vec![
+            "CMF Buds Pro 2".to_string(),
+            "Purple PS5 Controller".to_string(),
+        ];
+        assert_eq!(
+            build_lede(Some("HomeNet"), &discharging, &connected),
+            "On HomeNet · battery 97%, about 50.3 hours left · CMF Buds Pro 2, Purple PS5 Controller connected."
+        );
+        assert_eq!(
+            build_lede(None, &discharging, &connected),
+            "Your desktop at a glance · battery 97%, about 50.3 hours left · CMF Buds Pro 2, Purple PS5 Controller connected."
+        );
+
+        // upower still reports "time to empty" on AC; fully charged ignores it.
+        let full = parse_power_info(Some(FULL), Some(AC_ONLINE));
+        assert_eq!(
+            build_lede(None, &full, &[]),
+            "Your desktop at a glance · battery 97%, fully charged."
+        );
+
+        let charging = parse_power_info(Some(CHARGING), Some(AC_ONLINE));
+        assert_eq!(
+            build_lede(None, &charging, &[]),
+            "Your desktop at a glance · battery 80%, charging, full in 45 minutes."
+        );
+
+        let no_battery = parse_power_info(None, Some(AC_ONLINE));
+        assert_eq!(
+            build_lede(None, &no_battery, &[]),
+            "Your desktop at a glance."
+        );
+        assert_eq!(build_lede(Some("Cafe"), &no_battery, &[]), "On Cafe.");
+    }
+
+    #[test]
+    fn battery_sublabel_selection_matches_svelte() {
+        let discharging = parse_power_info(Some(DISCHARGING), Some(AC_ONLINE));
+        assert_eq!(
+            battery_sublabel(&discharging),
+            "50.3 hours left · 93% of design capacity"
+        );
+        assert_eq!(battery_ring_label(&discharging), "97%");
+
+        let charging = parse_power_info(Some(CHARGING), Some(AC_ONLINE));
+        assert_eq!(
+            battery_sublabel(&charging),
+            "Full in 45 minutes · 80% of design capacity"
+        );
+
+        let full = parse_power_info(Some(FULL), Some(AC_ONLINE));
+        assert_eq!(
+            battery_sublabel(&full),
+            "Fully charged · 93% of design capacity"
+        );
+
+        let no_battery = parse_power_info(None, None);
+        assert_eq!(
+            battery_sublabel(&no_battery),
+            "Unknown · Health unavailable"
+        );
+        assert_eq!(battery_ring_label(&no_battery), "AC");
+    }
+
+    #[test]
+    fn summary_inventory_covers_zero_one_and_two_connected_devices() {
+        let power = parse_power_info(Some(FULL), Some(AC_ONLINE));
+        let storage = storage_fixture();
+
+        let zero = summary_inventory(&power, &[], Some(&storage));
+        assert_eq!(
+            zero,
+            vec![
+                Summary::Battery {
+                    label: "97%".into(),
+                    detail: "Fully charged · 93% of design capacity".into(),
+                },
+                Summary::Storage {
+                    detail: "541.0 GiB of 732.9 GiB used".into(),
+                    fraction: 541.0 / 732.9,
+                },
+            ]
+        );
+
+        let one = summary_inventory(
+            &power,
+            &[device("CMF Buds Pro 2", Some(80))],
+            Some(&storage),
+        );
+        assert_eq!(
+            one,
+            vec![
+                Summary::Battery {
+                    label: "97%".into(),
+                    detail: "Fully charged · 93% of design capacity".into(),
+                },
+                Summary::Device {
+                    name: "CMF Buds Pro 2".into(),
+                    detail: "Connected · 80% battery".into(),
+                },
+                Summary::Storage {
+                    detail: "541.0 GiB of 732.9 GiB used".into(),
+                    fraction: 541.0 / 732.9,
+                },
+            ]
+        );
+
+        let two = summary_inventory(
+            &power,
+            &[
+                device("CMF Buds Pro 2", Some(80)),
+                device("Purple PS5 Controller", None),
+            ],
+            Some(&storage),
+        );
+        assert_eq!(
+            two,
+            vec![
+                Summary::Battery {
+                    label: "97%".into(),
+                    detail: "Fully charged · 93% of design capacity".into(),
+                },
+                Summary::Device {
+                    name: "CMF Buds Pro 2".into(),
+                    detail: "Connected · 80% battery".into(),
+                },
+                Summary::Device {
+                    name: "Purple PS5 Controller".into(),
+                    detail: "Connected".into(),
+                },
+                Summary::Storage {
+                    detail: "541.0 GiB of 732.9 GiB used".into(),
+                    fraction: 541.0 / 732.9,
+                },
+            ]
+        );
+
+        assert_eq!(two.len(), 4);
+        assert!(matches!(two.first(), Some(Summary::Battery { .. })));
+        assert!(matches!(two.last(), Some(Summary::Storage { .. })));
+    }
+
+    #[test]
+    fn bluetooth_parsing_matches_the_shipping_device_rows() {
+        let paired = "\
+Device AA:BB:CC:DD:EE:01 CMF Buds Pro 2
+Device AA:BB:CC:DD:EE:02 Purple PS5 Controller
+Device AA:BB:CC:DD:EE:03 Unconnected Speaker
+";
+        let connected = "Device AA:BB:CC:DD:EE:02 Purple PS5 Controller\nDevice AA:BB:CC:DD:EE:01 CMF Buds Pro 2\n";
+        let connected_addresses: Vec<String> = parse_device_lines(connected)
+            .into_iter()
+            .map(|(address, _)| address)
+            .collect();
+        let filtered: Vec<String> = parse_device_lines(paired)
+            .into_iter()
+            .filter(|(address, _)| connected_addresses.contains(address))
+            .map(|(_, name)| name)
+            .collect();
+        // Order follows the paired list, as get_paired_devices does.
+        assert_eq!(filtered, ["CMF Buds Pro 2", "Purple PS5 Controller"]);
+        assert_eq!(
+            parse_bt_battery("  Battery Percentage: 0x50 (80)\n"),
+            Some(80)
+        );
+        assert_eq!(parse_bt_battery("  Battery Percentage: 0x64 (101)\n"), None);
+        assert_eq!(classify_bluetooth(None, true), BtStatus::ServiceOff);
+        assert_eq!(classify_bluetooth(None, false), BtStatus::NoAdapter);
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
