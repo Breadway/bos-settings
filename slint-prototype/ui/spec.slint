@@ -2285,7 +2285,6 @@ component DevCard inherits Rectangle {
                 Text {
                     text: data.label;
                     font-family: Theme.body;
-                    width: max(0px, root.width - 70px);
                     color: Theme.fg;
                     font-size: 13.5px;
                     horizontal-alignment: left;
@@ -2294,7 +2293,6 @@ component DevCard inherits Rectangle {
                 Text {
                     text: data.hint;
                     font-family: Theme.body;
-                    width: max(0px, root.width - 70px);
                     color: Theme.muted;
                     font-size: 12px;
                     horizontal-alignment: left;
@@ -2519,8 +2517,8 @@ export component SpecPage inherits VerticalLayout {
                     property <length> card-width: (inner - (cols - 1) * 10px) / cols;
                     for row[row-index] in block.rows: VerticalLayout {
                         visible: row.kind == "pick";
-                        row: Math.floor(row.selected / cols);
-                        col: Math.mod(row.selected, cols);
+                        row: row.kind == "pick" ? Math.floor(Math.max(row.selected, 0) / cols) : 0;
+                        col: row.kind == "pick" ? Math.mod(Math.max(row.selected, 0), cols) : 0;
                         width: card-width;
                         if row.kind == "pick": PickCard {
                             data: row;
@@ -2586,8 +2584,8 @@ export component SpecPage inherits VerticalLayout {
                             property <length> hidden-card-width: (hidden-inner - (hidden-cols - 1) * 10px) / hidden-cols;
                             for hrow[hrow-index] in block.rows: VerticalLayout {
                                 visible: hrow.kind == "hidden-pick";
-                                row: Math.floor(hrow.selected / hidden-cols);
-                                col: Math.mod(hrow.selected, hidden-cols);
+                                row: hrow.kind == "hidden-pick" ? Math.floor(Math.max(hrow.selected, 0) / hidden-cols) : 0;
+                                col: hrow.kind == "hidden-pick" ? Math.mod(Math.max(hrow.selected, 0), hidden-cols) : 0;
                                 width: hidden-card-width;
                                 if hrow.kind == "hidden-pick": PickCard {
                                     data: hrow;
