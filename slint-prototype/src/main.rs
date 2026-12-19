@@ -1084,6 +1084,7 @@ fn apply_palette(window: &AppWindow) {
     theme.set_accent(theme::solid(palette.accent));
     theme.set_on_accent(theme::solid(palette.on_accent));
     theme.set_red(theme::solid(palette.red));
+    theme.set_avatar(theme::avatar_image(palette.accent));
     theme.set_line(theme::with_alpha(palette.fg, 0.08));
     // app.css: color-mix(in oklab, accent 18%, transparent). Keep it
     // translucent so it picks up each surface it sits on (page, sidebar,
