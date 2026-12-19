@@ -495,31 +495,26 @@ component HeroCard inherits Rectangle {
             horizontal-stretch: 0;
             alignment: center;
             HorizontalLayout {
-                spacing: 10px;
+                spacing: 8px;
                 alignment: end;
-                VerticalLayout {
-                    alignment: end;
-                    spacing: 8px;
-                    // The shipping hero renders its two actions in one
-                    // order: the primary action, then the secondary.
-                    if root.action != "": PillButton {
-                        // Natural width on one line, like the shipping hero
-                        // button; a fixed 130px wrapped its label (BSET-135).
-                        width: self.preferred-width;
-                        icon: root.act-icon;
-                        text: root.action;
-                        primary: root.action-primary;
-                        clicked => { root.action-clicked(); }
-                    }
-                    if root.toggle-visible: Toggle {
-                        checked: root.on;
-                        toggled(v) => { root.toggled(v); }
-                    }
-                    if root.action2 != "": PillButton {
-                        text: root.action2;
-                        small: true;
-                        clicked => { root.action2-clicked(); }
-                    }
+                // .hero-card .acts is a wrapping row (gap 8px): the primary
+                // action, the switch and any secondary action share one row
+                // at desktop widths.
+                if root.action != "": PillButton {
+                    width: self.preferred-width;
+                    icon: root.act-icon;
+                    text: root.action;
+                    primary: root.action-primary;
+                    clicked => { root.action-clicked(); }
+                }
+                if root.toggle-visible: Toggle {
+                    checked: root.on;
+                    toggled(v) => { root.toggled(v); }
+                }
+                if root.action2 != "": PillButton {
+                    text: root.action2;
+                    small: true;
+                    clicked => { root.action2-clicked(); }
                 }
             }
         }
@@ -568,11 +563,11 @@ component SpecRowView inherits VerticalLayout {
         padding-left: 2px;
         padding-right: 2px;
         spacing: 12px;
-        VerticalLayout {
+        if data.avatar != "" || data.icon != "": VerticalLayout {
             horizontal-stretch: 0;
             alignment: center;
             if data.avatar != "": AvatarTile { text: data.avatar; }
-            if data.avatar == "": IconTile { icon: data.icon; }
+            if data.avatar == "" && data.icon != "": IconTile { icon: data.icon; }
         }
         VerticalLayout {
             horizontal-stretch: 1;
@@ -794,6 +789,11 @@ component SpecRowView inherits VerticalLayout {
                 wrap: word-wrap;
             }
         }
+        if data.tag == "signal" && data.icon != "": VerticalLayout {
+            horizontal-stretch: 0;
+            alignment: center;
+            VectorIcon { icon-size: 14px; commands: data.icon; tint: Theme.muted; }
+        }
         VerticalLayout {
             horizontal-stretch: 0;
             alignment: center;
@@ -863,6 +863,7 @@ component SpecRowView inherits VerticalLayout {
         alignment: start;
         for option[option-index] in data.options: Chip {
             text: option;
+            icon: option-index < data.chip_icons.length ? data.chip_icons[option-index] : "";
             on: option-index == data.selected;
             clicked => { root.act("chip:" + option-index); }
         }
@@ -1074,7 +1075,7 @@ component SpecRowView inherits VerticalLayout {
                 for badge[index] in data.badges: Rectangle {
                     height: 18px;
                     border-radius: 5px;
-                    background: Theme.surface-2;
+                    background: badge == "In use" ? Theme.accent-soft : Theme.surface-2;
                     HorizontalLayout {
                         padding-left: 6px;
                         padding-right: 6px;
@@ -1082,7 +1083,7 @@ component SpecRowView inherits VerticalLayout {
                         Text {
                             text: badge;
                             font-family: Theme.body;
-                            color: Theme.muted;
+                            color: badge == "In use" ? Theme.accent : Theme.muted;
                             font-size: 10.5px;
                             vertical-alignment: center;
                         }
@@ -1097,6 +1098,14 @@ component SpecRowView inherits VerticalLayout {
                 wrap: word-wrap;
                 horizontal-alignment: left;
             }
+            if data.detail != "": Text {
+                text: data.detail;
+                font-family: Theme.body;
+                color: #d6b25e;
+                font-size: 12px;
+                wrap: word-wrap;
+                horizontal-alignment: left;
+            }
         }
         VerticalLayout {
             horizontal-stretch: 0;
@@ -1104,7 +1113,6 @@ component SpecRowView inherits VerticalLayout {
             PillButton {
                 text: data.action.starts-with("open:") ? "Open" : data.action;
                 small: true;
-                ghost: true;
                 clicked => { root.act("action"); }
             }
         }
@@ -1423,7 +1431,7 @@ component SpecRowView inherits VerticalLayout {
         }
     }
 
-    if data.kind != "item" && data.kind != "bar" && data.kind != "line" && data.kind != "detail" && data.kind != "hint" && data.kind != "error" && data.kind != "disclosure" && data.kind != "leftbutton" && data.kind != "chips" && data.kind != "tags" && data.kind != "provider" && data.kind != "place" && data.kind != "tagbutton" && data.kind != "user" && data.kind != "user-add" && data.kind != "empty" && data.kind != "volume" && data.kind != "multiline" && data.kind != "wifi-add" && data.kind != "buttons" && data.kind != "shortcut-key" && data.kind != "shortcut-options": HorizontalLayout {
+    if data.kind != "item" && data.kind != "bar" && data.kind != "line" && data.kind != "detail" && data.kind != "hint" && data.kind != "error" && data.kind != "disclosure" && data.kind != "leftbutton" && data.kind != "chips" && data.kind != "tags" && data.kind != "provider" && data.kind != "place" && data.kind != "tagbutton" && data.kind != "user" && data.kind != "user-add" && data.kind != "empty" && data.kind != "volume" && data.kind != "multiline" && data.kind != "wifi-add" && data.kind != "buttons" && data.kind != "shortcut-key" && data.kind != "shortcut-options" && data.kind != "warnbox": HorizontalLayout {
         width: 100%;
         padding-top: 11px;
         padding-bottom: 11px;
@@ -1591,13 +1599,14 @@ component SpecRowView inherits VerticalLayout {
     if data.kind == "wifi-add": VerticalLayout {
         spacing: 8px;
         padding: 8px;
-        ssid := InputBox { placeholder: "Network name"; box-width: 240px; }
-        pass := InputBox { placeholder: "Password (optional)"; secret: true; box-width: 240px; }
+        ssid := InputBox { placeholder: "Network name: exactly as it is spelled"; box-width: 260px; }
+        pass := InputBox { placeholder: "Password: leave empty for an open network"; secret: true; box-width: 260px; }
         HorizontalLayout {
             alignment: start;
             spacing: 8px;
             Text { text: "Hidden network"; color: Theme.fg; vertical-alignment: center; }
             hidden := Toggle { toggled(value) => { self.checked = value; } }
+            Text { text: "It doesn't announce its name."; color: Theme.muted; font-size: 12px; vertical-alignment: center; }
         }
         HorizontalLayout {
             alignment: start;
@@ -1642,7 +1651,6 @@ component SpecRowView inherits VerticalLayout {
             icon: data.icon;
             small: true;
             primary: data.primary;
-            ghost: !data.primary;
             clicked => { root.act("action"); }
         }
     }
@@ -1731,6 +1739,44 @@ component SpecRowView inherits VerticalLayout {
         if data.icon != "": HorizontalLayout {
             alignment: center;
             VectorIcon { icon-size: 40px; commands: data.icon; tint: Theme.muted; }
+        }
+    }
+
+    // frontend/src/lib/styles/app.css `.warnbox`: yellow notice with an
+    // info glyph, wrapping sentence and a small Tidy up button.
+    if data.kind == "warnbox": VerticalLayout {
+        width: 100%;
+        padding-top: 4px;
+        padding-bottom: 10px;
+        Rectangle {
+            width: 100%;
+            border-radius: 10px;
+            background: #d6b25e1a;
+            border-width: 1px;
+            border-color: #d6b25e59;
+            HorizontalLayout {
+                padding-top: 10px;
+                padding-bottom: 10px;
+                padding-left: 12px;
+                padding-right: 12px;
+                spacing: 10px;
+                alignment: center;
+                if data.icon != "": VectorIcon { icon-size: 16px; commands: data.icon; tint: #ead6a2; }
+                Text {
+                    text: data.label;
+                    horizontal-stretch: 1;
+                    font-family: Theme.body;
+                    color: #ead6a2;
+                    font-size: 12.5px;
+                    wrap: word-wrap;
+                    vertical-alignment: center;
+                }
+                if data.action != "": PillButton {
+                    text: data.action;
+                    small: true;
+                    clicked => { root.act("action"); }
+                }
+            }
         }
     }
 
@@ -1869,7 +1915,6 @@ component DevCard inherits Rectangle {
                 text: data.action.starts-with("open:") ? "Open" : data.action;
                 small: true;
                 primary: data.primary;
-                ghost: !data.primary;
                 clicked => { root.row-action("action"); }
             }
             if data.value != "": PillButton {
@@ -2075,12 +2120,32 @@ export component SpecPage inherits VerticalLayout {
                 horizontal-alignment: left;
             }
 
+            if block.kind == "ok": Text {
+                text: block.value;
+                font-family: Theme.body;
+                color: Theme.accent;
+                font-size: 12.5px;
+                wrap: word-wrap;
+                horizontal-alignment: left;
+            }
+
+            if block.kind == "error": Text {
+                text: block.value;
+                font-family: Theme.body;
+                color: Theme.red;
+                font-size: 12.5px;
+                wrap: word-wrap;
+                horizontal-alignment: left;
+            }
+
             if block.kind == "empty": VerticalLayout {
                 alignment: center;
                 spacing: 6px;
                 padding-top: 28px;
                 padding-bottom: 28px;
-                HorizontalLayout {
+                padding-left: 8px;
+                padding-right: 8px;
+                if block.icon != "": HorizontalLayout {
                     alignment: center;
                     VectorIcon { icon-size: 40px; commands: block.icon; tint: Theme.muted; }
                 }
@@ -2100,6 +2165,20 @@ export component SpecPage inherits VerticalLayout {
                     horizontal-alignment: center;
                     wrap: word-wrap;
                     width: min(parent.width, 400px);
+                }
+                if block.action != "" || block.value != "": HorizontalLayout {
+                    alignment: center;
+                    spacing: 8px;
+                    Rectangle { width: 2px; height: 1px; }
+                    if block.action != "": PillButton {
+                        text: block.action;
+                        primary: block.primary;
+                        clicked => { root.block-act(index, "action"); }
+                    }
+                    if block.value != "": PillButton {
+                        text: block.value;
+                        clicked => { root.block-act(index, "again"); }
+                    }
                 }
             }
         }
