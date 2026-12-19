@@ -250,6 +250,10 @@ component SegControl inherits Rectangle {
     HorizontalLayout {
         padding: 3px;
         spacing: 2px;
+        // Options keep their natural widths packed at the start: a wide
+        // container (Channel.svelte's stretched .ui-seg) shows the same
+        // left-packed pills on a full-width bar, not equal thirds.
+        alignment: start;
         for option[index] in root.options: Rectangle {
             border-radius: 8px;
             background: index == root.selected ? (root.accent ? Theme.accent-soft : Theme.surface) : transparent;
@@ -705,6 +709,12 @@ component HeroCard inherits Rectangle {
     in property <bool> toggle-visible: false;
     in property <bool> on: false;
     in property <float> ring: -1;
+    // Storage.svelte disk card: a horizontal bar under the sub text with an
+    // amber warning line under it, inside the card. bar is -1 when unused,
+    // otherwise the used fraction; the amber fill and warning appear past
+    // the same 85% threshold the Svelte .full class uses.
+    in property <float> bar: -1;
+    in property <string> warn: "";
     in property <string> chart: "";
     in property <string> chart-area: "";
     in property <string> arc: "";
@@ -792,6 +802,33 @@ component HeroCard inherits Rectangle {
                 font-family: Theme.body;
                 color: Theme.muted;
                 font-size: 12.5px;
+                horizontal-alignment: left;
+                wrap: word-wrap;
+            }
+            // Storage.svelte .bar: 8px tall, 12px under the sub text
+            // (9px past this layout's 3px spacing), accent fill, amber
+            // (#d6b25e) when past 85% full. The warning sits 8px under the
+            // bar in the same amber, still inside the card.
+            if root.bar >= 0: Rectangle { height: 9px; }
+            if root.bar >= 0: Rectangle {
+                height: 8px;
+                border-radius: 99px;
+                background: Theme.surface-2;
+                Rectangle {
+                    x: 0;
+                    y: 0;
+                    width: parent.width * Math.max(0, Math.min(1, root.bar));
+                    height: 100%;
+                    border-radius: 99px;
+                    background: root.bar > 0.85 ? #d6b25e : Theme.accent;
+                }
+            }
+            if root.warn != "": Rectangle { height: 5px; }
+            if root.warn != "": Text {
+                text: root.warn;
+                font-family: Theme.body;
+                color: #d6b25e;
+                font-size: 12px;
                 horizontal-alignment: left;
                 wrap: word-wrap;
             }
@@ -1494,6 +1531,8 @@ component SpecRowView inherits VerticalLayout {
 
     // Startup .foot: Add an app (plus glyph, normal small button) and
     // Add a command (ghost small button), side by side with an 8px gap.
+    // Storage's bare actions row reuses it with tag "ghost": both buttons
+    // ghost small, as in Storage.svelte's .actions div.
     if data.kind == "foot": HorizontalLayout {
         width: 100%;
         padding-top: 6px;
@@ -1504,6 +1543,7 @@ component SpecRowView inherits VerticalLayout {
             text: data.label;
             icon: data.icon;
             small: true;
+            ghost: data.tag == "ghost";
             clicked => { root.act("action"); }
         }
         PillButton {
@@ -1533,6 +1573,51 @@ component SpecRowView inherits VerticalLayout {
                     root.act("action");
                 }
             }
+        }
+    }
+
+    // Channel.svelte's standalone segmented control: .ui-seg sits on its
+    // own row and stretches to the group width (a flex stretch in the
+    // Svelte .rows column), pills packed at the start. This is the seg
+    // row from the generic renderer narrowed to one full-width row.
+    if data.kind == "segrow": VerticalLayout {
+        width: 100%;
+        padding-top: 11px;
+        padding-bottom: 11px;
+        padding-left: 2px;
+        padding-right: 2px;
+        alignment: start;
+        SegControl {
+            width: 100%;
+            options: data.options;
+            selected: data.selected;
+            accent: data.tag != "plain";
+            picked(i) => { root.act("seg:" + i); }
+        }
+    }
+
+    // Firmware.svelte .foot: Check for firmware updates (small) and, when
+    // any device is listed, Install firmware updates (small primary) in
+    // one wrapping row at the card bottom. value empty hides Install.
+    if data.kind == "firmware-foot": HorizontalLayout {
+        width: 100%;
+        padding-top: 6px;
+        padding-bottom: 10px;
+        padding-left: 2px;
+        spacing: 8px;
+        alignment: start;
+        PillButton {
+            text: data.label;
+            small: true;
+            enabled: data.enabled;
+            clicked => { root.act("action"); }
+        }
+        if data.value != "": PillButton {
+            text: data.value;
+            small: true;
+            primary: true;
+            enabled: data.secondary-enabled;
+            clicked => { root.act("secondary"); }
         }
     }
 
@@ -2998,7 +3083,7 @@ component SpecRowView inherits VerticalLayout {
         moved(name, x, y) => { root.act("move:" + name + ":" + round(x) + ":" + round(y)); }
     }
 
-    if data.kind != "item" && data.kind != "bar" && data.kind != "line" && data.kind != "detail" && data.kind != "hint" && data.kind != "error" && data.kind != "disclosure" && data.kind != "leftbutton" && data.kind != "chips" && data.kind != "tags" && data.kind != "provider" && data.kind != "place" && data.kind != "tagbutton" && data.kind != "user" && data.kind != "user-add" && data.kind != "empty" && data.kind != "volume" && data.kind != "multiline" && data.kind != "wifi-add" && data.kind != "buttons" && data.kind != "shortcut-key" && data.kind != "shortcut-options" && data.kind != "monitor-stage" && data.kind != "empty-note" && data.kind != "foot" && data.kind != "footbutton" && data.kind != "inline-input" && data.kind != "app" && data.kind != "conflict" && data.kind != "dangerbutton" && data.kind != "optional" && data.kind != "warnbox" && data.kind != "timeline" && data.kind != "older" && data.kind != "muted" && data.kind != "uiitem" && data.kind != "password" && data.kind != "filefield" && data.kind != "backup-foot" && data.kind != "pick" && data.kind != "log" && data.kind != "sheet-title" && data.kind != "snapshot-actions" && data.kind != "delete-confirm" && data.kind != "sheet-actions" && data.kind != "errorline" && data.kind != "sound-button": HorizontalLayout {
+    if data.kind != "item" && data.kind != "bar" && data.kind != "line" && data.kind != "detail" && data.kind != "hint" && data.kind != "error" && data.kind != "disclosure" && data.kind != "leftbutton" && data.kind != "chips" && data.kind != "tags" && data.kind != "provider" && data.kind != "place" && data.kind != "tagbutton" && data.kind != "user" && data.kind != "user-add" && data.kind != "empty" && data.kind != "volume" && data.kind != "multiline" && data.kind != "wifi-add" && data.kind != "buttons" && data.kind != "shortcut-key" && data.kind != "shortcut-options" && data.kind != "monitor-stage" && data.kind != "empty-note" && data.kind != "foot" && data.kind != "footbutton" && data.kind != "segrow" && data.kind != "firmware-foot" && data.kind != "inline-input" && data.kind != "app" && data.kind != "conflict" && data.kind != "dangerbutton" && data.kind != "optional" && data.kind != "warnbox" && data.kind != "timeline" && data.kind != "older" && data.kind != "muted" && data.kind != "uiitem" && data.kind != "password" && data.kind != "filefield" && data.kind != "backup-foot" && data.kind != "pick" && data.kind != "log" && data.kind != "sheet-title" && data.kind != "snapshot-actions" && data.kind != "delete-confirm" && data.kind != "sheet-actions" && data.kind != "errorline" && data.kind != "sound-button": HorizontalLayout {
         width: 100%;
         padding-top: 11px;
         padding-bottom: data.id == "backup-kind" ? 9px : 11px;
@@ -3857,16 +3942,20 @@ export component SpecPage inherits VerticalLayout {
                 title: block.title;
                 sub: block.hint;
                 action: block.action;
-                action2: block.value;
+                // Disk hero blocks (tag "disk") carry the warning text in
+                // value instead of a second action button.
+                action2: block.tag == "disk" ? "" : block.value;
                 action-primary: block.primary;
                 action-clicked => { if !root.actions-locked { root.block-act(index, "action"); } }
                 action2-clicked => { if !root.actions-locked { root.block-act(index, "again"); } }
                 toggle-visible: block.tag == "toggle";
                 on: block.on;
-                ring: block.amount;
+                ring: block.tag == "disk" ? -1 : block.amount;
+                bar: block.tag == "disk" ? block.amount / 100 : -1;
+                warn: block.tag == "disk" ? block.value : "";
                 chart: block.chart;
                 chart-area: block.chart-area;
-                arc: block.arc;
+                arc: block.tag == "disk" ? "" : block.arc;
                 act-icon: block.action-icon;
                 toggled(v) => { root.block-act(index, "toggle"); }
             }
