@@ -263,11 +263,12 @@ component SegControl inherits Rectangle {
                     text: option;
                     font-family: Theme.body;
                     font-size: 12.5px;
-                    color: index == root.selected ? Theme.fg : Theme.muted;
+                    // .ui-seg button:hover only lifts the text colour.
+                    color: index == root.selected || seg-touch.has-hover ? Theme.fg : Theme.muted;
                     vertical-alignment: center;
                 }
             }
-            TouchArea { clicked => { root.picked(index); } }
+            seg-touch := TouchArea { clicked => { root.picked(index); } }
         }
     }
 }
@@ -419,7 +420,9 @@ component PickCard inherits Rectangle {
     border-radius: Theme.radius;
     background: Theme.surface;
     border-width: 1px;
-    border-color: data.checked ? Theme.accent-line : Theme.line;
+    // Sound.svelte .pick:hover: border moves to accent at 35% over line.
+    // The checked card keeps its accent-line border, as .dev-card.on does.
+    border-color: data.checked ? Theme.accent-line : (pick-touch.has-hover ? Theme.accent.mix(Theme.line, 0.65) : Theme.line);
     VerticalLayout {
         padding: 12px;
         alignment: start;
@@ -457,12 +460,13 @@ component PickCard inherits Rectangle {
             }
         }
     }
-    TouchArea { clicked => { root.picked(); } }
+    pick-touch := TouchArea { clicked => { root.picked(); } }
 }
 
 // Sound.svelte `.btn.small.ghost.icon`: the device volume mute/unmute button.
 // CSS sizes the box to 38x28 (`.btn.small` padding 5px 10px + 16px glyph +
-// 1px border, radius 10px).
+// 1px border, radius 10px). No hover fill: .btn.ghost (app.css:177) overrides
+// .btn:hover at equal specificity, so the shipping button stays transparent.
 component SoundIconButton inherits Rectangle {
     in property <string> icon;
     callback clicked();
@@ -489,7 +493,8 @@ component SoundSmallButton inherits Rectangle {
     callback clicked();
     height: 27px;
     border-radius: 10px;
-    background: Theme.surface-2;
+    // .btn.small is a .btn: hover mixes surface-2 80% with fg (app.css:72).
+    background: touch.has-hover ? Theme.surface-2.mix(Theme.fg, 0.2) : Theme.surface-2;
     border-width: 1px;
     border-color: Theme.line;
     HorizontalLayout {
@@ -504,11 +509,12 @@ component SoundSmallButton inherits Rectangle {
             vertical-alignment: center;
         }
     }
-    TouchArea { clicked => { root.clicked(); } }
+    touch := TouchArea { clicked => { root.clicked(); } }
 }
 
 // Sound.svelte `.secondary.mute`: the per-app Mute/Muted button (padding 6px
-// 12px, radius 10px, surface-2 fill, 13.5px inherited body text).
+// 12px, radius 10px, surface-2 fill, 13.5px inherited body text). The scoped
+// .secondary class has no :hover rule in shipping, so none here either.
 component SoundSecondaryButton inherits Rectangle {
     in property <string> text;
     callback clicked();
@@ -647,7 +653,15 @@ component Chip inherits Rectangle {
     border-radius: button-style ? 10px : 99px;
     // .btn.primary wins over the plain .btn surface when both style flags
     // are set (Get apps source chips: "buttons primary").
-    background: on && solid ? Theme.accent : (button-style ? Theme.surface-2 : (on ? Theme.accent-soft : transparent));
+    // Hover (app.css): plain .btn chips take the surface-2/fg mix, primary
+    // chips brighten 1.06x, and .ui-chip takes a 5% fg wash. An .on ui-chip
+    // keeps its accent-soft fill because .ui-chip.on follows :hover at equal
+    // specificity.
+    background: on && solid
+        ? (touch.has-hover ? Theme.accent.mix(#ffffff, 0.06) : Theme.accent)
+        : (button-style
+            ? (touch.has-hover ? Theme.surface-2.mix(Theme.fg, 0.2) : Theme.surface-2)
+            : (on ? Theme.accent-soft : (touch.has-hover ? Theme.fg.with-alpha(0.05) : transparent)));
     border-width: 1px;
     border-color: button-style ? (on && solid ? transparent : Theme.line) : (on ? (solid ? transparent : Theme.accent-line) : Theme.line);
     HorizontalLayout {
@@ -657,10 +671,17 @@ component Chip inherits Rectangle {
         padding-right: button-style ? 15px : 11px;
         spacing: 6px;
         alignment: center;
-        if root.icon != "": VectorIcon {
-            icon-size: 14px;
-            commands: root.icon;
-            tint: root.on && root.solid ? Theme.on-accent : Theme.fg;
+        // Centring wrapper: a bare fixed-size icon stayed at the row top
+        // while the label centred, so Places chips sat high on their text.
+        if root.icon != "": VerticalLayout {
+            horizontal-stretch: 0;
+            vertical-stretch: 1;
+            alignment: center;
+            VectorIcon {
+                icon-size: 14px;
+                commands: root.icon;
+                tint: root.on && root.solid ? Theme.on-accent : Theme.fg;
+            }
         }
         Text {
             text: root.text;
@@ -671,7 +692,7 @@ component Chip inherits Rectangle {
             vertical-alignment: center;
         }
     }
-    TouchArea { clicked => { root.clicked(); } }
+    touch := TouchArea { clicked => { root.clicked(); } }
 }
 
 component HeroCard inherits Rectangle {
@@ -849,7 +870,16 @@ component AccountButton inherits Rectangle {
     opacity: enabled ? 1 : 0.5;
     height: 36px;
     border-radius: compact ? 9px : 10px;
-    background: primary ? Theme.accent : (dng ? transparent : Theme.surface-2);
+    // Hover: primary brightens 1.06x (.btn.primary:hover), the red-outlined
+    // dng row button takes a 12% red wash (Users.svelte .row .btn.dng:hover),
+    // and every other .btn here (including danger, which is a plain .btn
+    // with red text) takes the surface-2/fg mix (app.css .btn:hover).
+    // Disabled suppresses hover, matching .btn:disabled.
+    background: primary
+        ? (root.enabled && touch.has-hover ? Theme.accent.mix(#ffffff, 0.06) : Theme.accent)
+        : (dng
+            ? (root.enabled && touch.has-hover ? Theme.red.with-alpha(0.12) : transparent)
+            : (root.enabled && touch.has-hover ? Theme.surface-2.mix(Theme.fg, 0.2) : Theme.surface-2));
     border-width: primary ? 0px : 1px;
     border-color: dng ? #e0736a66 : (primary ? transparent : Theme.line);
     HorizontalLayout {
@@ -857,10 +887,17 @@ component AccountButton inherits Rectangle {
         padding-right: compact ? 13px : 14px;
         spacing: root.icon != "" ? 7px : 0px;
         alignment: center;
-        if root.icon != "": VectorIcon {
-            icon-size: 15px;
-            commands: root.icon;
-            tint: root.primary ? Theme.on-accent : (root.dng ? #f0a39c : Theme.fg);
+        // Centring wrapper: a bare fixed-size icon stayed at the button top
+        // while the label centred ("+" in Add a person sat high).
+        if root.icon != "": VerticalLayout {
+            horizontal-stretch: 0;
+            vertical-stretch: 1;
+            alignment: center;
+            VectorIcon {
+                icon-size: 15px;
+                commands: root.icon;
+                tint: root.primary ? Theme.on-accent : (root.dng ? #f0a39c : Theme.fg);
+            }
         }
         Text {
             text: root.text;
@@ -871,7 +908,7 @@ component AccountButton inherits Rectangle {
             vertical-alignment: center;
         }
     }
-    TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
+    touch := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
 }
 
 // Users.svelte:164 `.av`: 40px, 50% round (radius 20px), 135deg accent to
@@ -1787,11 +1824,12 @@ component SpecRowView inherits VerticalLayout {
                                     ? "M 10.733 5.076 A 10.744 10.744 0 0 1 21.938 11.651 A 1 1 0 0 1 21.938 12.347 A 10.747 10.747 0 0 1 20.494 14.837 M 14.084 14.158 A 3 3 0 0 1 9.842 9.916 M 17.479 17.499 A 10.75 10.75 0 0 1 2.062 12.348 A 1 1 0 0 1 2.062 11.652 A 10.75 10.75 0 0 1 6.508 6.509 M 2 2 L 22 22"
                                     : "M 2.062 12.348 A 1 1 0 0 1 2.062 11.652 A 10.75 10.75 0 0 1 21.938 11.652 A 1 1 0 0 1 21.938 12.348 A 10.75 10.75 0 0 1 2.062 12.348 Z M 12 9 A 3 3 0 1 0 12 15 A 3 3 0 1 0 12 9 Z";
                                 tint: Theme.fg;
-                                opacity: 0.6;
+                                // PasswordField.svelte .peek: 0.6 opacity, 1 on hover.
+                                opacity: peek-touch.has-hover ? 1 : 0.6;
                             }
                         }
                     }
-                    TouchArea { clicked => { root.reveal = !root.reveal; } }
+                    peek-touch := TouchArea { clicked => { root.reveal = !root.reveal; } }
                 }
             }
         }
@@ -1836,7 +1874,9 @@ component SpecRowView inherits VerticalLayout {
                     width: 30px;
                     height: 26px;
                     border-radius: 6px;
-                    background: Theme.surface;
+                    // FileField.svelte button:hover: on-surface at 10% over
+                    // the row surface, here as a 10% mix toward fg.
+                    background: browse-touch.has-hover ? Theme.surface.mix(Theme.fg, 0.1) : Theme.surface;
                     VerticalLayout {
                         alignment: center;
                         HorizontalLayout {
@@ -1844,7 +1884,7 @@ component SpecRowView inherits VerticalLayout {
                             VectorIcon { icon-size: 14px; commands: data.icon; tint: Theme.fg; }
                         }
                     }
-                    TouchArea { clicked => { root.act("browse"); } }
+                    browse-touch := TouchArea { clicked => { root.act("browse"); } }
                 }
             }
         }
@@ -2129,10 +2169,11 @@ component SpecRowView inherits VerticalLayout {
                     }
                     VerticalLayout {
                         alignment: center;
-                        VectorIcon { icon-size: 10px; commands: "M18 6 L6 18 M6 6 L18 18"; tint: Theme.bg; }
+                        // TagsField.svelte .remove: 0.6 opacity, 1 on hover.
+                        VectorIcon { icon-size: 10px; commands: "M18 6 L6 18 M6 6 L18 18"; tint: Theme.bg; opacity: tag-touch.has-hover ? 1 : 0.6; }
                     }
                 }
-                TouchArea {
+                tag-touch := TouchArea {
                     x: 0;
                     y: 0;
                     width: 100%;
@@ -2517,7 +2558,14 @@ component SpecRowView inherits VerticalLayout {
                     font-size: 12.5px;
                     vertical-alignment: center;
                 }
-                if !key-capture.has-focus && data.options.length > 0: HorizontalLayout {
+                // Centring wrapper: the chip group is 19px tall inside the
+                // 33px capture box, and a bare HorizontalLayout left it at
+                // the box top while the label text centred on the row.
+                // .capture is display:flex align-items:center in shipping.
+                if !key-capture.has-focus && data.options.length > 0: VerticalLayout {
+                    vertical-stretch: 1;
+                    alignment: center;
+                    HorizontalLayout {
                     spacing: 4px;
                     alignment: center;
                     for chip-label[chip-index] in data.options: HorizontalLayout {
@@ -2555,6 +2603,7 @@ component SpecRowView inherits VerticalLayout {
                                 }
                             }
                         }
+                    }
                     }
                 }
             }
@@ -2651,18 +2700,21 @@ component SpecRowView inherits VerticalLayout {
             Text {
                 text: data.label;
                 font-family: Theme.body;
-                color: Theme.faint;
+                // Keybinds.svelte .bind-bottom > summary: faint, lifting to
+                // muted on hover.
+                color: options-touch.has-hover ? Theme.muted : Theme.faint;
                 font-size: 11.5px;
                 vertical-alignment: center;
                 horizontal-stretch: 1;
                 horizontal-alignment: left;
             }
         }
-        if data.action != "": TouchArea {
+        options-touch := TouchArea {
             x: 0px;
             y: 0px;
             width: parent.width;
             height: parent.height;
+            enabled: data.action != "";
             clicked => { root.act("action"); }
         }
     }
