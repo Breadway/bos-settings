@@ -111,6 +111,13 @@ export component AppWindow inherits Window {
     in-out property <int> page-focus-block: -1;
     in-out property <string> page-focus-label: "";
     in-out property <length> page-scroll: 0px;
+    // Every page navigation starts at the top, including sidebar clicks
+    // and page assignments from main.rs. Search results set page-scroll
+    // after the destination page loads, so this reset lands first and does
+    // not clobber the estimated jump.
+    changed page => {
+        root.page-scroll = 0px;
+    }
     callback search-requested();
     callback search-changed(string);
     callback search-choose(int);
@@ -193,26 +200,46 @@ export component AppWindow inherits Window {
             horizontal-stretch: 1;
             background: Theme.bg;
             clip: true;
-            // Wheel scrolling by hand: the winit backend turns a wheel notch
-            // into 15-60px depending on the compositor, which feels slow next
-            // to a webview. Multiply it and apply it immediately.
-            property <length> scroll <=> root.page-scroll;
             property <length> content-height: content-page.height;
-            property <length> max-scroll: max(0px, content-page.height - self.height);
+            property <length> max-scroll: max(0px, scroller.content-height - scroller.height);
+            property <float> viewport-fraction: scroller.content-height <= 0px ? 1 : min(
+                1,
+                (scroller.height / 1px) / (scroller.content-height / 1px)
+            );
+            // Clamp the visible offset if the viewport or content height
+            // changes while the page stays open.
+            property <length> scroll-offset: min(root.page-scroll, scroller.max-scroll);
+            property <float> scroll-progress: scroller.max-scroll <= 0px ? 0 : min(
+                1,
+                max(0, (scroller.scroll-offset / 1px) / (scroller.max-scroll / 1px))
+            );
+            // Wheel and touchpad scrolling: the TouchArea is an ancestor of
+            // the page content, so scroll events rejected by child controls
+            // bubble up to it. The old handler was a sibling before the page
+            // and never saw events aimed at descendants.
             TouchArea {
+                x: 0px;
+                y: 0px;
+                width: 100%;
+                height: 100%;
                 scroll-event(event) => {
                     if (event.delta-y == 0) {
                         return EventResult.reject;
                     }
-                    scroller.scroll = min(
+                    root.page-scroll = min(
                         scroller.max-scroll,
-                        max(0px, scroller.scroll - event.delta-y * 2.5)
+                        max(0px, scroller.scroll-offset - event.delta-y * 2.5)
                     );
                     return EventResult.accept;
                 }
                 content-page := VerticalLayout {
-                    y: -scroller.scroll;
+                    y: -scroller.scroll-offset;
                     width: parent.width;
+                    // Without this the layout is squeezed to the viewport
+                    // height, so max-scroll is always 0 and wheel scrolling
+                    // clamps to the top.
+                    height: self.preferred-height;
+                    animate y { duration: 120ms; easing: ease-out; }
                     alignment: start;
                     HorizontalLayout {
                         padding-top: 24px;
@@ -316,6 +343,21 @@ export component AppWindow inherits Window {
                         Rectangle { horizontal-stretch: 1; min-width: 32px; }
                     }
                 }
+                // Thin scroll thumb, matching the webview pane's
+                // scrollbar-width: thin / surface-2 on transparent.
+                if scroller.max-scroll > 0px: Rectangle {
+                    x: scroller.width - self.width - 2px;
+                    y: 2px;
+                    width: 6px;
+                    height: scroller.height - 4px;
+                    Rectangle {
+                        width: parent.width;
+                        height: max(24px, parent.height * scroller.viewport-fraction);
+                        y: (parent.height - self.height) * scroller.scroll-progress;
+                        border-radius: 3px;
+                        background: Theme.surface-2;
+                    }
+                }
             }
         }
     }
@@ -338,6 +380,9 @@ export component AppWindow inherits Window {
                 root.search-open = false;
                 app-keys.focus();
             }
+            scroll-event(event) => {
+                return EventResult.accept;
+            }
         }
     }
     Rectangle {
@@ -353,6 +398,9 @@ export component AppWindow inherits Window {
         clip: true;
         TouchArea {
             clicked => { }
+            scroll-event(event) => {
+                return EventResult.accept;
+            }
         }
         VerticalLayout {
             padding: 12px;
@@ -409,44 +457,58 @@ export component AppWindow inherits Window {
                 font-size: 12.5px;
                 color: Theme.muted;
             }
-            for hit[idx] in root.search-results: Rectangle {
-                height: 42px;
-                border-radius: 8px;
-                background: idx == root.search-selected ? Theme.accent-soft : transparent;
-                HorizontalLayout {
-                    padding-left: 10px;
-                    padding-right: 10px;
-                    spacing: 10px;
-                    VerticalLayout {
-                        alignment: center;
-                        spacing: 1px;
-                        horizontal-stretch: 1;
-                        Text {
-                            text: hit.label;
-                            font-family: Theme.body;
-                            font-size: 13.5px;
-                            color: Theme.fg;
-                            overflow: elide;
+            if root.search-results.length > 0: results-flick := Flickable {
+                width: 100%;
+                height: min(
+                    376px,
+                    root.search-results.length * 42px + max(0, root.search-results.length - 1) * 8px
+                );
+                mouse-drag-pan-enabled: false;
+                content-width: results-flick.width;
+                results-list := VerticalLayout {
+                    width: parent.width;
+                    spacing: 8px;
+                    alignment: start;
+                    for hit[idx] in root.search-results: Rectangle {
+                        height: 42px;
+                        border-radius: 8px;
+                        background: idx == root.search-selected ? Theme.accent-soft : transparent;
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            spacing: 10px;
+                            VerticalLayout {
+                                alignment: center;
+                                spacing: 1px;
+                                horizontal-stretch: 1;
+                                Text {
+                                    text: hit.label;
+                                    font-family: Theme.body;
+                                    font-size: 13.5px;
+                                    color: Theme.fg;
+                                    overflow: elide;
+                                }
+                                Text {
+                                    text: hit.context;
+                                    font-family: Theme.body;
+                                    font-size: 11px;
+                                    color: Theme.muted;
+                                    overflow: elide;
+                                }
+                            }
+                            Text {
+                                text: "↵";
+                                font-size: 13px;
+                                color: Theme.muted;
+                                vertical-alignment: center;
+                            }
                         }
-                        Text {
-                            text: hit.context;
-                            font-family: Theme.body;
-                            font-size: 11px;
-                            color: Theme.muted;
-                            overflow: elide;
+                        TouchArea {
+                            clicked => {
+                                root.search-choose(idx);
+                                app-keys.focus();
+                            }
                         }
-                    }
-                    Text {
-                        text: "↵";
-                        font-size: 13px;
-                        color: Theme.muted;
-                        vertical-alignment: center;
-                    }
-                }
-                TouchArea {
-                    clicked => {
-                        root.search-choose(idx);
-                        app-keys.focus();
                     }
                 }
             }
