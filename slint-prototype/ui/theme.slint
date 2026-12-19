@@ -68,6 +68,7 @@ export component Lede inherits Text {
 
 export component GroupBox inherits Rectangle {
     in property <string> title;
+    in property <bool> literal: false;
     in property <string> hint: "";
     // Set when settings search navigated to this section: the accent
     // border marks the destination the user asked for (BSET-137).
@@ -89,7 +90,7 @@ export component GroupBox inherits Rectangle {
             color: Theme.muted;
             font-size: 11px;
             font-weight: 500;
-            letter-spacing: 1.1px;
+            letter-spacing: root.literal ? 0px : 1.1px;
             horizontal-alignment: left;
         }
         if root.hint != "": Rectangle { height: 2px; }
