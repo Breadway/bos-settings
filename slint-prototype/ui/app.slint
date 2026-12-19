@@ -1,6 +1,6 @@
 import { Theme } from "theme.slint";
 import { Sidebar, NavItem } from "sidebar.slint";
-import { HomePage, QuickTile, AttentionRow } from "home.slint";
+import { HomePage, QuickTile, AttentionRow, HomeSummary } from "home.slint";
 import { AppearancePage, MonitorOption, ThemeCard, WallpaperThumb } from "appearance.slint";
 import { AboutPage, AboutCheck } from "about.slint";
 import { SpecPage, SpecBlock, SpecRow, UpdateStep } from "spec.slint";
@@ -12,7 +12,7 @@ export struct SearchHit {
     target: string,
 }
 
-export { Theme, NavItem, QuickTile, AttentionRow, ThemeCard, WallpaperThumb, AboutCheck, SpecBlock, SpecRow, UpdateStep }
+export { Theme, NavItem, QuickTile, AttentionRow, HomeSummary, ThemeCard, WallpaperThumb, AboutCheck, SpecBlock, SpecRow, UpdateStep }
 
 export component AppWindow inherits Window {
     title: "BOS Settings";
@@ -47,11 +47,7 @@ export component AppWindow inherits Window {
     in property <string> lede;
     in property <[QuickTile]> tiles;
     in property <[AttentionRow]> attention;
-    in property <string> battery-label;
-    in property <string> battery-detail;
-    in property <string> battery-arc;
-    in property <string> storage-detail;
-    in property <float> storage-used;
+    in property <[HomeSummary]> summaries;
     in property <string> home-status;
 
     in-out property <float> gaps-in;
@@ -255,11 +251,7 @@ export component AppWindow inherits Window {
                                 content-width: root.content-width;
                                 tiles: tiles;
                                 attention: attention;
-                                battery-label: battery-label;
-                                battery-detail: battery-detail;
-                                battery-arc: battery-arc;
-                                storage-detail: storage-detail;
-                                storage-used: storage-used;
+                                summaries: summaries;
                                 status: home-status;
                                 tile-clicked(id) => { root.tile-clicked(id); }
                                 attention-clicked(destination) => { root.page = destination; }
