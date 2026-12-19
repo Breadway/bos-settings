@@ -10,6 +10,20 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::{Mutex, OnceLock};
 
+/// One monitor panel on the Arrangement canvas, matching the grouped shape
+/// Display.svelte draws (a source and any outputs mirroring it).
+#[derive(Clone, Default, serde::Serialize)]
+pub struct StageMonitor {
+    pub name: String,
+    pub label: String,
+    pub x: f32,
+    pub y: f32,
+    pub box_width: f32,
+    pub box_height: f32,
+    pub selected: bool,
+    pub mirrored: bool,
+}
+
 #[derive(Clone, serde::Serialize)]
 pub struct Row {
     pub kind: String,
@@ -34,6 +48,12 @@ pub struct Row {
     pub max: f32,
     pub options: Vec<String>,
     pub selected: i32,
+    /// Arrangement canvas entries (only for row kind "monitor-stage").
+    pub stage: Vec<StageMonitor>,
+    pub stage_min_x: f32,
+    pub stage_min_y: f32,
+    pub stage_bw: f32,
+    pub stage_bh: f32,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub no_separator: bool,
 }
@@ -64,6 +84,11 @@ impl Default for Row {
             max: 0.0,
             options: Vec::new(),
             selected: -1,
+            stage: Vec::new(),
+            stage_min_x: 0.0,
+            stage_min_y: 0.0,
+            stage_bw: 1.0,
+            stage_bh: 1.0,
             no_separator: false,
         }
     }
@@ -89,6 +114,9 @@ pub struct Block {
     pub rows: Vec<Row>,
     pub chips: Vec<String>,
     pub chip: i32,
+    /// Monitor groups keep the compositor's casing (Display.svelte's
+    /// preserveTitleCase) instead of the uppercase section style.
+    pub preserve_title: bool,
 }
 
 #[derive(Clone, Default, serde::Serialize)]
@@ -3336,222 +3364,503 @@ fn brightness_percent() -> u32 {
 
 // -------------------------------------------------------------------- displays
 
-fn display_draft_cell() -> &'static Mutex<Option<Vec<crate::displays::Monitor>>> {
-    static DRAFT: OnceLock<Mutex<Option<Vec<crate::displays::Monitor>>>> = OnceLock::new();
-    DRAFT.get_or_init(|| Mutex::new(None))
+fn display_selected_cell() -> &'static Mutex<Option<String>> {
+    static SELECTED: OnceLock<Mutex<Option<String>>> = OnceLock::new();
+    SELECTED.get_or_init(|| Mutex::new(None))
 }
 
-fn display_draft() -> Vec<crate::displays::Monitor> {
-    let mut draft = display_draft_cell()
+fn selected_monitor(layout: &[crate::displays::Monitor]) -> Option<String> {
+    let mut selected = display_selected_cell()
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    draft.get_or_insert_with(crate::displays::load).clone()
+    if let Some(name) = selected
+        .as_ref()
+        .filter(|name| layout.iter().any(|monitor| monitor.name == **name))
+    {
+        return Some(name.clone());
+    }
+    let first = layout.first().map(|monitor| monitor.name.clone());
+    *selected = first.clone();
+    first
 }
 
-fn set_display_draft(layout: Vec<crate::displays::Monitor>) {
-    *display_draft_cell()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner()) = Some(layout);
+fn box_w(monitor: &crate::displays::Monitor) -> u32 {
+    if monitor.transform % 2 == 1 {
+        monitor.height
+    } else {
+        monitor.width
+    }
 }
 
-fn reset_display_draft() {
-    *display_draft_cell()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner()) = None;
+fn box_h(monitor: &crate::displays::Monitor) -> u32 {
+    if monitor.transform % 2 == 1 {
+        monitor.width
+    } else {
+        monitor.height
+    }
 }
 
-fn parse_mode(mode: &str) -> Option<(u32, u32, f64)> {
-    let (size, refresh) = mode.split_once('@')?;
+struct MonitorGroup<'a> {
+    source: &'a crate::displays::Monitor,
+    mirrors: Vec<&'a crate::displays::Monitor>,
+}
+
+fn group_monitors(layout: &[crate::displays::Monitor]) -> Vec<MonitorGroup<'_>> {
+    let names: std::collections::HashSet<&str> =
+        layout.iter().map(|monitor| monitor.name.as_str()).collect();
+    let is_mirror = |monitor: &crate::displays::Monitor| {
+        !monitor.mirror_of.is_empty()
+            && monitor.mirror_of != monitor.name
+            && names.contains(monitor.mirror_of.as_str())
+    };
+    let mut groups: Vec<MonitorGroup> = layout
+        .iter()
+        .filter(|monitor| !is_mirror(monitor))
+        .map(|source| MonitorGroup {
+            source,
+            mirrors: Vec::new(),
+        })
+        .collect();
+    for monitor in layout.iter().filter(|monitor| is_mirror(monitor)) {
+        if let Some(group) = groups
+            .iter_mut()
+            .find(|group| group.source.name == monitor.mirror_of)
+        {
+            group.mirrors.push(monitor);
+        } else {
+            groups.push(MonitorGroup {
+                source: monitor,
+                mirrors: Vec::new(),
+            });
+        }
+    }
+    groups
+}
+
+fn mirror_choices(layout: &[crate::displays::Monitor], name: &str) -> Vec<String> {
+    if layout.iter().any(|monitor| monitor.mirror_of == name) {
+        return Vec::new();
+    }
+    layout
+        .iter()
+        .filter(|monitor| monitor.name != name && monitor.mirror_of.is_empty())
+        .map(|monitor| monitor.name.clone())
+        .collect()
+}
+
+fn with_mirror(layout: &mut [crate::displays::Monitor], name: &str, source: String) {
+    let Some(index) = layout.iter().position(|monitor| monitor.name == name) else {
+        return;
+    };
+    if source.is_empty() {
+        // Stopping a mirror places it beside the other screens, matching
+        // withMirror in frontend/src/lib/displayLayout.ts.
+        let others: Vec<(i32, i32, u32, u32, u32)> = layout
+            .iter()
+            .filter(|monitor| monitor.name != name && monitor.mirror_of.is_empty())
+            .map(|monitor| {
+                (
+                    monitor.x,
+                    monitor.y,
+                    monitor.width,
+                    monitor.height,
+                    monitor.transform,
+                )
+            })
+            .collect();
+        let x = others
+            .iter()
+            .map(|(x, _, width, height, transform)| {
+                x + if transform % 2 == 1 { *height } else { *width } as i32
+            })
+            .max()
+            .unwrap_or(0);
+        let y = others.iter().map(|(_, y, ..)| *y).min().unwrap_or(0);
+        let monitor = &mut layout[index];
+        monitor.mirror_of.clear();
+        monitor.x = x;
+        monitor.y = y;
+    } else {
+        layout[index].mirror_of = source;
+    }
+}
+
+fn mode_label(mode: &str) -> String {
+    let trimmed = if mode.len() >= 2 && mode[mode.len() - 2..].eq_ignore_ascii_case("hz") {
+        &mode[..mode.len() - 2]
+    } else {
+        mode
+    };
+    let Some((res, hz)) = trimmed.split_once('@') else {
+        return mode.to_string();
+    };
+    let Some((w, h)) = res.split_once('x') else {
+        return mode.to_string();
+    };
+    if w.is_empty() || h.is_empty() {
+        return mode.to_string();
+    }
+    let rate = hz.trim().parse::<f64>().unwrap_or(0.0);
+    if !rate.is_finite() || rate == 0.0 {
+        return format!("{w} × {h}");
+    }
+    let text = if rate.fract() == 0.0 {
+        format!("{rate:.0}")
+    } else {
+        let rounded = (rate * 100.0).round() / 100.0;
+        if rounded.fract() == 0.0 {
+            format!("{rounded:.0}")
+        } else {
+            format!("{rounded}")
+        }
+    };
+    format!("{w} × {h} · {text} Hz")
+}
+
+fn parse_mode_parts(mode: &str) -> Option<(u32, u32, f64)> {
+    let trimmed = if mode.len() >= 2 && mode[mode.len() - 2..].eq_ignore_ascii_case("hz") {
+        &mode[..mode.len() - 2]
+    } else {
+        mode
+    };
+    let (size, refresh) = trimmed.split_once('@')?;
     let (width, height) = size.split_once('x')?;
     Some((
         width.parse().ok()?,
         height.parse().ok()?,
-        refresh.trim_end_matches("Hz").parse().ok()?,
+        refresh.trim().parse().ok()?,
     ))
 }
 
+fn mode_selected_index(monitor: &crate::displays::Monitor) -> usize {
+    monitor
+        .available_modes
+        .iter()
+        .position(|mode| {
+            parse_mode_parts(mode).is_some_and(|(width, height, refresh)| {
+                width == monitor.width.max(1)
+                    && height == monitor.height.max(1)
+                    && (refresh - monitor.refresh).abs() < 0.005
+            })
+        })
+        .unwrap_or(0)
+}
+
+fn mode_fallback(monitor: &crate::displays::Monitor) -> String {
+    format!(
+        "{}x{} @ {:.0}Hz",
+        monitor.width.max(1),
+        monitor.height.max(1),
+        if monitor.refresh > 1.0 {
+            monitor.refresh
+        } else {
+            60.0
+        }
+    )
+}
+
+const DISPLAY_SCALES: [f64; 4] = [1.0, 1.25, 1.5, 2.0];
+const DISPLAY_SCALE_LABELS: [&str; 4] = ["100%", "125%", "150%", "200%"];
+const DISPLAY_TURNS: [&str; 4] = ["Landscape", "Right", "Upside down", "Left"];
+
+fn nearest_scale_index(scale: f64) -> usize {
+    let mut best = 0;
+    let mut best_diff = (DISPLAY_SCALES[0] - scale).abs();
+    for (index, candidate) in DISPLAY_SCALES.iter().enumerate().skip(1) {
+        let diff = (candidate - scale).abs();
+        if diff < best_diff {
+            best = index;
+            best_diff = diff;
+        }
+    }
+    best
+}
+
+fn stage_row(layout: &[crate::displays::Monitor], selected: &str) -> (Row, bool) {
+    let groups = group_monitors(layout);
+    let mut min_x = f32::INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    for group in &groups {
+        let monitor = group.source;
+        min_x = min_x.min(monitor.x as f32);
+        min_y = min_y.min(monitor.y as f32);
+        max_x = max_x.max((monitor.x + box_w(monitor) as i32) as f32);
+        max_y = max_y.max((monitor.y + box_h(monitor) as i32) as f32);
+    }
+    if groups.is_empty() {
+        min_x = 0.0;
+        min_y = 0.0;
+        max_x = 1.0;
+        max_y = 1.0;
+    }
+    let monitors: Vec<StageMonitor> = groups
+        .iter()
+        .map(|group| {
+            let source = group.source;
+            let mut label = source.name.clone();
+            for mirror in &group.mirrors {
+                label.push_str(" + ");
+                label.push_str(&mirror.name);
+            }
+            StageMonitor {
+                name: source.name.clone(),
+                label,
+                x: source.x as f32,
+                y: source.y as f32,
+                box_width: box_w(source) as f32,
+                box_height: box_h(source) as f32,
+                selected: source.name == selected
+                    || group.mirrors.iter().any(|mirror| mirror.name == selected),
+                mirrored: !group.mirrors.is_empty(),
+            }
+        })
+        .collect();
+    let has_mirrors = layout.len() > groups.len();
+    (
+        Row {
+            kind: "monitor-stage".into(),
+            id: "arrangement-stage".into(),
+            stage: monitors,
+            stage_min_x: min_x,
+            stage_min_y: min_y,
+            stage_bw: (max_x - min_x).max(1.0),
+            stage_bh: (max_y - min_y).max(1.0),
+            ..Row::default()
+        },
+        has_mirrors,
+    )
+}
+
 fn displays() -> Page {
+    let layout = crate::displays::load_live();
+    let selected = selected_monitor(&layout);
+    let pending = crate::displays::status();
+    let night = crate::nightlight::load().enabled;
+    displays_page(&layout, selected.as_deref(), pending, night)
+}
+
+fn displays_page(
+    layout: &[crate::displays::Monitor],
+    selected: Option<&str>,
+    pending: crate::displays::Pending,
+    night_enabled: bool,
+) -> Page {
     let mut p = page(
         "displays",
         "Devices",
         "Displays",
         "Drag to arrange. Every change can be kept or reverted.",
     );
-    let layout = display_draft();
-    let pending = crate::displays::status();
     if pending.id != 0 {
-        let mut block = group("Keep this layout?");
+        let mut block = group("Keep these display settings?");
         block.hint = format!(
-            "Reverting in about {} seconds puts the previous arrangement back.",
+            "If you do not choose, BOS goes back to the previous settings. Reverting in about {} seconds.",
             pending.seconds_left
         );
         block.rows = vec![
             Row {
-                kind: "line".into(),
-                id: format!("keep:{}", pending.id),
-                label: "Keep this layout".into(),
-                action: "Keep".into(),
-                primary: true,
+                kind: "leftbutton".into(),
+                id: format!("revert:{}", pending.id),
+                action: "Revert".into(),
                 ..Row::default()
             },
             Row {
-                kind: "line".into(),
-                id: format!("revert:{}", pending.id),
-                label: "Go back to how it was".into(),
-                action: "Revert".into(),
+                kind: "leftbutton".into(),
+                id: format!("keep:{}", pending.id),
+                action: "Keep changes".into(),
+                primary: true,
                 ..Row::default()
             },
         ];
         p = p.push(block);
     }
+    let mut arrangement = group("Arrangement");
     if layout.is_empty() {
-        p = p.rows(
-            "Arrangement",
-            vec![Row {
+        arrangement.rows = vec![Row {
+            kind: "hint".into(),
+            id: "no-monitors".into(),
+            label: "No monitors detected.".into(),
+            ..Row::default()
+        }];
+    } else {
+        let selected_name = selected
+            .filter(|name| layout.iter().any(|monitor| monitor.name == *name))
+            .map(str::to_string)
+            .unwrap_or_else(|| layout[0].name.clone());
+        let (stage, has_mirrors) = stage_row(layout, &selected_name);
+        arrangement.rows.push(stage);
+        if has_mirrors {
+            arrangement.rows.push(Row {
                 kind: "hint".into(),
-                id: "no-monitors".into(),
-                label: "No monitors detected.".into(),
-                ..Row::default()
-            }],
-        );
-    }
-    let names: Vec<String> = layout.iter().map(|m| m.name.clone()).collect();
-    for (index, monitor) in layout.iter().enumerate() {
-        let mut block = group(&monitor.name);
-        block.hint = format!(
-            "{}x{} at {},{}{}",
-            monitor.width,
-            monitor.height,
-            monitor.x,
-            monitor.y,
-            if monitor.disabled { " · off" } else { "" }
-        );
-        block.rows.push(toggle(
-            &format!("on:{}", monitor.name),
-            "Use this display",
-            "",
-            !monitor.disabled,
-        ));
-        if !monitor.disabled {
-            block.rows.push(Row {
-                kind: "select".into(),
-                id: format!("mode:{}", monitor.name),
-                label: "Resolution".into(),
-                value: crate::displays::current_mode(monitor),
-                ..Row::default()
-            });
-            let scales = [1.0, 1.25, 1.5, 2.0];
-            let scale = scales
-                .iter()
-                .copied()
-                .min_by(|a, b| {
-                    (a - monitor.scale)
-                        .abs()
-                        .partial_cmp(&(b - monitor.scale).abs())
-                        .unwrap_or(std::cmp::Ordering::Equal)
-                })
-                .unwrap_or(1.0);
-            block.rows.push(Row {
-                kind: "select".into(),
-                id: format!("scale:{}", monitor.name),
-                label: "Scale".into(),
-                value: format!("{}%", (scale * 100.0).round() as u32),
-                ..Row::default()
-            });
-            let turns = ["Landscape", "Right", "Upside down", "Left"];
-            block.rows.push(Row {
-                kind: "select".into(),
-                id: format!("turn:{}", monitor.name),
-                label: "Rotation".into(),
-                value: turns
-                    .get(monitor.transform as usize)
-                    .copied()
-                    .unwrap_or("Landscape")
+                id: "arrangement-mirrors-hint".into(),
+                label: "Mirrored displays show the same picture, so they are drawn as one screen."
                     .into(),
-                ..Row::default()
-            });
-            block.rows.push(toggle(
-                &format!("vrr:{}", monitor.name),
-                "Adaptive sync".into(),
-                "Matches the screen's refresh rate to the frame rate.",
-                monitor.vrr > 0,
-            ));
-            let mut mirrors = vec!["None".to_string()];
-            mirrors.extend(
-                names
-                    .iter()
-                    .filter(|name| {
-                        *name != &monitor.name
-                            && layout
-                                .iter()
-                                .find(|other| &other.name == *name)
-                                .map(|other| other.mirror_of.is_empty() && !other.disabled)
-                                .unwrap_or(false)
-                    })
-                    .cloned(),
-            );
-            block.rows.push(Row {
-                kind: "select".into(),
-                id: format!("mirror:{}", monitor.name),
-                label: "Mirror".into(),
-                value: if monitor.mirror_of.is_empty() {
-                    "None".into()
-                } else {
-                    monitor.mirror_of.clone()
-                },
-                ..Row::default()
-            });
-            block.rows.push(toggle(
-                &format!("sync:{}", monitor.name),
-                "Adaptive sync",
-                "",
-                monitor.vrr > 0,
-            ));
-            block.rows.push(Row {
-                kind: "input".into(),
-                id: format!("x:{}", monitor.name),
-                label: "Horizontal position".into(),
-                value: monitor.x.to_string(),
-                action: "Set".into(),
-                ..Row::default()
-            });
-            block.rows.push(Row {
-                kind: "input".into(),
-                id: format!("y:{}", monitor.name),
-                label: "Vertical position".into(),
-                value: monitor.y.to_string(),
-                action: "Set".into(),
+                tag: "plain".into(),
                 ..Row::default()
             });
         }
-        let _ = index;
+        arrangement.rows.push(Row {
+            kind: "hint".into(),
+            id: "arrangement-hint".into(),
+            label: "Drag a panel. You can keep or revert the change afterwards.".into(),
+            tag: "plain".into(),
+            ..Row::default()
+        });
+    }
+    p = p.push(arrangement);
+
+    if !layout.is_empty() {
+        let selected_name = selected
+            .filter(|name| layout.iter().any(|monitor| monitor.name == *name))
+            .map(str::to_string)
+            .unwrap_or_else(|| layout[0].name.clone());
+        let live = layout
+            .iter()
+            .find(|monitor| monitor.name == selected_name)
+            .unwrap_or(&layout[0]);
+        let mut block = group(&live.name);
+        block.preserve_title = true;
+        if layout.len() > 1 {
+            block.rows.push(Row {
+                kind: "seg".into(),
+                id: "display-select".into(),
+                label: "Display".into(),
+                options: layout.iter().map(|monitor| monitor.name.clone()).collect(),
+                selected: layout
+                    .iter()
+                    .position(|monitor| monitor.name == live.name)
+                    .unwrap_or(0) as i32,
+                ..Row::default()
+            });
+        }
+        if live.available_modes.is_empty() {
+            block.rows.push(Row {
+                kind: "text".into(),
+                id: format!("resolution:{}", live.name),
+                label: "Resolution".into(),
+                value: mode_fallback(live),
+                ..Row::default()
+            });
+        } else {
+            let options: Vec<String> = live
+                .available_modes
+                .iter()
+                .enumerate()
+                .map(|(index, mode)| {
+                    let label = mode_label(mode);
+                    if index == 0 {
+                        format!("{label} (recommended)")
+                    } else {
+                        label
+                    }
+                })
+                .collect();
+            let selected_index = mode_selected_index(live);
+            block.rows.push(Row {
+                kind: "choice".into(),
+                id: format!("resolution:{}", live.name),
+                label: "Resolution".into(),
+                value: options.get(selected_index).cloned().unwrap_or_default(),
+                options,
+                selected: selected_index as i32,
+                ..Row::default()
+            });
+        }
+        block.rows.push(Row {
+            kind: "seg".into(),
+            id: format!("scale:{}", live.name),
+            label: "Scale".into(),
+            options: DISPLAY_SCALE_LABELS
+                .iter()
+                .map(|label| label.to_string())
+                .collect(),
+            selected: nearest_scale_index(live.scale) as i32,
+            ..Row::default()
+        });
+        block.rows.push(Row {
+            kind: "seg".into(),
+            id: format!("turn:{}", live.name),
+            label: "Rotation".into(),
+            options: DISPLAY_TURNS
+                .iter()
+                .map(|label| label.to_string())
+                .collect(),
+            selected: (live.transform % 4) as i32,
+            ..Row::default()
+        });
+        block.rows.push(toggle(
+            &format!("vrr:{}", live.name),
+            "Adaptive sync",
+            "Smoother games and video on screens that support it.",
+            live.vrr > 0,
+        ));
+        if layout.len() > 1 {
+            let live_mirrors: Vec<&crate::displays::Monitor> = layout
+                .iter()
+                .filter(|monitor| monitor.mirror_of == live.name)
+                .collect();
+            if !live_mirrors.is_empty() {
+                block.rows.push(Row {
+                    kind: "seg".into(),
+                    id: format!("mirrored-by:{}", live.name),
+                    label: "Mirrored by".into(),
+                    hint: format!("These displays show the same picture as {}.", live.name),
+                    options: live_mirrors
+                        .iter()
+                        .map(|monitor| format!("Stop mirroring {}", monitor.name))
+                        .collect(),
+                    selected: -1,
+                    ..Row::default()
+                });
+            } else {
+                let choices = mirror_choices(layout, &live.name);
+                let mut options = vec!["Use as a separate display".to_string()];
+                options.extend(choices.iter().map(|name| format!("Mirror {name}")));
+                let selected_index = if live.mirror_of.is_empty() {
+                    0
+                } else {
+                    choices
+                        .iter()
+                        .position(|name| *name == live.mirror_of)
+                        .map(|index| index + 1)
+                        .unwrap_or(0)
+                };
+                block.rows.push(Row {
+                    kind: "choice".into(),
+                    id: format!("mirror:{}", live.name),
+                    label: if live.mirror_of.is_empty() {
+                        "Mirror another display".into()
+                    } else {
+                        "Mirroring".into()
+                    },
+                    hint: if live.mirror_of.is_empty() {
+                        String::new()
+                    } else {
+                        format!("Showing the same picture as {}.", live.mirror_of)
+                    },
+                    value: options.get(selected_index).cloned().unwrap_or_default(),
+                    options,
+                    selected: selected_index as i32,
+                    ..Row::default()
+                });
+            }
+        }
         p = p.push(block);
     }
-    if !layout.is_empty() {
-        p = p.rows(
-            "Layout",
-            vec![
-                Row {
-                    kind: "leftbutton".into(),
-                    id: "apply".into(),
-                    action: "Apply layout".into(),
-                    primary: true,
-                    ..Row::default()
-                },
-                Row {
-                    kind: "leftbutton".into(),
-                    id: "discard".into(),
-                    action: "Discard changes".into(),
-                    ..Row::default()
-                },
-            ],
-        );
-    }
-    let night = crate::nightlight::load().enabled;
+
     let mut night_block = group("NIGHT LIGHT");
     night_block.hint = "A warmer screen after dark helps you wind down.".into();
-    night_block.rows = vec![toggle("night-light", "Night light", "", night)];
+    night_block.rows = vec![toggle("night-light", "Night light", "", night_enabled)];
     p.push(night_block)
+}
+
+fn apply_display_change(layout: Vec<crate::displays::Monitor>) -> Result<(), String> {
+    if crate::displays::status().id != 0 {
+        return Ok(());
+    }
+    crate::displays::apply(layout, 15).map(|_| ())
 }
 
 fn displays_action(id: &str, action: &str) -> Result<(), String> {
@@ -3560,117 +3869,157 @@ fn displays_action(id: &str, action: &str) -> Result<(), String> {
         cfg.enabled = !cfg.enabled;
         return crate::nightlight::save(&cfg);
     }
-    if id == "discard" {
-        reset_display_draft();
-        return Ok(());
-    }
-    if let Some(name) = id.strip_prefix("vrr:") {
-        if action == "toggle" {
-            let mut layout = display_draft();
-            if let Some(monitor) = layout.iter_mut().find(|monitor| monitor.name == name) {
-                monitor.vrr = if monitor.vrr > 0 { 0 } else { 1 };
-            }
-            set_display_draft(layout);
+    if id == "arrangement-stage" {
+        if let Some(name) = action.strip_prefix("select:") {
+            *display_selected_cell()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = Some(name.to_string());
             return Ok(());
         }
+        if let Some(rest) = action.strip_prefix("move:") {
+            let mut parts = rest.splitn(3, ':');
+            let (Some(name), Some(x), Some(y)) = (parts.next(), parts.next(), parts.next()) else {
+                return Ok(());
+            };
+            let (Ok(x), Ok(y)) = (x.parse::<f64>(), y.parse::<f64>()) else {
+                return Ok(());
+            };
+            let (x, y) = (x.round() as i32, y.round() as i32);
+            *display_selected_cell()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = Some(name.to_string());
+            let mut layout = crate::displays::load_live();
+            let Some(monitor) = layout.iter_mut().find(|monitor| monitor.name == name) else {
+                return Ok(());
+            };
+            monitor.x = x;
+            monitor.y = y;
+            return apply_display_change(layout);
+        }
+        return Ok(());
     }
-    if id == "apply" && action == "action" {
-        let layout = display_draft();
-        crate::displays::apply(layout, 15)?;
+    if id == "display-select" && action.starts_with("seg:") {
+        let index = action
+            .trim_start_matches("seg:")
+            .parse::<usize>()
+            .unwrap_or(0);
+        let layout = crate::displays::load_live();
+        if let Some(monitor) = layout.get(index) {
+            *display_selected_cell()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = Some(monitor.name.clone());
+        }
         return Ok(());
     }
     if let Some(value) = id.strip_prefix("keep:") {
         let number: u64 = value.parse().map_err(|_| "bad change number".to_string())?;
         crate::displays::keep(number)?;
-        reset_display_draft();
         return Ok(());
     }
     if let Some(value) = id.strip_prefix("revert:") {
         let number: u64 = value.parse().map_err(|_| "bad change number".to_string())?;
-        let result = crate::displays::revert(number);
-        reset_display_draft();
-        return result;
+        return crate::displays::revert(number);
     }
-    let mut layout = display_draft();
     let Some((field, name)) = id.split_once(':') else {
         return Ok(());
     };
-    let active_count = layout.iter().filter(|monitor| !monitor.disabled).count();
-    let mirror_choices: Vec<String> = layout
-        .iter()
-        .filter(|other| other.name != name && other.mirror_of.is_empty() && !other.disabled)
-        .map(|other| other.name.clone())
-        .collect();
-    let Some(monitor) = layout.iter_mut().find(|monitor| monitor.name == name) else {
+    let name = name.to_string();
+    let mut layout = crate::displays::load_live();
+    let Some(index) = layout.iter().position(|monitor| monitor.name == name) else {
         return Ok(());
     };
     match field {
-        "on" if action == "toggle" => {
-            if monitor.disabled && active_count == 0 {
-                return Err("at least one display has to stay on".into());
+        "resolution" => {
+            let modes = layout[index].available_modes.clone();
+            if modes.is_empty() {
+                return Ok(());
             }
-            monitor.disabled = !monitor.disabled;
+            let selected = match action
+                .strip_prefix("seg:")
+                .and_then(|v| v.parse::<usize>().ok())
+            {
+                Some(index) => index % modes.len(),
+                None => (mode_selected_index(&layout[index]) + 1) % modes.len(),
+            };
+            if let Some((width, height, refresh)) =
+                modes.get(selected).and_then(|mode| parse_mode_parts(mode))
+            {
+                let monitor = &mut layout[index];
+                monitor.width = width;
+                monitor.height = height;
+                monitor.refresh = refresh;
+            } else {
+                return Ok(());
+            }
         }
-        "mode" if action == "select" => {
-            let current = crate::displays::current_mode(monitor);
-            let index = monitor
-                .available_modes
-                .iter()
-                .position(|mode| mode == &current)
-                .map(|index| (index + 1) % monitor.available_modes.len())
-                .unwrap_or(0);
-            if let Some(mode) = monitor.available_modes.get(index) {
-                if let Some((width, height, refresh)) = parse_mode(mode) {
-                    monitor.width = width;
-                    monitor.height = height;
-                    monitor.refresh = refresh;
+        "scale" => {
+            let selected = match action
+                .strip_prefix("seg:")
+                .and_then(|v| v.parse::<usize>().ok())
+            {
+                Some(index) => index.min(DISPLAY_SCALES.len() - 1),
+                None => (nearest_scale_index(layout[index].scale) + 1) % DISPLAY_SCALES.len(),
+            };
+            layout[index].scale = DISPLAY_SCALES[selected];
+        }
+        "turn" => {
+            let selected = match action
+                .strip_prefix("seg:")
+                .and_then(|v| v.parse::<usize>().ok())
+            {
+                Some(index) => index.min(DISPLAY_TURNS.len() - 1),
+                None => (layout[index].transform as usize + 1) % DISPLAY_TURNS.len(),
+            };
+            layout[index].transform = selected as u32;
+        }
+        "vrr" if action == "toggle" => {
+            layout[index].vrr = if layout[index].vrr > 0 { 0 } else { 1 };
+        }
+        "mirror" => {
+            let choices = mirror_choices(&layout, &name);
+            let selected = match action
+                .strip_prefix("seg:")
+                .and_then(|v| v.parse::<usize>().ok())
+            {
+                Some(index) => index.min(choices.len()),
+                None => {
+                    let current = if layout[index].mirror_of.is_empty() {
+                        0
+                    } else {
+                        choices
+                            .iter()
+                            .position(|choice| *choice == layout[index].mirror_of)
+                            .map(|index| index + 1)
+                            .unwrap_or(0)
+                    };
+                    (current + 1) % (choices.len() + 1)
                 }
-            }
+            };
+            let source = if selected == 0 {
+                String::new()
+            } else {
+                choices.get(selected - 1).cloned().unwrap_or_default()
+            };
+            with_mirror(&mut layout, &name, source);
         }
-        "scale" if action == "select" => {
-            let scales = [1.0, 1.25, 1.5, 2.0];
-            let index = scales
-                .iter()
-                .position(|scale| (scale - monitor.scale).abs() < 0.01)
-                .map(|index| (index + 1) % scales.len())
+        "mirrored-by" if action.starts_with("seg:") => {
+            let index = action
+                .trim_start_matches("seg:")
+                .parse::<usize>()
                 .unwrap_or(0);
-            monitor.scale = scales[index];
-        }
-        "turn" if action == "select" => monitor.transform = (monitor.transform + 1) % 4,
-        "mirror" if action == "select" => {
-            let mut choices = vec![String::new()];
-            choices.extend(mirror_choices.iter().cloned());
-            let index = choices
+            let live_mirrors: Vec<String> = layout
                 .iter()
-                .position(|choice| choice == &monitor.mirror_of)
-                .map(|index| (index + 1) % choices.len())
-                .unwrap_or(0);
-            monitor.mirror_of = choices[index].clone();
-        }
-        "sync" if action == "toggle" => monitor.vrr = if monitor.vrr > 0 { 0 } else { 1 },
-        "x" if action.starts_with("input:") => {
-            monitor.x = action
-                .trim_start_matches("input:")
-                .trim()
-                .parse()
-                .map_err(|_| "positions must be whole numbers".to_string())?;
-        }
-        "y" if action.starts_with("input:") => {
-            monitor.y = action
-                .trim_start_matches("input:")
-                .trim()
-                .parse()
-                .map_err(|_| "positions must be whole numbers".to_string())?;
+                .filter(|monitor| monitor.mirror_of == name)
+                .map(|monitor| monitor.name.clone())
+                .collect();
+            let Some(mirror_name) = live_mirrors.get(index).cloned() else {
+                return Ok(());
+            };
+            with_mirror(&mut layout, &mirror_name, String::new());
         }
         _ => return Ok(()),
     }
-    set_display_draft(layout);
-    Ok(())
-}
-
-fn monitor_count() -> usize {
-    let out = run("hyprctl", &["monitors", "-j"]).unwrap_or_default();
-    out.matches("\"name\"").count()
+    apply_display_change(layout)
 }
 
 // ------------------------------------------------------------------- bluetooth
@@ -9204,14 +9553,22 @@ fn packages() -> Page {
 }
 
 fn firmware() -> Page {
+    let result = crate::updates::firmware();
+    let devices = result.as_deref().unwrap_or_default();
+    let secure_boot = crate::secureboot::get_secure_boot_status();
+    firmware_page(devices, &secure_boot)
+}
+
+fn firmware_page(
+    devices: &[crate::updates::Firmware],
+    secure_boot: &crate::secureboot::SecureBootStatus,
+) -> Page {
     let mut p = page(
         "firmware",
         "System",
         "Firmware",
         "Updates for the computer itself: the BIOS, camera, dock and other parts that support it.",
     );
-    let result = crate::updates::firmware();
-    let devices = result.as_deref().unwrap_or_default();
     let regular: Vec<&crate::updates::Firmware> = devices
         .iter()
         .filter(|device| !device.security_database)
@@ -9279,7 +9636,56 @@ fn firmware() -> Page {
             ..Row::default()
         });
     }
-    p.push(block)
+    p = p.push(block);
+    p.push(secure_boot_block(secure_boot))
+}
+
+fn secure_boot_block(status: &crate::secureboot::SecureBootStatus) -> Block {
+    let mut block = group("Secure Boot");
+    block.rows.push(Row {
+        kind: "hint".into(),
+        id: "secureboot-state".into(),
+        label: crate::secureboot::plain_language(status),
+        ..Row::default()
+    });
+    if status.state == "off" {
+        for (index, step) in crate::secureboot::OFF_GUIDANCE_STEPS.iter().enumerate() {
+            block.rows.push(Row {
+                kind: "hint".into(),
+                id: format!("secureboot-step-{index}"),
+                label: (*step).to_string(),
+                ..Row::default()
+            });
+        }
+    }
+    let note = crate::secureboot::hint_note(status);
+    if !note.is_empty() {
+        block.rows.push(Row {
+            kind: "hint".into(),
+            id: "secureboot-hint".into(),
+            label: note,
+            ..Row::default()
+        });
+    }
+    if status.state == "unknown" && !status.error.is_empty() {
+        block.rows.push(Row {
+            kind: "hint".into(),
+            id: "secureboot-error".into(),
+            label: format!("Could not check Secure Boot: {}", status.error),
+            ..Row::default()
+        });
+    }
+    block.rows.push(Row {
+        kind: "button".into(),
+        id: "secureboot-enable".into(),
+        label: "Secure Boot".into(),
+        hint: crate::secureboot::enable_hint(&status.state).into(),
+        action: "Enable Secure Boot".into(),
+        enabled: status.can_enable,
+        primary: true,
+        ..Row::default()
+    });
+    block
 }
 
 fn channel() -> Page {
@@ -10437,7 +10843,7 @@ pub fn spec_blocks(blocks: Vec<Block>) -> Vec<crate::SpecBlock> {
     blocks
         .into_iter()
         .map(|block| {
-            let title: slint::SharedString = if block.kind == "group" {
+            let title: slint::SharedString = if block.kind == "group" && !block.preserve_title {
                 block.title.to_uppercase().into()
             } else {
                 block.title.into()
@@ -10445,6 +10851,7 @@ pub fn spec_blocks(blocks: Vec<Block>) -> Vec<crate::SpecBlock> {
             crate::SpecBlock {
                 kind: block.kind.into(),
                 title,
+                literal: block.preserve_title,
                 hint: block.hint.into(),
                 icon: block.icon.into(),
                 value: block.value.into(),
@@ -10517,6 +10924,25 @@ pub fn spec_blocks(blocks: Vec<Block>) -> Vec<crate::SpecBlock> {
                                         .collect::<Vec<_>>(),
                                 )),
                                 selected: r.selected,
+                                stage: slint::ModelRc::new(slint::VecModel::from(
+                                    r.stage
+                                        .into_iter()
+                                        .map(|m| crate::StageMonitor {
+                                            name: m.name.into(),
+                                            label: m.label.into(),
+                                            x: m.x,
+                                            y: m.y,
+                                            box_width: m.box_width,
+                                            box_height: m.box_height,
+                                            selected: m.selected,
+                                            mirrored: m.mirrored,
+                                        })
+                                        .collect::<Vec<_>>(),
+                                )),
+                                stage_min_x: r.stage_min_x,
+                                stage_min_y: r.stage_min_y,
+                                stage_bw: r.stage_bw,
+                                stage_bh: r.stage_bh,
                             }
                         })
                         .collect::<Vec<_>>(),
@@ -10998,6 +11424,8 @@ fn dispatch_action(page: &str, block: usize, row: usize, action: &str, current: 
                     crate::updates::firmware_refresh().err()
                 } else if id == "firmware-install" {
                     crate::updates::update("firmware", "").err()
+                } else if id == "secureboot-enable" && action == "action" {
+                    crate::secureboot::enable_secure_boot().err()
                 } else {
                     None
                 }
@@ -12018,6 +12446,63 @@ mod startup_tests {
 
 #[cfg(test)]
 mod display_tests {
+    use super::*;
+    use crate::displays::{parse_monitors, Monitor, Pending};
+
+    // Ground truth read from the shipping Svelte source:
+    //   DisplaysHub.svelte: Layout (Display.svelte) then Night light.
+    //   Display.svelte: Arrangement canvas (300px stage, drag footer hint),
+    //   one monitor card per selected output titled with preserveTitleCase:
+    //     Display seg (only when monitors.length > 1)
+    //     Resolution select, options modeLabel(mode) with " (recommended)"
+    //       on the first, fallback span live.mode when modes are empty
+    //     Scale ui-seg 100% 125% 150% 200%
+    //     Rotation ui-seg Landscape Right Upside down Left
+    //     Adaptive sync SwitchField, hint "Smoother games and video on
+    //       screens that support it." (one toggle, not two)
+    //     when monitors.length > 1: Mirrored by seg (Stop mirroring ...) with
+    //       hint "These displays show the same picture as <name>." OR
+    //       Mirroring / Mirror another display select with hint "Showing the
+    //       same picture as <mirror_of>." and option "Use as a separate
+    //       display" plus "Mirror <name>"
+    //   NightLight.svelte: NIGHT LIGHT card with the Night light toggle.
+    // There is no "Use this display", Layout/Apply/Discard block, position
+    // fields or second Adaptive sync row in Display.svelte.
+    fn fixture(json: &str) -> Vec<Monitor> {
+        let value: serde_json::Value = serde_json::from_str(json).unwrap();
+        parse_monitors(&value)
+    }
+
+    fn single_monitor() -> Vec<Monitor> {
+        fixture(
+            r#"[{
+                "id": 0, "name": "eDP-1", "x": 0, "y": 0,
+                "width": 1920, "height": 1080, "refreshRate": 60.0,
+                "scale": 1.0, "transform": 0, "vrr": false, "mirrorOf": "none",
+                "disabled": false,
+                "availableModes": ["1920x1080@60.00Hz", "1280x720@60.00Hz", "1920x1080@60.00Hz"]
+            }]"#,
+        )
+    }
+
+    fn two_monitors() -> Vec<Monitor> {
+        fixture(
+            r#"[{
+                "id": 0, "name": "eDP-1", "x": 0, "y": 0,
+                "width": 1920, "height": 1080, "refreshRate": 60.0,
+                "scale": 1.0, "transform": 0, "vrr": false, "mirrorOf": "none",
+                "disabled": false,
+                "availableModes": ["1920x1080@60.00Hz", "1280x720@60.00Hz"]
+            }, {
+                "id": 1, "name": "HDMI-A-1", "x": 1920, "y": 0,
+                "width": 2560, "height": 1440, "refreshRate": 60.0,
+                "scale": 1.0, "transform": 0, "vrr": true, "mirrorOf": "none",
+                "disabled": false,
+                "availableModes": ["2560x1440@60.00Hz"]
+            }]"#,
+        )
+    }
+
     #[test]
     fn displays_page_matches_the_svelte_displays_tab_structure() {
         let page = super::displays();
@@ -12057,21 +12542,229 @@ mod display_tests {
         assert_eq!(night.rows.len(), 1);
         assert_eq!(night.rows[0].id, "night-light");
         assert_eq!(night.rows[0].label, "Night light");
-        if super::display_draft().is_empty() {
-            let arrangement = page
-                .blocks
-                .iter()
-                .find(|block| block.title == "Arrangement")
-                .expect("Arrangement card");
-            assert_eq!(arrangement.rows[0].label, "No monitors detected.");
-            let night_index = page.blocks.len() - 1;
-            let arrangement_index = page
-                .blocks
-                .iter()
-                .position(|block| block.title == "Arrangement")
-                .unwrap();
-            assert!(arrangement_index < night_index);
+    }
+
+    #[test]
+    fn displays_no_monitor_branch_stays_as_pr_162_left_it() {
+        let page = displays_page(&[], None, Pending::default(), false);
+        let titles: Vec<&str> = page.blocks.iter().map(|b| b.title.as_str()).collect();
+        assert_eq!(titles, ["Arrangement", "NIGHT LIGHT"]);
+        let arrangement = &page.blocks[0];
+        assert_eq!(arrangement.rows.len(), 1);
+        assert_eq!(arrangement.rows[0].kind, "hint");
+        assert_eq!(arrangement.rows[0].id, "no-monitors");
+        assert_eq!(arrangement.rows[0].label, "No monitors detected.");
+        let night = &page.blocks[1];
+        assert_eq!(
+            night.hint,
+            "A warmer screen after dark helps you wind down."
+        );
+        assert_eq!(night.rows[0].id, "night-light");
+        assert_eq!(night.rows[0].label, "Night light");
+        assert!(!night.rows[0].checked);
+
+        let spec = super::spec_blocks(page.blocks.clone());
+        assert_eq!(spec[0].title, "ARRANGEMENT");
+        assert_eq!(spec[1].title, "NIGHT LIGHT");
+    }
+
+    #[test]
+    fn displays_single_monitor_fixture_matches_svelte_inventory() {
+        let layout = single_monitor();
+        assert_eq!(layout.len(), 1);
+        // parse_monitors dedupes Hyprland's repeated mode entries like the
+        // Svelte get_live_monitors path.
+        assert_eq!(layout[0].available_modes.len(), 2);
+        let page = displays_page(&layout, Some("eDP-1"), Pending::default(), false);
+        let titles: Vec<&str> = page.blocks.iter().map(|b| b.title.as_str()).collect();
+        assert_eq!(titles, ["Arrangement", "eDP-1", "NIGHT LIGHT"]);
+
+        let arrangement = &page.blocks[0];
+        assert_eq!(arrangement.kind, "group");
+        assert_eq!(arrangement.rows.len(), 2);
+        let stage = &arrangement.rows[0];
+        assert_eq!(stage.kind, "monitor-stage");
+        assert_eq!(stage.id, "arrangement-stage");
+        assert_eq!(stage.stage.len(), 1);
+        let panel = &stage.stage[0];
+        assert_eq!(panel.name, "eDP-1");
+        assert_eq!(panel.label, "eDP-1");
+        assert_eq!((panel.x as i32, panel.y as i32), (0, 0));
+        assert_eq!(
+            (panel.box_width as u32, panel.box_height as u32),
+            (1920, 1080)
+        );
+        assert!(panel.selected);
+        assert!(!panel.mirrored);
+        assert_eq!((stage.stage_min_x as i32, stage.stage_min_y as i32), (0, 0));
+        assert_eq!((stage.stage_bw as u32, stage.stage_bh as u32), (1920, 1080));
+        let footer = &arrangement.rows[1];
+        assert_eq!(footer.kind, "hint");
+        assert_eq!(footer.id, "arrangement-hint");
+        assert_eq!(
+            footer.label,
+            "Drag a panel. You can keep or revert the change afterwards."
+        );
+        assert_eq!(footer.tag, "plain");
+
+        let display = &page.blocks[1];
+        assert_eq!(display.kind, "group");
+        assert_eq!(display.title, "eDP-1");
+        assert!(display.preserve_title);
+        assert_eq!(display.hint, "", "no monitor size subline in Svelte");
+        let rows = &display.rows;
+        assert_eq!(rows.len(), 4, "single-monitor card has four rows");
+        assert_eq!(
+            rows.iter()
+                .filter(|row| row.label == "Adaptive sync")
+                .count(),
+            1,
+            "Svelte has one Adaptive sync toggle, not the Slint duplicate"
+        );
+        assert_eq!(rows[0].kind, "choice");
+        assert_eq!(rows[0].id, "resolution:eDP-1");
+        assert_eq!(rows[0].label, "Resolution");
+        assert_eq!(rows[0].value, "1920 × 1080 · 60 Hz (recommended)");
+        assert_eq!(
+            rows[0].options,
+            ["1920 × 1080 · 60 Hz (recommended)", "1280 × 720 · 60 Hz"]
+        );
+        assert_eq!(rows[0].selected, 0);
+        assert_eq!(rows[1].kind, "seg");
+        assert_eq!(rows[1].id, "scale:eDP-1");
+        assert_eq!(rows[1].label, "Scale");
+        assert_eq!(rows[1].options, ["100%", "125%", "150%", "200%"]);
+        assert_eq!(rows[1].selected, 0);
+        assert_eq!(rows[2].kind, "seg");
+        assert_eq!(rows[2].id, "turn:eDP-1");
+        assert_eq!(rows[2].label, "Rotation");
+        assert_eq!(
+            rows[2].options,
+            ["Landscape", "Right", "Upside down", "Left"]
+        );
+        assert_eq!(rows[2].selected, 0);
+        assert_eq!(rows[3].kind, "toggle");
+        assert_eq!(rows[3].id, "vrr:eDP-1");
+        assert_eq!(rows[3].label, "Adaptive sync");
+        assert_eq!(
+            rows[3].hint,
+            "Smoother games and video on screens that support it."
+        );
+        assert!(!rows[3].checked);
+        for old in [
+            "on:eDP-1",
+            "sync:eDP-1",
+            "x:eDP-1",
+            "y:eDP-1",
+            "mirror:eDP-1",
+        ] {
+            assert!(
+                rows.iter().all(|row| row.id != old),
+                "unexpected Slint-only control {old}"
+            );
         }
+        assert!(rows.iter().all(|row| row.label != "Use this display"));
+        assert!(rows.iter().all(|row| row.action != "Apply layout"));
+        assert!(rows.iter().all(|row| row.action != "Discard changes"));
+        assert_eq!(page.blocks.len(), 3, "no Layout card in Svelte");
+
+        let night = &page.blocks[2];
+        assert_eq!(night.title, "NIGHT LIGHT");
+        assert_eq!(
+            night.hint,
+            "A warmer screen after dark helps you wind down."
+        );
+        assert_eq!(night.rows.len(), 1);
+        assert_eq!(night.rows[0].id, "night-light");
+        assert_eq!(night.rows[0].label, "Night light");
+
+        let spec = super::spec_blocks(page.blocks.clone());
+        use slint::Model;
+        assert_eq!(spec[0].title, "ARRANGEMENT");
+        assert_eq!(spec[1].title, "eDP-1", "preserveTitleCase keeps eDP-1");
+        assert!(spec[1].literal);
+        let stage = spec[0].rows.row_data(0).expect("stage row");
+        assert_eq!(stage.kind, "monitor-stage");
+        assert_eq!(stage.stage.row_count(), 1);
+        assert_eq!(stage.stage.row_data(0).expect("stage panel").label, "eDP-1");
+        assert_eq!(spec[2].title, "NIGHT LIGHT");
+    }
+
+    #[test]
+    fn displays_multiple_monitors_follow_svelte_selection_and_mirror_rows() {
+        let layout = two_monitors();
+        let page = displays_page(&layout, Some("eDP-1"), Pending::default(), false);
+        let display = &page.blocks[1];
+        assert_eq!(display.title, "eDP-1");
+        let labels: Vec<&str> = display.rows.iter().map(|r| r.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            [
+                "Display",
+                "Resolution",
+                "Scale",
+                "Rotation",
+                "Adaptive sync",
+                "Mirror another display"
+            ]
+        );
+        assert_eq!(display.rows[0].kind, "seg");
+        assert_eq!(display.rows[0].options, ["eDP-1", "HDMI-A-1"]);
+        assert_eq!(display.rows[0].selected, 0);
+        assert_eq!(display.rows[5].kind, "choice");
+        assert_eq!(
+            display.rows[5].options,
+            ["Use as a separate display", "Mirror HDMI-A-1"]
+        );
+        assert_eq!(display.rows[5].value, "Use as a separate display");
+        assert_eq!(display.rows[5].selected, 0);
+        assert_eq!(display.rows[5].hint, "");
+        assert_eq!(
+            display
+                .rows
+                .iter()
+                .filter(|r| r.label == "Adaptive sync")
+                .count(),
+            1
+        );
+        let stage = &page.blocks[0].rows[0];
+        assert_eq!(stage.stage.len(), 2);
+        assert!(stage.stage[0].selected);
+        assert!(!stage.stage[1].selected);
+        assert_eq!(stage.stage_bw as u32, 4480);
+
+        // A mirror shows Mirroring and the source shows Mirrored by.
+        let mut mirrored = layout.clone();
+        mirrored[1].name = "HDMI-A-1".into();
+        mirrored[1].mirror_of = "eDP-1".into();
+        let page = displays_page(&mirrored, Some("eDP-1"), Pending::default(), false);
+        let arrangement = &page.blocks[0];
+        let hint_ids: Vec<&str> = arrangement
+            .rows
+            .iter()
+            .filter(|r| r.kind == "hint")
+            .map(|r| r.id.as_str())
+            .collect();
+        assert_eq!(hint_ids, ["arrangement-mirrors-hint", "arrangement-hint"]);
+        let stage = &arrangement.rows[0];
+        assert_eq!(stage.stage.len(), 1);
+        assert_eq!(stage.stage[0].label, "eDP-1 + HDMI-A-1");
+        assert!(stage.stage[0].mirrored);
+        let source = &page.blocks[1];
+        let row = source.rows.last().expect("mirror row");
+        assert_eq!(row.label, "Mirrored by");
+        assert_eq!(row.hint, "These displays show the same picture as eDP-1.");
+        assert_eq!(row.options, ["Stop mirroring HDMI-A-1"]);
+        assert_eq!(row.selected, -1);
+
+        let page = displays_page(&mirrored, Some("HDMI-A-1"), Pending::default(), false);
+        let mirror = &page.blocks[1];
+        assert_eq!(mirror.title, "HDMI-A-1");
+        let row = mirror.rows.last().expect("mirror row");
+        assert_eq!(row.label, "Mirroring");
+        assert_eq!(row.hint, "Showing the same picture as eDP-1.");
+        assert_eq!(row.value, "Mirror eDP-1");
+        assert_eq!(row.selected, 1);
     }
 }
 
@@ -12383,6 +13076,152 @@ mod link_tests {
             assert!(linked.contains(&id), "no link reaches {id}");
         }
         assert!(ids.contains("nightlight"), "nightlight is not a page");
+    }
+}
+
+#[cfg(test)]
+mod secure_boot_page_tests {
+    use super::*;
+    use crate::secureboot::SecureBootStatus;
+
+    fn status(state: &str) -> SecureBootStatus {
+        SecureBootStatus {
+            state: state.into(),
+            setup_mode: "false".into(),
+            secure_boot: "false".into(),
+            keys_present: "false".into(),
+            signed: "unknown".into(),
+            source: "live".into(),
+            hint_message: String::new(),
+            hint_command: String::new(),
+            offered_at: String::new(),
+            error: String::new(),
+            can_enable: matches!(state, "setup-mode" | "signing-failed"),
+        }
+    }
+
+    fn card(status: &SecureBootStatus) -> Block {
+        let page = firmware_page(&[], status);
+        assert_eq!(page.id, "firmware");
+        assert_eq!(
+            page.blocks.first().map(|block| block.title.as_str()),
+            Some("Device firmware")
+        );
+        page.blocks
+            .into_iter()
+            .find(|block| block.title == "Secure Boot")
+            .expect("Secure Boot card")
+    }
+
+    #[test]
+    fn firmware_page_has_secure_boot_card_and_state_text() {
+        for (state, needle) in [
+            ("enrolled", "signed and protected"),
+            ("off", "Secure Boot is off"),
+            ("setup-mode", "can be enrolled now"),
+            ("bios", "does not apply"),
+            ("signing-failed", "did not finish"),
+            ("unknown", "unknown"),
+        ] {
+            let block = card(&status(state));
+            let state_row = block
+                .rows
+                .iter()
+                .find(|row| row.id == "secureboot-state")
+                .expect("state row");
+            assert!(
+                state_row.label.contains(needle),
+                "{state}: {}",
+                state_row.label
+            );
+        }
+    }
+
+    #[test]
+    fn enable_button_is_disabled_per_state() {
+        for (state, enabled) in [
+            ("enrolled", false),
+            ("off", false),
+            ("setup-mode", true),
+            ("bios", false),
+            ("signing-failed", true),
+            ("unknown", false),
+        ] {
+            let block = card(&status(state));
+            let button = block
+                .rows
+                .iter()
+                .find(|row| row.id == "secureboot-enable")
+                .expect("enable button");
+            assert_eq!(button.action, "Enable Secure Boot");
+            assert_eq!(button.enabled, enabled, "{state} enablement");
+            assert!(!button.hint.is_empty(), "{state} hint");
+        }
+    }
+
+    #[test]
+    fn off_state_surfaces_helper_guidance_steps() {
+        let block = card(&status("off"));
+        let steps: Vec<&str> = block
+            .rows
+            .iter()
+            .filter(|row| row.id.starts_with("secureboot-step-"))
+            .map(|row| row.label.as_str())
+            .collect();
+        assert_eq!(steps.len(), crate::secureboot::OFF_GUIDANCE_STEPS.len());
+        assert!(steps
+            .iter()
+            .any(|step| step.contains("clear/erase the Secure Boot keys")));
+        assert!(steps
+            .iter()
+            .any(|step| step.contains("bos-secureboot-enable")));
+        assert!(steps.iter().any(|step| step.contains("Enabled")));
+    }
+
+    #[test]
+    fn hint_off_from_skipped_install_shows_off_message_and_disabled_button() {
+        let mut hint = status("off");
+        hint.source = "hint".into();
+        hint.hint_message =
+            "BOS installed with Secure Boot off because the firmware still has factory keys."
+                .into();
+        let block = card(&hint);
+        let state_row = block
+            .rows
+            .iter()
+            .find(|row| row.id == "secureboot-state")
+            .expect("state row");
+        assert!(state_row.label.contains("Secure Boot is off"));
+        assert!(state_row.label.contains("Setup Mode"));
+        let note = block
+            .rows
+            .iter()
+            .find(|row| row.id == "secureboot-hint")
+            .expect("hint note");
+        assert!(note.label.contains("factory keys"));
+        let button = block
+            .rows
+            .iter()
+            .find(|row| row.id == "secureboot-enable")
+            .expect("enable button");
+        assert!(!button.enabled);
+        assert!(block
+            .rows
+            .iter()
+            .any(|row| row.id.starts_with("secureboot-step-")));
+    }
+
+    #[test]
+    fn unknown_state_shows_probe_error_for_troubleshooting() {
+        let mut unknown = status("unknown");
+        unknown.error = "pkexec: No such file or directory".into();
+        let block = card(&unknown);
+        let detail = block
+            .rows
+            .iter()
+            .find(|row| row.id == "secureboot-error")
+            .expect("probe error row");
+        assert!(detail.label.contains("No such file or directory"));
     }
 }
 
