@@ -32,6 +32,7 @@ pub struct Row {
     pub max: f32,
     pub options: Vec<String>,
     pub selected: i32,
+    pub placeholder: String,
 }
 
 impl Default for Row {
@@ -59,6 +60,7 @@ impl Default for Row {
             max: 0.0,
             options: Vec::new(),
             selected: -1,
+            placeholder: String::new(),
         }
     }
 }
@@ -151,6 +153,24 @@ impl Page {
         block.rows = rows;
         self.blocks.push(block);
         self
+    }
+    fn bare(mut self, rows: Vec<Row>) -> Self {
+        let mut block = Block {
+            kind: "bare".into(),
+            rows,
+            ..Block::default()
+        };
+        block.kind = "bare".into();
+        self.blocks.push(block);
+        self
+    }
+}
+
+fn panel_block(rows: Vec<Row>) -> Block {
+    Block {
+        kind: "panel".into(),
+        rows,
+        ..Block::default()
     }
 }
 
@@ -864,97 +884,134 @@ fn desktop_name(id: &str) -> String {
 
 // ------------------------------------------------------------------- printers
 
-fn printers() -> Page {
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct PrinterEntry {
+    pub name: String,
+    pub status: String,
+    pub enabled: bool,
+    pub is_default: bool,
+}
+
+/// Parse `lpstat -p -d` into rows the way src/src/commands/printing.rs does.
+pub(crate) fn parse_printers(text: &str) -> Vec<PrinterEntry> {
+    let mut printers = Vec::new();
+    let mut default = None;
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some(rest) = line.strip_prefix("printer ") {
+            let mut parts = rest.splitn(2, ' ');
+            let name = parts.next().unwrap_or("").to_string();
+            let rest = parts.next().unwrap_or("");
+            if name.is_empty() {
+                continue;
+            }
+            let enabled = !rest.contains("disabled");
+            let status = rest
+                .strip_prefix("is ")
+                .unwrap_or(rest)
+                .split(".  ")
+                .next()
+                .unwrap_or(rest)
+                .trim()
+                .to_string();
+            printers.push(PrinterEntry {
+                name,
+                status,
+                enabled,
+                is_default: false,
+            });
+        } else if let Some(name) = line.strip_prefix("system default destination: ") {
+            default = Some(name.trim().to_string());
+        } else if line == "no system default destination" {
+            default = None;
+        }
+    }
+    if let Some(name) = default {
+        for printer in &mut printers {
+            printer.is_default = printer.name == name;
+        }
+    }
+    printers
+}
+
+fn printer_display_name(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    let mut separator = false;
+    for ch in name.chars() {
+        if ch == '_' || ch == '-' {
+            if !separator {
+                out.push(' ');
+            }
+            separator = true;
+        } else {
+            out.push(ch);
+            separator = false;
+        }
+    }
+    out
+}
+
+fn printer_state(printer: &PrinterEntry) -> String {
+    if !printer.enabled {
+        return "Turned off".into();
+    }
+    let status = printer.status.to_lowercase();
+    if status.contains("idle") {
+        return "Ready".into();
+    }
+    if status.contains("print") {
+        return "Printing".into();
+    }
+    let mut chars = printer.status.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+        None => String::new(),
+    }
+}
+
+fn printers_from(entries: Vec<PrinterEntry>, state: Option<(&str, bool)>) -> Page {
     let mut p = page(
         "printers",
         "Devices",
         "Printers",
         "Printers on your network usually show up on their own.",
     );
-    let out = Command::new("lpstat").args(["-p", "-d"]).output();
-    let (mut rows, mut state_text) = (Vec::new(), String::new());
-    match out {
-        Ok(o) if o.status.success() || o.status.code() == Some(1) => {
-            let text = String::from_utf8_lossy(&o.stdout).to_string();
-            let default = text
-                .lines()
-                .find_map(|l| l.strip_prefix("system default destination: "))
-                .map(|s| s.trim().to_string())
-                .unwrap_or_default();
-            let mut lines = text.lines().peekable();
-            while let Some(line) = lines.next() {
-                if let Some(rest) = line.strip_prefix("printer ") {
-                    let name = rest.split_whitespace().next().unwrap_or("").to_string();
-                    let status = rest.to_string();
-                    let ready = status.contains("is idle");
-                    let disabled = status.contains("disabled");
-                    let mut row = item(
-                        &format!("printer:{name}"),
-                        "",
-                        &name.replace(['_', '-'], " "),
-                        &if disabled {
-                            format!(
-                                "Turned off{}",
-                                if name == default {
-                                    " · default printer"
-                                } else {
-                                    ""
-                                }
-                            )
-                        } else if ready {
-                            format!(
-                                "Ready{}",
-                                if name == default {
-                                    " · default printer"
-                                } else {
-                                    ""
-                                }
-                            )
-                        } else {
-                            status.clone()
-                        },
-                    );
-                    if name != default {
-                        row.action = "Make default".into();
-                    }
-                    rows.push(row);
-                }
-            }
-            // One printer has nothing to choose between, so the shipping page
-            // hides Make default there; clear the lone row's action.
-            if rows.len() == 1 {
-                rows[0].action.clear();
-            }
-            if rows.is_empty() {
-                state_text = "No printers configured yet. Add one below.".into();
-            }
-        }
-        Ok(o) => {
-            let detail = String::from_utf8_lossy(&o.stderr).trim().to_string();
-            state_text = if detail.is_empty() {
-                "The printing service isn't answering.".into()
-            } else {
-                format!("The printing service isn't answering. {detail}")
-            }
-        }
-        Err(error) => state_text = format!("The printing service isn't answering. {error}"),
-    }
     let mut block = group("Your printers");
-    block.rows = rows;
-    if !state_text.is_empty() {
+    let count = entries.len();
+    for printer in &entries {
+        let mut row = item(
+            &format!("printer:{}", printer.name),
+            crate::icons::commands("printer"),
+            &printer_display_name(&printer.name),
+            &format!(
+                "{}{}",
+                printer_state(printer),
+                if printer.is_default {
+                    " · default printer"
+                } else {
+                    ""
+                }
+            ),
+        );
+        if !printer.is_default && count > 1 {
+            row.action = "Make default".into();
+        }
+        block.rows.push(row);
+    }
+    if let Some((text, error)) = state {
         block.rows.push(Row {
-            kind: "text".into(),
+            kind: if error { "error" } else { "hint" }.into(),
             id: "state".into(),
-            label: state_text,
+            label: text.into(),
             ..Row::default()
         });
     }
     p = p.push(block);
     let mut add = item(
         "find",
-        "",
+        crate::icons::commands("search"),
         "Find a printer",
-        "Looks on your network and USB, installs drivers, and opens the queue settings.",
+        "Looks on your network and USB, and installs drivers.",
     );
     add.action = "Open".into();
     add.primary = true;
@@ -962,16 +1019,59 @@ fn printers() -> Page {
     add_block.rows = vec![add, disclosure_row("printer-address", "Add by address")];
     if disclosure_open("printer-address", false) {
         add_block.rows.push(Row {
-            kind: "input".into(),
+            kind: "inline-input".into(),
             id: "printer-add".into(),
-            label: "Printer address".into(),
-            hint: "192.168.1.20 or ipp://printer.local/ipp/print. Works with most printers made after 2015.".into(),
+            placeholder: "192.168.1.20 or ipp://printer.local/ipp/print".into(),
             value: String::new(),
             action: "Add".into(),
+            tag: "require-input".into(),
+            ..Row::default()
+        });
+        add_block.rows.push(Row {
+            kind: "hint".into(),
+            id: "printer-add-hint".into(),
+            label: "For printers that aren't found by themselves. Works with most printers made after 2015.".into(),
+            tag: "plain".into(),
             ..Row::default()
         });
     }
     p.push(add_block)
+}
+
+fn printers() -> Page {
+    let out = Command::new("lpstat").args(["-p", "-d"]).output();
+    match out {
+        Ok(o) => {
+            let stdout = String::from_utf8_lossy(&o.stdout).to_string();
+            let stderr = String::from_utf8_lossy(&o.stderr).to_string();
+            let text = format!("{stdout}\n{stderr}").to_ascii_lowercase();
+            let no_destinations = text.contains("no destinations added");
+            if o.status.success() || no_destinations {
+                let entries = parse_printers(&stdout);
+                let state = entries
+                    .is_empty()
+                    .then_some(("No printers configured yet. Add one below.", false));
+                printers_from(entries, state)
+            } else {
+                let detail = stderr.trim();
+                let detail = if detail.is_empty() {
+                    stdout.trim()
+                } else {
+                    detail
+                };
+                let message = if detail.is_empty() {
+                    "The printing service isn't answering. Check that CUPS is installed and running.".into()
+                } else {
+                    format!("The printing service isn't answering. {detail}")
+                };
+                printers_from(Vec::new(), Some((&message, true)))
+            }
+        }
+        Err(error) => {
+            let message = format!("The printing service isn't answering. {error}");
+            printers_from(Vec::new(), Some((&message, true)))
+        }
+    }
 }
 
 fn add_printer(name: &str, uri: &str) -> Result<(), String> {
@@ -4903,14 +5003,32 @@ fn mouse() -> Page {
 
 // ------------------------------------------------------------------------ lock
 
-fn lock() -> Page {
+fn lock_custom_cell() -> &'static Mutex<bool> {
+    static CUSTOM: OnceLock<Mutex<bool>> = OnceLock::new();
+    CUSTOM.get_or_init(|| Mutex::new(false))
+}
+
+fn lock_fonts(current: &str) -> Vec<String> {
+    let mut fonts: Vec<String> = Vec::new();
+    for font in std::iter::once(current).chain(LOCK_FONTS.iter().copied()) {
+        if !font.is_empty() && !fonts.iter().any(|existing| existing == font) {
+            fonts.push(font.to_string());
+        }
+    }
+    fonts
+}
+
+fn is_custom_clock(format: &str) -> bool {
+    !matches!(format, "%H:%M" | "%H:%M:%S" | "%I:%M %p" | "%I:%M:%S %p")
+}
+
+fn lock_from(cfg: &LockConf, custom: bool, has_example: bool) -> Page {
     let mut p = page(
         "lock",
         "Personalise",
         "Lock screen",
         "What you see when the screen locks.",
     );
-    let cfg = breadlock_conf();
     let mut rows = vec![Row {
         kind: "seg".into(),
         id: "background".into(),
@@ -4921,9 +5039,9 @@ fn lock() -> Page {
     }];
     if cfg.background_mode != "color" {
         rows.push(Row {
-            kind: "input".into(),
-            id: "background-path".into(),
-            label: "Picture file".into(),
+            kind: "button".into(),
+            id: "lock-browse".into(),
+            label: "Picture".into(),
             hint: cfg
                 .background_path
                 .rsplit('/')
@@ -4931,40 +5049,56 @@ fn lock() -> Page {
                 .filter(|name| !name.is_empty())
                 .unwrap_or("None chosen")
                 .into(),
-            value: cfg.background_path.clone(),
-            action: "Set".into(),
+            action: "Choose…".into(),
+            tag: "solid".into(),
             ..Row::default()
         });
-        rows.push(button("lock-browse", "Choose a picture", "Choose…"));
+    }
+    if custom {
+        rows.push(Row {
+            kind: "input".into(),
+            id: "clock-custom".into(),
+            label: "Clock".into(),
+            hint: "Custom format".into(),
+            value: cfg.clock_format.clone(),
+            placeholder: "%H:%M".into(),
+            action: "Reset".into(),
+            tag: "action".into(),
+            ..Row::default()
+        });
+    } else {
+        rows.push(Row {
+            kind: "seg".into(),
+            id: "clock".into(),
+            label: "Clock".into(),
+            options: vec!["24-hour".into(), "12-hour".into()],
+            selected: if cfg.clock_format.contains("%I") {
+                1
+            } else {
+                0
+            },
+            ..Row::default()
+        });
         rows.push(toggle(
-            "background-blur",
-            "Blur the picture",
+            "seconds",
+            "Show seconds",
             "",
-            cfg.background_blur,
+            cfg.clock_format.contains("%S"),
         ));
     }
+    let waits = wait_values(cfg.fail_timeout_ms);
     rows.push(Row {
         kind: "seg".into(),
-        id: "clock".into(),
-        label: "Clock".into(),
-        options: vec!["24-hour".into(), "12-hour".into()],
-        selected: if cfg.clock_format.contains("%I") {
-            1
-        } else {
-            0
-        },
+        id: "fail-timeout".into(),
+        label: "After a wrong password, wait".into(),
+        options: waits.iter().map(|ms| wait_label(*ms)).collect(),
+        selected: waits
+            .iter()
+            .position(|ms| *ms == cfg.fail_timeout_ms)
+            .unwrap_or(0) as i32,
         ..Row::default()
     });
-    rows.push(toggle(
-        "seconds",
-        "Show seconds",
-        "",
-        cfg.clock_format.contains("%S"),
-    ));
-    let mut fonts: Vec<String> = LOCK_FONTS.iter().map(|font| font.to_string()).collect();
-    if !fonts.contains(&cfg.font_family) {
-        fonts.push(cfg.font_family.clone());
-    }
+    let fonts = lock_fonts(&cfg.font_family);
     rows.push(Row {
         kind: "choice".into(),
         id: "font".into(),
@@ -4976,66 +5110,53 @@ fn lock() -> Page {
             .unwrap_or(0) as i32,
         ..Row::default()
     });
-    let waits = wait_values(cfg.fail_timeout_ms);
-    rows.push(Row {
-        kind: "choice".into(),
-        id: "fail-timeout".into(),
-        label: "After a wrong password, wait".into(),
-        options: waits.iter().map(|ms| wait_label(*ms)).collect(),
-        selected: waits
-            .iter()
-            .position(|ms| *ms == cfg.fail_timeout_ms)
-            .unwrap_or(0) as i32,
-        ..Row::default()
-    });
     p = p.rows("Look", rows);
-    p = p.rows(
-        "",
-        vec![Row {
-            kind: "leftbutton".into(),
-            id: "lock-now".into(),
-            action: "Lock now to preview".into(),
-            ..Row::default()
-        }],
-    );
+    p = p.bare(vec![Row {
+        kind: "leftbutton".into(),
+        id: "lock-now".into(),
+        action: "Lock now to preview".into(),
+        icon: crate::icons::commands("lock").into(),
+        ..Row::default()
+    }]);
     let mut advanced = vec![disclosure_row("lock-advanced", "Advanced")];
     if disclosure_open("lock-advanced", false) {
-        advanced.extend([
-            Row {
-                kind: "input".into(),
-                id: "clock-custom".into(),
-                label: "Clock format".into(),
-                hint: "Write your own, like %A %H:%M for the weekday too.".into(),
-                value: cfg.clock_format.clone(),
-                action: "Save".into(),
-                ..Row::default()
+        advanced.push(Row {
+            kind: "line".into(),
+            id: "clock-customise".into(),
+            label: "Clock format".into(),
+            hint: "Write your own, like %A %H:%M for the weekday too.".into(),
+            action: "Customise".into(),
+            tag: "plain".into(),
+            ..Row::default()
+        });
+        advanced.push(Row {
+            kind: "line".into(),
+            id: "open-lock-config".into(),
+            label: "Settings file".into(),
+            hint: "Every lock screen option, in a text editor.".into(),
+            action: "Open".into(),
+            value: if has_example {
+                "Example".into()
+            } else {
+                String::new()
             },
-            button("clock-reset", "Reset the clock format", "Reset"),
-            Row {
-                kind: "line".into(),
-                id: "open-lock-config".into(),
-                label: "Settings file".into(),
-                hint: "Every lock screen option, in a text editor.".into(),
-                action: "Open".into(),
-                ..Row::default()
-            },
-        ]);
-        if example_path().is_some() {
-            advanced.push(Row {
-                kind: "line".into(),
-                id: "open-lock-example".into(),
-                label: "Example settings file".into(),
-                hint: "The full set of options.".into(),
-                action: "Open".into(),
-                ..Row::default()
-            });
-        }
+            ..Row::default()
+        });
     }
-    p.rows("Advanced", advanced)
+    p.bare(advanced)
+}
+
+fn lock() -> Page {
+    let cfg = breadlock_conf();
+    let custom = is_custom_clock(&cfg.clock_format)
+        || *lock_custom_cell()
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+    lock_from(&cfg, custom, example_path().is_some())
 }
 
 fn wait_values(current: i64) -> Vec<i64> {
-    let mut values = vec![0, 500, 1000, 2000, current];
+    let mut values = vec![500, 1000, 2000, current];
     values.sort_unstable();
     values.dedup();
     values
@@ -5046,7 +5167,7 @@ fn wait_label(ms: i64) -> String {
         0 => "Don't wait".into(),
         500 => "Half a second".into(),
         1000 => "1 second".into(),
-        _ => format!("{:.0} seconds", ms as f64 / 1000.0),
+        _ => format!("{} seconds", ms as f64 / 1000.0),
     }
 }
 
@@ -6314,14 +6435,7 @@ fn bread_action(id: &str, action: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn ime_page() -> Page {
-    let mut p = page(
-        "ime",
-        "Devices",
-        "Input method",
-        "Type Japanese, Chinese or Korean with an input method.",
-    );
-    let status = crate::ime::status();
+fn ime_blocks(status: &crate::ime::Status, packages: &[(&str, bool)]) -> Vec<Block> {
     let mut block = group("fcitx5");
     block.hint = "Starts fcitx5. Running apps need a logout.".into();
     block.rows.push(toggle(
@@ -6329,10 +6443,8 @@ fn ime_page() -> Page {
         "Enable fcitx5 for this session",
         if status.running {
             "fcitx5 is running."
-        } else if status.installed {
-            "fcitx5 is installed but not running."
         } else {
-            "fcitx5 is not installed yet."
+            "fcitx5 is not running."
         },
         status.enabled,
     ));
@@ -6343,35 +6455,51 @@ fn ime_page() -> Page {
         action: "Open".into(),
         ..Row::default()
     });
-    p = p.push(block);
-    let packages = crate::ime::packages();
-    let missing: Vec<String> = packages
-        .iter()
-        .filter(|(_, installed)| !installed)
-        .map(|(name, _)| (*name).to_string())
-        .collect();
-    let mut package_rows: Vec<Row> = packages
-        .into_iter()
-        .map(|(name, installed)| Row {
+    let mut packages_block = group("Packages");
+    packages_block.hint =
+        "fcitx5-im (group) plus GTK/Qt modules and a CJK table (fcitx5-chinese-addons).".into();
+    let mut missing = false;
+    for (name, installed) in packages {
+        if !installed {
+            missing = true;
+        }
+        packages_block.rows.push(Row {
             kind: "value".into(),
             id: format!("ime-package-{name}"),
-            label: name.into(),
-            value: if installed { "Installed" } else { "Missing" }.into(),
+            label: if *installed {
+                (*name).to_string()
+            } else {
+                format!("{name} (missing)")
+            },
             ..Row::default()
-        })
-        .collect();
-    if !missing.is_empty() {
-        package_rows.push(Row {
+        });
+    }
+    if missing {
+        packages_block.rows.push(Row {
             kind: "line".into(),
             id: "ime-install".into(),
             label: "Install missing".into(),
-            hint: missing.join(", "),
             action: "Install".into(),
             primary: true,
             ..Row::default()
         });
     }
-    p.rows("Packages", package_rows)
+    vec![block, packages_block]
+}
+
+fn ime_page() -> Page {
+    let mut p = page(
+        "ime",
+        "Devices",
+        "Input method",
+        "Type Japanese, Chinese or Korean with an input method.",
+    );
+    let status = crate::ime::status();
+    let packages = crate::ime::packages();
+    for block in ime_blocks(&status, &packages) {
+        p = p.push(block);
+    }
+    p
 }
 
 fn nightlight() -> Page {
@@ -7553,7 +7681,7 @@ fn memory() -> Page {
     p.push(recent)
 }
 
-const KEYBOARD_LAYOUTS: [(&str, &str); 31] = [
+const KEYBOARD_LAYOUTS: [(&str, &str); 30] = [
     ("us", "English (US)"),
     ("gb", "English (UK)"),
     ("de", "German"),
@@ -7584,7 +7712,6 @@ const KEYBOARD_LAYOUTS: [(&str, &str); 31] = [
     ("be", "Belgian"),
     ("at", "German (Austria)"),
     ("ie", "English (Ireland)"),
-    ("dvorak", "Dvorak"),
 ];
 
 fn configured_keyboard_layout() -> String {
@@ -8407,7 +8534,36 @@ fn spawn_editor(path: &std::path::Path) -> Result<(), String> {
         .map_err(|error| error.to_string())
 }
 
+fn open_lock_example() -> Result<(), String> {
+    let candidates = [
+        "/usr/share/doc/breadlock/breadlock.example.toml",
+        "/usr/share/breadlock/breadlock.example.toml",
+        "/usr/share/doc/breadlock/examples/breadlock.example.toml",
+    ];
+    if let Some(path) = candidates
+        .iter()
+        .find(|path| std::path::Path::new(path).is_file())
+    {
+        return spawn_editor(std::path::Path::new(path));
+    }
+    Err("no example file is installed".into())
+}
+
 fn lock_action(id: &str, action: &str) -> Result<(), String> {
+    if id == "lock-advanced" && action == "action" {
+        let open = disclosure_open(id, false);
+        disclosure_state()
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(id.to_string(), !open);
+        return Ok(());
+    }
+    if id == "clock-customise" && action == "action" {
+        *lock_custom_cell()
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = true;
+        return Ok(());
+    }
     let mut cfg = crate::lock::load()?;
     if let Some(index) = action
         .strip_prefix("seg:")
@@ -8424,14 +8580,7 @@ fn lock_action(id: &str, action: &str) -> Result<(), String> {
                 return crate::lock::save(&cfg);
             }
             "font" => {
-                let fonts = {
-                    let mut fonts: Vec<String> =
-                        LOCK_FONTS.iter().map(|font| font.to_string()).collect();
-                    if !fonts.contains(&cfg.font_family) {
-                        fonts.push(cfg.font_family.clone());
-                    }
-                    fonts
-                };
+                let fonts = lock_fonts(&cfg.font_family);
                 if let Some(font) = fonts.get(index) {
                     cfg.font_family = font.clone();
                     return crate::lock::save(&cfg);
@@ -8460,7 +8609,7 @@ fn lock_action(id: &str, action: &str) -> Result<(), String> {
         }
         return Ok(());
     }
-    if action == "action" && id == "clock-reset" {
+    if action == "action" && (id == "clock-reset" || id == "clock-custom") {
         cfg.clock_format = "%H:%M".into();
         return crate::lock::save(&cfg);
     }
@@ -8487,22 +8636,13 @@ fn lock_action(id: &str, action: &str) -> Result<(), String> {
         let _ = Command::new("loginctl").arg("lock-session").spawn();
         return Ok(());
     }
-    if action == "action" && id == "open-lock-config" {
+    if id == "open-lock-config" && action == "action" {
         return spawn_editor(&crate::lock::path());
     }
-    if action == "action" && id == "open-lock-example" {
-        let candidates = [
-            "/usr/share/doc/breadlock/breadlock.example.toml",
-            "/usr/share/breadlock/breadlock.example.toml",
-            "/usr/share/doc/breadlock/examples/breadlock.example.toml",
-        ];
-        if let Some(path) = candidates
-            .iter()
-            .find(|path| std::path::Path::new(path).is_file())
-        {
-            return spawn_editor(std::path::Path::new(path));
-        }
-        return Err("no example file is installed".into());
+    if (id == "open-lock-config" && action == "action2")
+        || (id == "open-lock-example" && action == "action")
+    {
+        return open_lock_example();
     }
     Ok(())
 }
@@ -8786,6 +8926,7 @@ struct AppSearch {
     source: String,
     results: Vec<crate::apps::App>,
     errors: Vec<String>,
+    searched: bool,
 }
 
 const APP_SOURCES: [(&str, &str); 4] = [
@@ -8874,27 +9015,20 @@ fn aur() -> Page {
     p.push(block)
 }
 
-fn packages() -> Page {
-    let mut p = page(
-        "packages",
-        "System",
-        "Packages",
-        "Bread apps installed with bakery, and the system packages below them.",
-    );
+fn packages_blocks() -> Vec<Block> {
+    let mut blocks = Vec::new();
     let installed = crate::apps::bakery_packages();
     let outdated: Vec<String> = crate::updates::bakery_updates()
         .map(|pending| pending.into_iter().map(|item| item.name).collect())
         .unwrap_or_default();
     if installed.is_empty() {
-        p = p.rows(
-            "Bread ecosystem (bakery)",
-            vec![Row {
-                kind: "hint".into(),
-                id: "packages-empty".into(),
-                label: "No bakery packages found. ~/.local/state/bakery/installed.json is missing or empty.".into(),
-                ..Row::default()
-            }],
-        );
+        blocks.push(group("Bread ecosystem (bakery)"));
+        blocks[0].rows.push(Row {
+            kind: "hint".into(),
+            id: "packages-empty".into(),
+            label: "No bakery packages found. ~/.local/state/bakery/installed.json is missing or empty.".into(),
+            ..Row::default()
+        });
     } else {
         let mut block = group("Bread ecosystem (bakery)");
         for (name, version) in &installed {
@@ -8917,7 +9051,7 @@ fn packages() -> Page {
             action: "Run".into(),
             ..Row::default()
         });
-        p = p.push(block);
+        blocks.push(block);
     }
     let mut system = group("System packages (pacman)");
     system.hint = "Official repositories. Needs your password.".into();
@@ -8928,7 +9062,37 @@ fn packages() -> Page {
         action: "Run".into(),
         ..Row::default()
     }];
-    p.push(system)
+    blocks.push(system);
+    blocks
+}
+
+fn packages() -> Page {
+    let mut p = page(
+        "packages",
+        "System",
+        "Packages",
+        "Bread apps installed with bakery, and the system packages below them.",
+    );
+    for block in packages_blocks() {
+        p = p.push(block);
+    }
+    p
+}
+
+fn packages_action(id: &str, action: &str) -> Result<(), String> {
+    if action != "action" {
+        return Ok(());
+    }
+    if let Some(name) = id.strip_prefix("package-update-") {
+        return crate::updates::update("bakery", name);
+    }
+    if id == "packages-update-all" {
+        return crate::updates::update("bakery", "");
+    }
+    if id == "packages-system" {
+        return crate::updates::update("pacman", "");
+    }
+    Ok(())
 }
 
 fn firmware() -> Page {
@@ -9056,61 +9220,57 @@ fn channel() -> Page {
     p.push(block)
 }
 
-fn getapps() -> Page {
+fn getapps_from(
+    search: &AppSearch,
+    optional: &[crate::apps::Optional],
+    recommended_open: bool,
+    packages_open: bool,
+    packages_content: Vec<Block>,
+) -> Page {
     let mut p = page(
         "getapps",
         "Apps",
         "Get apps",
         "Apps from Flathub, the BOS repositories and the AUR, in one place.",
     );
-    let search = app_results_cell()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone();
-    p = p.rows(
-        "Search apps",
-        vec![
-            Row {
-                kind: "input".into(),
-                id: "app-search".into(),
-                label: "Search for an app".into(),
-                hint: "Type a name and press Enter. BOS repositories, the AUR and Flathub are all searched.".into(),
-                value: search.query.clone(),
-                ..Row::default()
-            },
-            Row {
-                kind: "chips".into(),
-                id: "app-category".into(),
-                options: APP_CATEGORIES.iter().map(|(_, label)| (*label).into()).collect(),
-                ..Row::default()
-            },
-            Row {
-                kind: "chips".into(),
-                id: "app-source".into(),
-                options: APP_SOURCES.iter().map(|(_, label)| (*label).into()).collect(),
-                selected: APP_SOURCES
-                    .iter()
-                    .position(|(source, _)| *source == search.source)
-                    .unwrap_or(0) as i32,
-                ..Row::default()
-            },
-        ],
-    );
-    if !search.errors.is_empty() {
-        let mut block = group("Search");
-        block.rows = search
-            .errors
+    p = p.push(panel_block(vec![Row {
+        kind: "inline-input".into(),
+        id: "app-search".into(),
+        label: "Search apps".into(),
+        placeholder: "Search for an app".into(),
+        value: search.query.clone(),
+        action: "Search".into(),
+        primary: true,
+        enabled: !search.query.trim().is_empty(),
+        tag: "require-input".into(),
+        ..Row::default()
+    }]));
+    p = p.bare(vec![Row {
+        kind: "chips".into(),
+        id: "app-category".into(),
+        options: APP_CATEGORIES
             .iter()
-            .map(|error| Row {
-                kind: "hint".into(),
-                id: "app-error".into(),
-                label: error.clone(),
-                ..Row::default()
-            })
-            .collect();
-        p = p.push(block);
-    }
-    if !search.query.is_empty() {
+            .map(|(_, label)| (*label).into())
+            .collect(),
+        tag: "buttons".into(),
+        ..Row::default()
+    }]);
+    p = p.bare(vec![Row {
+        kind: "chips".into(),
+        id: "app-source".into(),
+        label: "App sources".into(),
+        options: APP_SOURCES
+            .iter()
+            .map(|(_, label)| (*label).into())
+            .collect(),
+        selected: APP_SOURCES
+            .iter()
+            .position(|(source, _)| *source == search.source)
+            .unwrap_or(0) as i32,
+        tag: "primary".into(),
+        ..Row::default()
+    }]);
+    if search.searched {
         let mut block = group("Results");
         for app in search
             .results
@@ -9122,19 +9282,25 @@ fn getapps() -> Page {
                 "flathub" => "Flathub",
                 _ => "BOS repositories",
             };
+            let hint = format!(
+                "{}{}",
+                app.description,
+                app.votes
+                    .map(|votes| format!(" · {votes} votes"))
+                    .unwrap_or_default()
+            );
             block.rows.push(Row {
-                kind: "line".into(),
+                kind: "app".into(),
                 id: format!("install:{}:{}", app.source, app.id),
                 label: app.name.clone(),
-                hint: format!(
-                    "{source} · {}{}",
-                    app.version,
-                    if app.description.is_empty() {
-                        String::new()
-                    } else {
-                        format!(" · {}", app.description)
-                    }
-                ),
+                hint,
+                detail: source.into(),
+                avatar: app
+                    .name
+                    .chars()
+                    .next()
+                    .map(|ch| ch.to_uppercase().collect::<String>())
+                    .unwrap_or_default(),
                 action: if app.installed {
                     "Installed".into()
                 } else {
@@ -9154,48 +9320,85 @@ fn getapps() -> Page {
         }
         p = p.push(block);
     }
-    let optional = crate::apps::optional();
-    let mut recommended = group("Recommended apps");
-    recommended.hint = "Optional BOS apps and everyday tools, ready to install.".into();
-    for item in &optional {
-        recommended.rows.push(Row {
-            kind: "line".into(),
-            id: format!("optional:{}", item.id),
-            label: item.title.clone(),
-            hint: item.detail.clone(),
-            action: if item.installed {
-                "Installed".into()
-            } else {
-                "Install".into()
-            },
-            enabled: !item.installed,
+    for error in &search.errors {
+        p = p.bare(vec![Row {
+            kind: "hint".into(),
+            id: "app-error".into(),
+            label: error.clone(),
+            tag: "plain".into(),
             ..Row::default()
-        });
+        }]);
     }
-    p = p.push(recommended);
+    p = p.bare(vec![disclosure_row("recommended-apps", "Recommended apps")]);
+    if recommended_open {
+        let mut recommended = group("Recommended");
+        recommended.hint = "Popular extras that aren't installed by default.".into();
+        for item in optional {
+            recommended.rows.push(Row {
+                kind: "line".into(),
+                id: format!("optional:{}", item.id),
+                label: item.title.clone(),
+                hint: item.detail.clone(),
+                action: if item.installed {
+                    "Installed".into()
+                } else {
+                    "Install".into()
+                },
+                primary: !item.installed,
+                enabled: !item.installed,
+                ..Row::default()
+            });
+        }
+        p = p.push(recommended);
+    }
+    p = p.bare(vec![disclosure_row(
+        "link-packages",
+        "Installed packages and advanced management",
+    )]);
+    if packages_open {
+        for block in packages_content {
+            p = p.push(block);
+        }
+    }
+    p
+}
 
-    p.rows(
-        "",
-        vec![
-            Row {
-                kind: "disclosure".into(),
-                id: "link-packages".into(),
-                label: "Installed packages and advanced management".into(),
-                action: "open:packages".into(),
-                ..Row::default()
-            },
-            Row {
-                kind: "disclosure".into(),
-                id: "link-aur".into(),
-                label: "AUR".into(),
-                action: "open:aur".into(),
-                ..Row::default()
-            },
-        ],
+fn getapps() -> Page {
+    let search = app_results_cell()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let recommended_open = disclosure_open("recommended-apps", !search.searched);
+    let packages_open = disclosure_open("link-packages", false);
+    let packages_content = if packages_open {
+        packages_blocks()
+    } else {
+        Vec::new()
+    };
+    getapps_from(
+        &search,
+        &crate::apps::optional(),
+        recommended_open,
+        packages_open,
+        packages_content,
     )
 }
 
 fn getapps_action(id: &str, action: &str) -> Result<(), String> {
+    if action == "action" && matches!(id, "recommended-apps" | "link-packages") {
+        let search = app_results_cell().lock().unwrap_or_else(|e| e.into_inner());
+        let default = id == "recommended-apps" && !search.searched;
+        drop(search);
+        let open = disclosure_open(id, default);
+        disclosure_state()
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(id.to_string(), !open);
+        return Ok(());
+    }
+    if id.starts_with("package-update-") || id == "packages-update-all" || id == "packages-system" {
+        return packages_action(id, action);
+    }
     if id == "app-category" {
         if let Some((query, _)) = action
             .strip_prefix("chip:")
@@ -9226,7 +9429,7 @@ fn getapps_action(id: &str, action: &str) -> Result<(), String> {
         return Ok(());
     }
     if let Some(rest) = id.strip_prefix("install:") {
-        if action == "action" {
+        if action == "action" || action == "confirmed" {
             if let Some((source, app)) = rest.split_once(':') {
                 crate::apps::install(app, source)?;
                 if source != "aur" {
@@ -9253,6 +9456,7 @@ fn search_apps(query: &str) {
     search.query = query.into();
     search.results = results;
     search.errors = errors;
+    search.searched = true;
 }
 
 // --------------------------------------------------------------------- desktop
@@ -10070,15 +10274,14 @@ fn desktop() -> Page {
 
 // -------------------------------------------------------------------- keyboard
 
-fn keyboard() -> Page {
+fn keyboard_from(layout: &str, shortcut_blocks: Vec<Block>, ime: Vec<Block>) -> Page {
     let mut p = page(
         "keyboard",
         "Devices",
         "Keyboard",
         "Layouts, shortcuts and input methods.",
     );
-    let layout = configured_keyboard_layout();
-    let choices = keyboard_layout_choices(&layout);
+    let choices = keyboard_layout_choices(layout);
     p = p.rows(
         "Keyboard layout",
         vec![Row {
@@ -10093,70 +10296,24 @@ fn keyboard() -> Page {
             ..Row::default()
         }],
     );
-
-    p.blocks.extend(crate::shortcuts::blocks());
-
-    let ime_status = crate::ime::status();
-    let mut ime = group("Input method");
-    ime.hint = "Type Japanese, Chinese or Korean with an input method.".into();
-    ime.rows = vec![
-        Row {
-            kind: "line".into(),
-            id: "link-ime".into(),
-            label: "Input method settings".into(),
-            action: "open:ime".into(),
-            ..Row::default()
-        },
-        toggle(
-            "ime-enabled",
-            "Use an input method",
-            if ime_status.running {
-                "fcitx5 is running."
-            } else if ime_status.installed {
-                "fcitx5 is installed but not running."
-            } else {
-                "fcitx5 is not installed yet."
-            },
-            ime_status.enabled,
-        ),
-        Row {
-            kind: "line".into(),
-            id: "ime-config".into(),
-            label: "Configure".into(),
-            hint: "Fcitx5 settings.".into(),
-            action: "Open".into(),
-            ..Row::default()
-        },
-    ];
-    p = p.push(ime);
-    let packages = crate::ime::packages();
-    let missing: Vec<String> = packages
-        .iter()
-        .filter(|(_, installed)| !installed)
-        .map(|(name, _)| (*name).to_string())
-        .collect();
-    let mut package_rows: Vec<Row> = packages
-        .into_iter()
-        .map(|(name, installed)| Row {
-            kind: "value".into(),
-            id: format!("ime-package-{name}"),
-            label: name.into(),
-            value: if installed { "Installed" } else { "Missing" }.into(),
-            ..Row::default()
-        })
-        .collect();
-    if !missing.is_empty() {
-        package_rows.push(Row {
-            kind: "line".into(),
-            id: "ime-install".into(),
-            label: "Install missing".into(),
-            hint: missing.join(", "),
-            action: "Install".into(),
-            primary: true,
-            ..Row::default()
-        });
+    for block in shortcut_blocks {
+        p = p.push(block);
     }
-    p.rows("Packages", package_rows)
+    for block in ime {
+        p = p.push(block);
+    }
+    p
+}
+
+fn keyboard() -> Page {
+    let layout = configured_keyboard_layout();
+    let status = crate::ime::status();
+    let packages = crate::ime::packages();
+    keyboard_from(
+        &layout,
+        crate::shortcuts::blocks(),
+        ime_blocks(&status, &packages),
+    )
 }
 
 /// Turns page data into Slint models, moving strings and vectors instead of
@@ -10232,6 +10389,7 @@ pub fn spec_blocks(blocks: Vec<Block>) -> Vec<crate::SpecBlock> {
                                     .collect::<Vec<_>>(),
                             )),
                             selected: r.selected,
+                            placeholder: r.placeholder.into(),
                         })
                         .collect::<Vec<_>>(),
                 )),
@@ -11458,6 +11616,679 @@ mod display_tests {
 }
 
 #[cfg(test)]
+mod page_sweep_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn disclosure(id: &str, open: bool) {
+        disclosure_state()
+            .lock()
+            .unwrap()
+            .insert(id.to_string(), open);
+    }
+
+    fn forget_disclosure(id: &str) {
+        disclosure_state().lock().unwrap().remove(id);
+    }
+
+    // Printers.svelte: Group "Your printers" (printer .ui-item rows with the
+    // Printer icon, state "Ready · default printer", Make default only when
+    // another printer exists) then Group "Add a printer" (Find a printer
+    // row, Open primary, OLD hint copy, Add by address disclosure).
+    #[test]
+    fn printers_page_matches_the_svelte_inventory() {
+        let text = "printer Canon-TS6360a is idle.  enabled since Mon 10 Aug 2026\n\
+printer Office-HP is disabled since yesterday\n\
+system default destination: Canon-TS6360a\n";
+        let entries = parse_printers(text);
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].name, "Canon-TS6360a");
+        assert!(entries[0].is_default);
+        assert!(entries[0].enabled);
+        assert!(!entries[1].enabled);
+        assert!(!entries[1].is_default);
+
+        forget_disclosure("printer-address");
+        let page = printers_from(entries, None);
+        assert_eq!(page.title, "Printers");
+        assert_eq!(
+            page.lede,
+            "Printers on your network usually show up on their own."
+        );
+        assert_eq!(page.blocks.len(), 2);
+        assert_eq!(page.blocks[0].title, "Your printers");
+        let rows = &page.blocks[0].rows;
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].kind, "item");
+        assert_eq!(rows[0].id, "printer:Canon-TS6360a");
+        assert_eq!(rows[0].label, "Canon TS6360a");
+        assert_eq!(rows[0].hint, "Ready · default printer");
+        assert_eq!(rows[0].icon, crate::icons::commands("printer"));
+        assert!(rows[0].action.is_empty());
+        assert_eq!(rows[1].kind, "item");
+        assert_eq!(rows[1].id, "printer:Office-HP");
+        assert_eq!(rows[1].label, "Office HP");
+        assert_eq!(rows[1].hint, "Turned off");
+        assert_eq!(rows[1].icon, crate::icons::commands("printer"));
+        assert_eq!(rows[1].action, "Make default");
+
+        let add = &page.blocks[1];
+        assert_eq!(add.title, "Add a printer");
+        assert_eq!(add.rows.len(), 2);
+        assert_eq!(add.rows[0].kind, "item");
+        assert_eq!(add.rows[0].id, "find");
+        assert_eq!(add.rows[0].label, "Find a printer");
+        assert_eq!(
+            add.rows[0].hint,
+            "Looks on your network and USB, and installs drivers."
+        );
+        assert_eq!(add.rows[0].action, "Open");
+        assert!(add.rows[0].primary);
+        // Amendment: keep the slot geometry and draw a real glyph rather
+        // than an empty tile. Svelte's Find row has no icon; search is the
+        // appropriate glyph for finding a printer.
+        assert_eq!(add.rows[0].icon, crate::icons::commands("search"));
+        assert!(!add.rows[0].icon.is_empty());
+        assert_eq!(add.rows[1].kind, "disclosure");
+        assert_eq!(add.rows[1].label, "Add by address");
+
+        disclosure("printer-address", true);
+        let opened = printers_from(parse_printers(text), None);
+        let rows = &opened.blocks[1].rows;
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows[2].kind, "inline-input");
+        assert_eq!(rows[2].id, "printer-add");
+        assert_eq!(
+            rows[2].placeholder,
+            "192.168.1.20 or ipp://printer.local/ipp/print"
+        );
+        assert_eq!(rows[2].action, "Add");
+        assert_eq!(rows[2].tag, "require-input");
+        assert_eq!(rows[3].kind, "hint");
+        assert_eq!(
+            rows[3].label,
+            "For printers that aren't found by themselves. Works with most printers made after 2015."
+        );
+        forget_disclosure("printer-address");
+
+        // A lone default printer hides Make default, matching the
+        // status.printers.length > 1 guard in Printing.svelte.
+        let lone = printers_from(
+            parse_printers(
+                "printer Office is idle.  enabled\nsystem default destination: Office\n",
+            ),
+            None,
+        );
+        assert_eq!(lone.blocks[0].rows.len(), 1);
+        assert!(lone.blocks[0].rows[0].action.is_empty());
+        assert_eq!(lone.blocks[0].rows[0].hint, "Ready · default printer");
+
+        let empty = printers_from(
+            Vec::new(),
+            Some(("No printers configured yet. Add one below.", false)),
+        );
+        assert_eq!(empty.blocks[0].rows.len(), 1);
+        assert_eq!(empty.blocks[0].rows[0].kind, "hint");
+        assert_eq!(
+            empty.blocks[0].rows[0].label,
+            "No printers configured yet. Add one below."
+        );
+        let failed = printers_from(
+            Vec::new(),
+            Some(("The printing service isn't answering.", true)),
+        );
+        assert_eq!(failed.blocks[0].rows[0].kind, "error");
+        assert_eq!(
+            failed.blocks[0].rows[0].label,
+            "The printing service isn't answering."
+        );
+    }
+
+    fn lock_config() -> LockConf {
+        LockConf {
+            background_mode: "image".into(),
+            background_path: "/home/breadway/Pictures/Wall/Gojo.png".into(),
+            background_blur: false,
+            clock_format: "%H:%M".into(),
+            font_family: "Inter".into(),
+            fail_timeout_ms: 500,
+        }
+    }
+
+    // Breadlock.svelte LOOK card: Background seg, Picture row (Choose… with
+    // the filename as hint), Clock seg + Show seconds, wait seg, Font
+    // select; HTML details are closed by default; below the card the Lock
+    // now button and Advanced details sit directly on the page.
+    #[test]
+    fn lock_page_matches_the_svelte_picture_and_colour_modes() {
+        forget_disclosure("lock-advanced");
+        let cfg = lock_config();
+        let page = lock_from(&cfg, false, true);
+        assert_eq!(page.title, "Lock screen");
+        assert_eq!(page.lede, "What you see when the screen locks.");
+        assert_eq!(page.blocks.len(), 3);
+        assert_eq!(page.blocks[0].kind, "group");
+        assert_eq!(page.blocks[0].title, "Look");
+        let rows = &page.blocks[0].rows;
+        let ids: Vec<&str> = rows.iter().map(|row| row.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec![
+                "background",
+                "lock-browse",
+                "clock",
+                "seconds",
+                "fail-timeout",
+                "font"
+            ]
+        );
+        assert_eq!(rows[0].kind, "seg");
+        assert_eq!(rows[0].label, "Background");
+        assert_eq!(rows[0].options, ["Picture", "Colour"]);
+        assert_eq!(rows[0].selected, 0);
+        assert_eq!(rows[1].kind, "button");
+        assert_eq!(rows[1].label, "Picture");
+        assert_eq!(rows[1].hint, "Gojo.png");
+        assert_eq!(rows[1].action, "Choose…");
+        assert_eq!(rows[2].kind, "seg");
+        assert_eq!(rows[2].options, ["24-hour", "12-hour"]);
+        assert_eq!(rows[3].kind, "toggle");
+        assert_eq!(rows[3].label, "Show seconds");
+        assert_eq!(rows[4].kind, "seg");
+        assert_eq!(rows[4].label, "After a wrong password, wait");
+        assert_eq!(rows[4].options, ["Half a second", "1 second", "2 seconds"]);
+        assert_eq!(rows[4].selected, 0);
+        assert_eq!(rows[5].kind, "choice");
+        assert_eq!(rows[5].label, "Font");
+        assert_eq!(
+            rows[5].options,
+            ["Inter", "Varela Round", "Outfit", "Noto Sans"]
+        );
+        assert_eq!(rows[5].selected, 0);
+
+        assert_eq!(page.blocks[1].kind, "bare");
+        assert_eq!(page.blocks[1].title, "");
+        assert_eq!(page.blocks[1].rows.len(), 1);
+        assert_eq!(page.blocks[1].rows[0].kind, "leftbutton");
+        assert_eq!(page.blocks[1].rows[0].id, "lock-now");
+        assert_eq!(page.blocks[1].rows[0].action, "Lock now to preview");
+        assert_eq!(page.blocks[1].rows[0].icon, crate::icons::commands("lock"));
+
+        assert_eq!(page.blocks[2].kind, "bare");
+        assert_eq!(page.blocks[2].rows.len(), 1);
+        assert_eq!(page.blocks[2].rows[0].kind, "disclosure");
+        assert_eq!(page.blocks[2].rows[0].label, "Advanced");
+
+        disclosure("lock-advanced", true);
+        let opened = lock_from(&cfg, false, true);
+        let advanced = &opened.blocks[2].rows;
+        assert_eq!(advanced.len(), 3);
+        assert_eq!(advanced[1].id, "clock-customise");
+        assert_eq!(advanced[1].label, "Clock format");
+        assert_eq!(
+            advanced[1].hint,
+            "Write your own, like %A %H:%M for the weekday too."
+        );
+        assert_eq!(advanced[1].action, "Customise");
+        assert_eq!(advanced[2].id, "open-lock-config");
+        assert_eq!(advanced[2].label, "Settings file");
+        assert_eq!(
+            advanced[2].hint,
+            "Every lock screen option, in a text editor."
+        );
+        assert_eq!(advanced[2].action, "Open");
+        assert_eq!(advanced[2].value, "Example");
+        forget_disclosure("lock-advanced");
+
+        // Colour mode: only Background remains from the picture branch.
+        let mut colour = lock_config();
+        colour.background_mode = "color".into();
+        colour.clock_format = "%I:%M:%S %p".into();
+        let colour_page = lock_from(&colour, false, false);
+        let rows = &colour_page.blocks[0].rows;
+        let ids: Vec<&str> = rows.iter().map(|row| row.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec!["background", "clock", "seconds", "fail-timeout", "font"]
+        );
+        assert_eq!(rows[0].selected, 1);
+        assert_eq!(rows[1].selected, 1);
+        assert!(rows[2].checked);
+        assert_eq!(colour_page.blocks[2].rows.len(), 1);
+
+        // Custom clock branch: the Clock seg and Show seconds are replaced
+        // by the bound format input and its Reset button.
+        let mut custom = lock_config();
+        custom.clock_format = "%A %H:%M".into();
+        let custom_page = lock_from(&custom, true, false);
+        let rows = &custom_page.blocks[0].rows;
+        let ids: Vec<&str> = rows.iter().map(|row| row.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec![
+                "background",
+                "lock-browse",
+                "clock-custom",
+                "fail-timeout",
+                "font"
+            ]
+        );
+        assert_eq!(rows[2].kind, "input");
+        assert_eq!(rows[2].label, "Clock");
+        assert_eq!(rows[2].hint, "Custom format");
+        assert_eq!(rows[2].placeholder, "%H:%M");
+        assert_eq!(rows[2].value, "%A %H:%M");
+        assert_eq!(rows[2].action, "Reset");
+        assert_eq!(rows[2].tag, "action");
+        assert!(!ids.contains(&"seconds"));
+        assert!(!ids.contains(&"clock"));
+
+        assert_eq!(wait_values(800), vec![500, 800, 1000, 2000]);
+        assert_eq!(
+            wait_values(800)
+                .iter()
+                .map(|ms| wait_label(*ms))
+                .collect::<Vec<_>>(),
+            vec!["Half a second", "0.8 seconds", "1 second", "2 seconds"]
+        );
+        assert_eq!(wait_label(0), "Don't wait");
+    }
+
+    fn app_fixture(
+        id: &str,
+        name: &str,
+        description: &str,
+        source: &str,
+        installed: bool,
+        votes: Option<u64>,
+    ) -> crate::apps::App {
+        crate::apps::App {
+            id: id.into(),
+            name: name.into(),
+            version: "1.0".into(),
+            description: description.into(),
+            source: source.into(),
+            installed,
+            votes,
+        }
+    }
+
+    fn optional_fixture(
+        id: &str,
+        title: &str,
+        detail: &str,
+        installed: bool,
+    ) -> crate::apps::Optional {
+        crate::apps::Optional {
+            id: id.into(),
+            title: title.into(),
+            detail: detail.into(),
+            installed,
+        }
+    }
+
+    // GetAppsHub.svelte + Optional.svelte + Packages.svelte: search form
+    // (Enter submits and the primary Search button is in the DOM), chips
+    // outside it, Results group, Recommended apps details with the
+    // Optional "Recommended" group inside, and the installed-packages
+    // details.
+    #[test]
+    fn getapps_page_matches_the_svelte_search_chips_and_recommended_inventory() {
+        let search = AppSearch {
+            query: "firefox".into(),
+            source: String::new(),
+            results: vec![
+                app_fixture(
+                    "firefox",
+                    "Firefox",
+                    "Web browser",
+                    "repository",
+                    false,
+                    Some(42),
+                ),
+                app_fixture(
+                    "org.mozilla.firefox",
+                    "Firefox Flatpak",
+                    "Browser from Flathub",
+                    "flathub",
+                    true,
+                    None,
+                ),
+                app_fixture(
+                    "firefox-aur",
+                    "Firefox AUR",
+                    "Community build",
+                    "aur",
+                    false,
+                    Some(7),
+                ),
+            ],
+            errors: vec![],
+            searched: true,
+        };
+        let optional = vec![
+            optional_fixture(
+                "breadcast",
+                "Breadcast",
+                "A bread app that isn't installed by default.",
+                false,
+            ),
+            optional_fixture(
+                "flatpak",
+                "Flathub apps",
+                "Lets you install apps from Flathub, the biggest Linux app store.",
+                true,
+            ),
+        ];
+        forget_disclosure("recommended-apps");
+        forget_disclosure("link-packages");
+        let page = getapps_from(&search, &optional, false, false, Vec::new());
+        assert_eq!(page.title, "Get apps");
+        assert_eq!(
+            page.lede,
+            "Apps from Flathub, the BOS repositories and the AUR, in one place."
+        );
+        assert_eq!(page.blocks.len(), 6);
+        assert_eq!(page.blocks[0].kind, "panel");
+        let search_row = &page.blocks[0].rows[0];
+        assert_eq!(search_row.kind, "inline-input");
+        assert_eq!(search_row.id, "app-search");
+        assert_eq!(search_row.label, "Search apps");
+        assert_eq!(search_row.placeholder, "Search for an app");
+        assert_eq!(search_row.value, "firefox");
+        assert_eq!(search_row.action, "Search");
+        assert!(search_row.primary);
+        assert!(search_row.enabled);
+
+        assert_eq!(page.blocks[1].kind, "bare");
+        let categories = &page.blocks[1].rows[0];
+        assert_eq!(categories.kind, "chips");
+        assert_eq!(categories.id, "app-category");
+        assert_eq!(
+            categories.options,
+            [
+                "Communication",
+                "Media",
+                "Games",
+                "Creativity",
+                "Development"
+            ]
+        );
+        assert_eq!(categories.selected, -1);
+
+        assert_eq!(page.blocks[2].kind, "bare");
+        let sources = &page.blocks[2].rows[0];
+        assert_eq!(sources.kind, "chips");
+        assert_eq!(sources.id, "app-source");
+        assert_eq!(
+            sources.options,
+            ["All", "BOS repositories", "Flathub", "AUR"]
+        );
+        assert_eq!(sources.selected, 0);
+
+        assert_eq!(page.blocks[3].title, "Results");
+        let results = &page.blocks[3].rows;
+        assert_eq!(results.len(), 3);
+        assert_eq!(results[0].kind, "app");
+        assert_eq!(results[0].id, "install:repository:firefox");
+        assert_eq!(results[0].label, "Firefox");
+        assert_eq!(results[0].detail, "BOS repositories");
+        assert_eq!(results[0].hint, "Web browser · 42 votes");
+        assert_eq!(results[0].avatar, "F");
+        assert_eq!(results[0].action, "Install");
+        assert!(results[0].enabled);
+        assert_eq!(results[1].action, "Installed");
+        assert!(!results[1].enabled);
+        assert_eq!(results[1].detail, "Flathub");
+        assert_eq!(results[1].hint, "Browser from Flathub");
+        assert_eq!(results[2].action, "Install");
+        assert_eq!(results[2].detail, "AUR · Community");
+        assert_eq!(results[2].tag, "confirm-aur");
+
+        assert_eq!(page.blocks[4].kind, "bare");
+        assert_eq!(page.blocks[4].rows[0].kind, "disclosure");
+        assert_eq!(page.blocks[4].rows[0].label, "Recommended apps");
+        assert_eq!(page.blocks[5].kind, "bare");
+        assert_eq!(page.blocks[5].rows[0].kind, "disclosure");
+        assert_eq!(
+            page.blocks[5].rows[0].label,
+            "Installed packages and advanced management"
+        );
+
+        // Open Recommended apps details: Optional.svelte's Recommended group
+        // with its own hint and Install (primary) / Installed rows.
+        let opened = getapps_from(&search, &optional, true, false, Vec::new());
+        assert_eq!(opened.blocks.len(), 7);
+        assert_eq!(opened.blocks[5].title, "Recommended");
+        assert_eq!(
+            opened.blocks[5].hint,
+            "Popular extras that aren't installed by default."
+        );
+        let rec = &opened.blocks[5].rows;
+        assert_eq!(rec.len(), 2);
+        assert_eq!(rec[0].id, "optional:breadcast");
+        assert_eq!(rec[0].label, "Breadcast");
+        assert_eq!(rec[0].hint, "A bread app that isn't installed by default.");
+        assert_eq!(rec[0].action, "Install");
+        assert!(rec[0].primary);
+        assert!(rec[0].enabled);
+        assert_eq!(rec[1].action, "Installed");
+        assert!(!rec[1].enabled);
+
+        // Before the first search, Recommended apps is open by default and
+        // the Results group is absent; errors are bare status paragraphs.
+        let mut initial = search.clone();
+        initial.searched = false;
+        initial.query = String::new();
+        initial.results.clear();
+        initial.errors = vec!["Flathub search is not available.".into()];
+        let initial_page = getapps_from(
+            &initial,
+            &optional,
+            true,
+            true,
+            vec![group("Bread ecosystem (bakery)")],
+        );
+        let titles: Vec<&str> = initial_page
+            .blocks
+            .iter()
+            .map(|block| block.title.as_str())
+            .collect();
+        assert!(!titles.contains(&"Results"));
+        assert!(!initial_page.blocks[0].rows[0].enabled);
+        let error_row = initial_page
+            .blocks
+            .iter()
+            .flat_map(|block| block.rows.iter())
+            .find(|row| row.id == "app-error")
+            .expect("error hint row");
+        assert_eq!(error_row.kind, "hint");
+        assert_eq!(error_row.label, "Flathub search is not available.");
+        assert_eq!(
+            initial_page.blocks.last().unwrap().title,
+            "Bread ecosystem (bakery)"
+        );
+
+        // Source filter keeps only matching app rows.
+        let mut filtered = search.clone();
+        filtered.source = "flathub".into();
+        let filtered_page = getapps_from(&filtered, &optional, false, false, Vec::new());
+        let results = &filtered_page.blocks[3].rows;
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].id, "install:flathub:org.mozilla.firefox");
+        forget_disclosure("recommended-apps");
+        forget_disclosure("link-packages");
+    }
+
+    // Keybinds.svelte + KeyboardLayout.svelte + InputMethod.svelte (via
+    // KeyboardHub's stacked tabs): layout group, Find a shortcut, Defaults
+    // or Layout, bind groups with chips/Options/Remove/Add bind, then the
+    // fcitx5 and Packages groups.
+    #[test]
+    fn keyboard_page_matches_the_svelte_shortcuts_and_input_method_inventory() {
+        let root = json!({
+            "default_mods": ["SUPER"],
+            "bindings": [
+                {"label": "Open breadbug", "action": "exec", "command": "breadbug", "key": "B", "mods": ["SUPER", "SHIFT"]},
+                {"label": "Open breadhelp", "action": "exec", "command": "breadhelp", "key": "slash"}
+            ]
+        });
+        let blocks = crate::shortcuts::blocks_from(&root, "", "", &|_| false);
+        let titles: Vec<&str> = blocks.iter().map(|block| block.title.as_str()).collect();
+        assert_eq!(titles, vec!["Find a shortcut", "Defaults", "Bindings"]);
+        let find = &blocks[0].rows;
+        assert_eq!(find.len(), 2);
+        assert_eq!(find[0].kind, "input");
+        assert_eq!(find[0].id, "shortcut-search");
+        assert_eq!(find[0].label, "Search shortcuts");
+        assert_eq!(find[0].placeholder, "Action or key combination");
+        assert_eq!(find[1].kind, "choice");
+        assert_eq!(find[1].id, "shortcut-category");
+        assert_eq!(find[1].label, "Group");
+        assert_eq!(
+            find[1].options,
+            ["All shortcuts", "Applications", "Windows", "Media"]
+        );
+        let defaults = &blocks[1].rows;
+        assert_eq!(defaults.len(), 1);
+        assert_eq!(defaults[0].id, "shortcut-default");
+        assert_eq!(defaults[0].label, "Main modifier key");
+        assert_eq!(
+            defaults[0].hint,
+            "Used by every shortcut that doesn't name its own."
+        );
+        assert_eq!(
+            defaults[0].options,
+            ["Super", "Alt", "Ctrl", "Super + Shift"]
+        );
+        let bindings = &blocks[2].rows;
+        assert_eq!(bindings[0].kind, "shortcut-key");
+        assert_eq!(bindings[0].label, "Open breadbug");
+        assert_eq!(bindings[0].options, ["Super", "Shift", "B"]);
+        assert_eq!(bindings[0].action, "Remove");
+        assert_eq!(bindings[0].tag, "confirm-explicit");
+        assert_eq!(bindings[1].kind, "shortcut-options");
+        assert_eq!(bindings[1].label, "Options");
+        assert_eq!(bindings[2].kind, "shortcut-key");
+        assert_eq!(bindings[2].label, "Open breadhelp");
+        assert_eq!(bindings[2].options, ["Super", "/"]);
+        assert_eq!(bindings[3].label, "Options");
+        assert_eq!(bindings[4].kind, "input");
+        assert_eq!(bindings[4].label, "Add bind");
+        assert_eq!(bindings[4].action, "Add");
+
+        // Query and group filters hide non-matching binds and show the
+        // svelte empty line inside the group.
+        let filtered = crate::shortcuts::blocks_from(&root, "breadbug", "", &|_| false);
+        let bindings = &filtered[2].rows;
+        assert_eq!(
+            bindings
+                .iter()
+                .filter(|row| row.kind == "shortcut-key")
+                .count(),
+            1
+        );
+        assert_eq!(bindings[0].label, "Open breadbug");
+
+        let media = crate::shortcuts::blocks_from(&root, "", "Media", &|_| false);
+        let bindings = &media[2].rows;
+        assert!(bindings
+            .iter()
+            .any(|row| row.kind == "hint" && row.label == "No matching shortcuts."));
+        assert!(bindings
+            .iter()
+            .any(|row| row.kind == "input" && row.label == "Add bind"));
+
+        // Options disclosure adds the editing rows under the option summary.
+        let opened = crate::shortcuts::blocks_from(&root, "", "", &|_| true);
+        let bindings = &opened[2].rows;
+        assert!(bindings.iter().any(|row| row.label == "Modifiers"));
+        assert!(bindings.iter().any(|row| row.label == "Action"));
+        assert!(bindings.iter().any(|row| row.label == "Action and options"));
+
+        // Multi-layout schema: Layout, Media and function keys, In every
+        // layout, each Layout: name, then Add layout last.
+        let multi = json!({
+            "active_layout": "us",
+            "default_mods": ["SUPER"],
+            "globals": [{"label": "Mute", "action": "exec", "command": "wpctl set-mute @DEFAULT_AUDIO_SINK@ 1", "key": "XF86AudioMute"}],
+            "common": [{"label": "Terminal", "action": "exec", "command": "kitty", "key": "T"}],
+            "layouts": {"us": [{"label": "Browser", "action": "exec", "command": "zen-browser", "key": "B"}]}
+        });
+        let multi_blocks = crate::shortcuts::blocks_from(&multi, "", "", &|_| false);
+        let titles: Vec<&str> = multi_blocks
+            .iter()
+            .map(|block| block.title.as_str())
+            .collect();
+        assert_eq!(
+            titles,
+            vec![
+                "Find a shortcut",
+                "Layout",
+                "Media and function keys",
+                "In every layout",
+                "Layout: us",
+                "Add layout"
+            ]
+        );
+        assert_eq!(multi_blocks[1].rows[0].id, "shortcut-active");
+        assert_eq!(multi_blocks[1].rows[0].label, "Active layout");
+        let add_layout = &multi_blocks[5].rows[0];
+        assert_eq!(add_layout.kind, "input");
+        assert_eq!(add_layout.placeholder, "new layout name");
+        assert_eq!(add_layout.action, "Add layout");
+
+        let status = crate::ime::Status {
+            enabled: true,
+            running: false,
+            installed: true,
+        };
+        let ime = ime_blocks(&status, &[("fcitx5-im", true), ("fcitx5-gtk", false)]);
+        let page = keyboard_from("us", blocks, ime);
+        let titles: Vec<&str> = page
+            .blocks
+            .iter()
+            .map(|block| block.title.as_str())
+            .collect();
+        assert_eq!(
+            titles,
+            vec![
+                "Keyboard layout",
+                "Find a shortcut",
+                "Defaults",
+                "Bindings",
+                "fcitx5",
+                "Packages"
+            ]
+        );
+        let layout = &page.blocks[0].rows[0];
+        assert_eq!(layout.kind, "choice");
+        assert_eq!(layout.id, "layout");
+        assert_eq!(layout.label, "Keyboard layout");
+        assert!(layout.options.contains(&"English (US)".to_string()));
+        assert_eq!(layout.selected, 0);
+        assert_eq!(
+            page.blocks[4].hint,
+            "Starts fcitx5. Running apps need a logout."
+        );
+        assert_eq!(
+            page.blocks[4].rows[0].label,
+            "Enable fcitx5 for this session"
+        );
+        assert_eq!(page.blocks[4].rows[0].hint, "fcitx5 is not running.");
+        assert_eq!(page.blocks[4].rows[1].label, "Open fcitx5 config");
+        assert_eq!(
+            page.blocks[5].hint,
+            "fcitx5-im (group) plus GTK/Qt modules and a CJK table (fcitx5-chinese-addons)."
+        );
+        assert_eq!(page.blocks[5].rows[0].label, "fcitx5-im");
+        assert_eq!(page.blocks[5].rows[1].label, "fcitx5-gtk (missing)");
+        assert_eq!(page.blocks[5].rows[2].label, "Install missing");
+        assert!(page.blocks[5].rows[2].primary);
+    }
+}
+
+#[cfg(test)]
 mod link_tests {
     use std::collections::HashSet;
 
@@ -11513,10 +12344,13 @@ mod link_tests {
         // nightlight is the second Displays tab in the shipping app, so
         // Slint keeps it as a standalone page reachable from settings search
         // rather than a link row on the Displays page.
-        for id in ["bread", "ime", "packages", "aur"] {
+        // KeyboardHub embeds InputMethod inline and GetAppsHub embeds
+        // Packages inline, matching Svelte; ime, packages and aur stay real
+        // pages reachable from settings search, without an open: row here.
+        for id in ["ime", "packages", "aur"] {
             assert!(ids.contains(id), "{id} is not a page");
-            assert!(linked.contains(&id), "no link reaches {id}");
         }
+        assert!(linked.contains(&"bread"), "no link reaches bread");
         assert!(ids.contains("nightlight"), "nightlight is not a page");
     }
 }

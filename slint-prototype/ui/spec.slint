@@ -26,6 +26,7 @@ export struct SpecRow {
     max: float,
     options: [string],
     selected: int,
+    placeholder: string,
 }
 
 // One update-everything step (the shipping app's updateRun.steps): a label
@@ -127,7 +128,8 @@ component ChoiceControl inherits Rectangle {
             width: 100%;
             height: 100%;
             border-radius: 10px;
-            background: Theme.bg-2;
+            // SelectField.svelte option { background-color: var(--bg) }.
+            background: Theme.bg;
             border-width: 1px;
             border-color: Theme.line;
             Flickable {
@@ -335,27 +337,34 @@ component Chip inherits Rectangle {
     in property <string> text;
     in property <string> icon: "";
     in property <bool> on: false;
+    // GetAppsHub.svelte's source chips use .btn.primary when active: an
+    // accent-filled chip with on-accent text instead of the soft chip tint.
+    in property <bool> solid: false;
+    // GetAppsHub.svelte's category chips are plain .btn buttons: surface-2
+    // fill, 1px line border, 10px radius and 13px text.
+    in property <bool> button-style: false;
     callback clicked();
-    height: 30px;
-    border-radius: 99px;
-    background: on ? Theme.accent-soft : transparent;
+    height: button-style ? 34px : 30px;
+    border-radius: button-style ? 10px : 99px;
+    background: button-style ? Theme.surface-2 : (on ? (solid ? Theme.accent : Theme.accent-soft) : transparent);
     border-width: 1px;
-    border-color: on ? Theme.accent-line : Theme.line;
+    border-color: button-style ? Theme.line : (on ? (solid ? transparent : Theme.accent-line) : Theme.line);
     HorizontalLayout {
-        padding-left: 11px;
-        padding-right: 11px;
+        padding-left: button-style ? 14px : 11px;
+        padding-right: button-style ? 14px : 11px;
         spacing: 6px;
         alignment: center;
         if root.icon != "": VectorIcon {
             icon-size: 14px;
             commands: root.icon;
-            tint: Theme.fg;
+            tint: root.on && root.solid ? Theme.on-accent : Theme.fg;
         }
         Text {
             text: root.text;
             font-family: Theme.body;
-            color: Theme.fg;
-            font-size: 12.5px;
+            color: root.on && root.solid ? Theme.on-accent : Theme.fg;
+            font-weight: root.on && root.solid ? 600 : 400;
+            font-size: root.button-style ? 13px : 12.5px;
             vertical-alignment: center;
         }
     }
@@ -559,7 +568,7 @@ component SpecRowView inherits VerticalLayout {
     alignment: start;
 
     if root.attention: Rectangle { height: 3px; width: 100%; background: Theme.accent; }
-    if !root.first && data.kind != "shortcut-options": Rectangle { height: 1px; width: 100%; background: Theme.line; }
+    if !root.first && data.kind != "shortcut-options" && data.tag != "plain": Rectangle { height: 1px; width: 100%; background: Theme.line; }
 
     if data.kind == "item": HorizontalLayout {
         width: 100%;
@@ -864,6 +873,8 @@ component SpecRowView inherits VerticalLayout {
         for option[option-index] in data.options: Chip {
             text: option;
             on: option-index == data.selected;
+            solid: data.tag == "primary";
+            button-style: data.tag == "buttons";
             clicked => { root.act("chip:" + option-index); }
         }
     }
@@ -1423,7 +1434,124 @@ component SpecRowView inherits VerticalLayout {
         }
     }
 
-    if data.kind != "item" && data.kind != "bar" && data.kind != "line" && data.kind != "detail" && data.kind != "hint" && data.kind != "error" && data.kind != "disclosure" && data.kind != "leftbutton" && data.kind != "chips" && data.kind != "tags" && data.kind != "provider" && data.kind != "place" && data.kind != "tagbutton" && data.kind != "user" && data.kind != "user-add" && data.kind != "empty" && data.kind != "volume" && data.kind != "multiline" && data.kind != "wifi-add" && data.kind != "buttons" && data.kind != "shortcut-key" && data.kind != "shortcut-options": HorizontalLayout {
+    // One GetAppsHub.svelte result row (.app-row): a 34px letter tile, the
+    // app name and source tag, description/votes, then Install/Installed.
+    if data.kind == "app": HorizontalLayout {
+        width: 100%;
+        padding-top: 11px;
+        padding-bottom: 11px;
+        padding-left: 2px;
+        padding-right: 2px;
+        spacing: 12px;
+        VerticalLayout {
+            horizontal-stretch: 0;
+            alignment: center;
+            Rectangle {
+                width: 34px;
+                height: 34px;
+                border-radius: 10px;
+                background: Theme.surface-2;
+                Text {
+                    text: data.avatar;
+                    font-family: Theme.body;
+                    color: Theme.accent;
+                    font-size: 14px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+            HorizontalLayout {
+                spacing: 6px;
+                alignment: start;
+                Text {
+                    text: data.label;
+                    font-family: Theme.body;
+                    color: Theme.fg;
+                    font-size: 13.5px;
+                    horizontal-alignment: left;
+                }
+                if data.detail != "": Rectangle {
+                    height: 18px;
+                    border-radius: 5px;
+                    background: Theme.surface-2;
+                    HorizontalLayout {
+                        padding-left: 6px;
+                        padding-right: 6px;
+                        alignment: center;
+                        Text {
+                            text: data.detail;
+                            font-family: Theme.body;
+                            color: Theme.muted;
+                            font-size: 10px;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+            if data.hint != "": Text {
+                text: data.hint;
+                font-family: Theme.body;
+                color: Theme.muted;
+                font-size: 12px;
+                horizontal-alignment: left;
+                wrap: word-wrap;
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 0;
+            alignment: center;
+            PillButton {
+                text: data.action;
+                small: true;
+                ghost: false;
+                enabled: data.enabled;
+                clicked => {
+                    if data.tag == "confirm-aur" {
+                        root.confirmation-id = data.id;
+                        root.confirming-action = true;
+                    } else {
+                        root.act("action");
+                    }
+                }
+            }
+        }
+    }
+
+    // Full-width dark input plus an action button, used by the Get apps
+    // search form and Printers' Add by address row.
+    if data.kind == "inline-input": HorizontalLayout {
+        width: 100%;
+        padding-top: 11px;
+        padding-bottom: 11px;
+        padding-left: 2px;
+        padding-right: 2px;
+        spacing: 10px;
+        Rectangle {
+            horizontal-stretch: 1;
+            height: 34px;
+            inline-field := InputBox {
+                width: parent.width;
+                box-width: 0px;
+                text: data.value;
+                placeholder: data.placeholder;
+                accepted(text) => { root.act("input:" + text); }
+            }
+        }
+        PillButton {
+            width: self.preferred-width;
+            text: data.action;
+            primary: data.primary;
+            enabled: data.enabled && (data.tag != "require-input" || inline-field.text != "");
+            clicked => { root.act("input:" + inline-field.text); }
+        }
+    }
+
+    if data.kind != "item" && data.kind != "bar" && data.kind != "line" && data.kind != "detail" && data.kind != "hint" && data.kind != "error" && data.kind != "disclosure" && data.kind != "leftbutton" && data.kind != "chips" && data.kind != "tags" && data.kind != "provider" && data.kind != "place" && data.kind != "tagbutton" && data.kind != "user" && data.kind != "user-add" && data.kind != "empty" && data.kind != "volume" && data.kind != "multiline" && data.kind != "wifi-add" && data.kind != "buttons" && data.kind != "shortcut-key" && data.kind != "shortcut-options" && data.kind != "inline-input" && data.kind != "app": HorizontalLayout {
         width: 100%;
         padding-top: 11px;
         padding-bottom: 11px;
@@ -1524,7 +1652,7 @@ component SpecRowView inherits VerticalLayout {
                 if data.kind == "button": PillButton {
                     text: data.action.starts-with("open:") ? "Open" : data.action;
                     small: true;
-                    ghost: !data.primary;
+                    ghost: !data.primary && data.tag != "solid";
                     primary: data.primary;
                     enabled: data.enabled;
                     clicked => { root.act("action"); }
@@ -1550,6 +1678,7 @@ component SpecRowView inherits VerticalLayout {
                     spacing: 6px;
                     field := InputBox {
                         text: data.value;
+                        placeholder: data.placeholder;
                         secret: data.id == "password" || data.id.ends-with("-password");
                         box-width: 200px;
                         accepted(text) => { root.act("input:" + text); }
@@ -1557,7 +1686,14 @@ component SpecRowView inherits VerticalLayout {
                     if data.action != "": PillButton {
                         text: data.action;
                         small: true;
-                        clicked => { root.act("input:" + field.text); }
+                        enabled: data.enabled && (data.tag != "require-input" || field.text != "");
+                        clicked => {
+                            if data.tag == "action" {
+                                root.act("action");
+                            } else {
+                                root.act("input:" + field.text);
+                            }
+                        }
                     }
                     if data.kind == "shortcut-key": HorizontalLayout {
                         capture := FocusScope {
@@ -1984,6 +2120,45 @@ export component SpecPage inherits VerticalLayout {
                 title: block.title;
                 hint: block.hint;
                 attention: index == root.focus-block;
+                for row[row-index] in block.rows: SpecRowView {
+                    data: row;
+                    first: row-index == 0;
+                    attention: root.focus-label != "" && row.label == root.focus-label;
+                    act(a) => { if !root.actions-locked { root.act(index, row-index, a); } }
+                }
+            }
+
+            // A bare surface panel with no Group heading (GetAppsHub's
+            // .search form): 12px/14px padding, radius 14, surface fill.
+            if block.kind == "panel": Rectangle {
+                width: 100%;
+                background: Theme.surface;
+                border-width: 1px;
+                border-color: Theme.line;
+                border-radius: Theme.radius;
+                VerticalLayout {
+                    padding-left: 14px;
+                    padding-right: 14px;
+                    padding-top: 1px;
+                    padding-bottom: 1px;
+                    spacing: 0px;
+                    alignment: start;
+                    for row[row-index] in block.rows: SpecRowView {
+                        data: row;
+                        first: row-index == 0;
+                        attention: root.focus-label != "" && row.label == root.focus-label;
+                        act(a) => { if !root.actions-locked { root.act(index, row-index, a); } }
+                    }
+                }
+            }
+
+            // Rows drawn directly on the page background, outside any card:
+            // Lock screen's preview button and fold-out, Get apps' chips
+            // and status lines.
+            if block.kind == "bare": VerticalLayout {
+                width: 100%;
+                spacing: 0px;
+                alignment: start;
                 for row[row-index] in block.rows: SpecRowView {
                     data: row;
                     first: row-index == 0;

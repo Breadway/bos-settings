@@ -1012,18 +1012,32 @@ pub fn blocks() -> Vec<Block> {
     };
     let query = QUERY.lock().unwrap().clone();
     let category = CATEGORY.lock().unwrap().clone();
+    blocks_from(&root, &query, &category, &options_open)
+}
+
+/// Pure page builder behind [`blocks`], matching Keybinds.svelte: Find a
+/// shortcut; Defaults (flat) or Layout plus the named-layout groups; and
+/// the Add layout group last for multi-layout files.
+pub(crate) fn blocks_from(
+    root: &Value,
+    query: &str,
+    category: &str,
+    is_open: &dyn Fn(&str) -> bool,
+) -> Vec<Block> {
+    let mut find = group("Find a shortcut");
     let filter = filter_groups();
     find.rows.extend([
         Row {
             kind: "input".into(),
-            value: query.clone(),
+            value: query.to_string(),
+            placeholder: "Action or key combination".into(),
             ..button("shortcut-search", "Search shortcuts", "")
         },
         Row {
             kind: "choice".into(),
             selected: filter
                 .iter()
-                .position(|choice| *choice == category)
+                .position(|choice| choice.as_str() == category)
                 .unwrap_or(0) as i32,
             options: filter
                 .into_iter()
@@ -1061,13 +1075,11 @@ pub fn blocks() -> Vec<Block> {
         ]);
     }
     let mut result = vec![find];
-    // Defaults on the flat schema, Layout on named schemas: the shipping
-    // app keeps the main modifier choice in its own group under a hint.
-    let is_multi = multi(&root);
+    let is_multi = multi(root);
     let mut defaults = group(if is_multi { "Layout" } else { "Defaults" });
     defaults.hint = "Click a shortcut, then press the keys you want.".into();
     if is_multi {
-        let options = layouts(&root);
+        let options = layouts(root);
         if !options.is_empty() {
             defaults.rows.push(Row {
                 kind: "choice".into(),
@@ -1094,15 +1106,7 @@ pub fn blocks() -> Vec<Block> {
         ..button("shortcut-default", "Main modifier key", "")
     });
     result.push(defaults);
-    if is_multi {
-        let mut add_layout = group("Add layout");
-        add_layout.rows.push(Row {
-            kind: "input".into(),
-            ..button("shortcut-layout-add", "New layout name", "Add layout")
-        });
-        result.push(add_layout);
-    }
-    for (list, name) in groups(&root) {
+    for (list, name) in groups(root) {
         let mut group = group(&name);
         if let Some(layout) = name.strip_prefix("Layout: ") {
             group.rows.push(Row {
@@ -1116,6 +1120,7 @@ pub fn blocks() -> Vec<Block> {
                 )
             });
         }
+        let mut matched = 0;
         for (index, bind) in root
             .pointer(&list)
             .and_then(Value::as_array)
@@ -1124,22 +1129,18 @@ pub fn blocks() -> Vec<Block> {
             .enumerate()
         {
             let key = bind.get("key").and_then(Value::as_str).unwrap_or_default();
-            if !bind.to_string().to_lowercase().contains(&query)
+            if !bind.to_string().to_lowercase().contains(query)
                 || (!category.is_empty() && group_of(bind) != category)
             {
                 continue;
             }
+            matched += 1;
             let id = signature(bind, &list, index);
             let Some(mut fields) = bind.as_object().cloned() else {
                 continue;
             };
             fields.remove("mods");
             fields.remove("key");
-            // The shipping bind card: the title and the key combination as
-            // chips on one top row, Remove beside them, then the editing
-            // fields behind a collapsed Options summary. A bind without
-            // explicit mods displays the default mods, because that is the
-            // combination that actually fires.
             let effective_mods = if bind.get("mods").is_some() {
                 mod_list(bind.get("mods"))
             } else {
@@ -1158,7 +1159,7 @@ pub fn blocks() -> Vec<Block> {
                 action: "action".into(),
                 ..button(&format!("shortcut-options:{id}"), "Options", "")
             });
-            if options_open(&id) {
+            if is_open(&id) {
                 group.rows.push(Row {
                     kind: "input".into(),
                     value: if bind.get("mods").is_some() {
@@ -1182,12 +1183,25 @@ pub fn blocks() -> Vec<Block> {
                 });
             }
         }
+        if matched == 0 {
+            group.rows.push(row("hint", "No matching shortcuts."));
+        }
         group.rows.push(Row {
             kind: "input".into(),
+            placeholder: "Label | SUPER E | command".into(),
             hint: "Label | SUPER E | command".into(),
-            ..button(&format!("shortcut-add:{list}"), "Add a shortcut", "Add")
+            ..button(&format!("shortcut-add:{list}"), "Add bind", "Add")
         });
         result.push(group);
+    }
+    if is_multi {
+        let mut add_layout = group("Add layout");
+        add_layout.rows.push(Row {
+            kind: "input".into(),
+            placeholder: "new layout name".into(),
+            ..button("shortcut-layout-add", "New layout name", "Add layout")
+        });
+        result.push(add_layout);
     }
     result
 }
