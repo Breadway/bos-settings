@@ -19,6 +19,8 @@ pub struct Row {
     pub value: String,
     pub detail: String,
     pub icon: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub image_path: String,
     pub action: String,
     pub tag: String,
     pub avatar: String,
@@ -32,6 +34,8 @@ pub struct Row {
     pub max: f32,
     pub options: Vec<String>,
     pub selected: i32,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub no_separator: bool,
 }
 
 impl Default for Row {
@@ -44,6 +48,7 @@ impl Default for Row {
             value: String::new(),
             detail: String::new(),
             icon: String::new(),
+            image_path: String::new(),
             action: String::new(),
             tag: String::new(),
             avatar: String::new(),
@@ -59,6 +64,7 @@ impl Default for Row {
             max: 0.0,
             options: Vec::new(),
             selected: -1,
+            no_separator: false,
         }
     }
 }
@@ -1519,75 +1525,184 @@ fn hypr_option(name: &str) -> Option<f32> {
 
 // ----------------------------------------------------------------------- users
 
-fn users() -> Page {
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct AccountInfo {
+    username: String,
+    full_name: String,
+    admin: bool,
+}
+
+fn current_user() -> String {
+    ["USER", "LOGNAME"]
+        .iter()
+        .find_map(|key| {
+            std::env::var(key)
+                .ok()
+                .filter(|value| !value.trim().is_empty())
+        })
+        .unwrap_or_default()
+}
+
+/// Members of the groups that grant sudo (`wheel` on Arch, `sudo` on Debian),
+/// matching src/src/commands/users.rs `admin_members`.
+fn admin_members(group_text: &str) -> Vec<String> {
+    group_text
+        .lines()
+        .filter_map(|line| {
+            let fields: Vec<&str> = line.split(':').collect();
+            if fields.len() < 4 || !matches!(fields[0], "wheel" | "sudo") {
+                return None;
+            }
+            Some(
+                fields[3]
+                    .split(',')
+                    .filter(|member| !member.is_empty())
+                    .map(str::to_string)
+                    .collect::<Vec<_>>(),
+            )
+        })
+        .flatten()
+        .collect()
+}
+
+/// A shell a person can actually log in with, matching users.rs
+/// `is_login_shell`.
+fn is_login_shell(shell: &str) -> bool {
+    let shell = shell.trim();
+    !shell.is_empty()
+        && !shell.ends_with("nologin")
+        && !shell.ends_with("/false")
+        && shell != "/bin/sync"
+}
+
+/// A home directory rather than a service path, matching users.rs
+/// `has_real_home`.
+fn has_real_home(home: &str) -> bool {
+    let home = home.trim();
+    if home.is_empty() {
+        return false;
+    }
+    if home == "/" || home == "/nonexistent" || home.starts_with("/nonexistent/") {
+        return false;
+    }
+    !["/run", "/var", "/usr", "/proc", "/sys", "/dev"]
+        .iter()
+        .any(|root| home == *root || home.starts_with(&format!("{root}/")))
+}
+
+/// Human accounts are decided by shell and home, not only a UID window:
+/// BOS's live user is UID 60001 (BSET-99), above the old 1000..60000 filter.
+/// A UID floor still keeps system accounts out alongside the shell and home
+/// checks, and `nobody` (65534) never counts as a person. Mirrors users.rs
+/// `is_human_account`.
+fn is_human_account(uid: u32, shell: &str, home: &str) -> bool {
+    uid != 0 && (1000..65534).contains(&uid) && is_login_shell(shell) && has_real_home(home)
+}
+
+/// Mirrors src/src/commands/users.rs `list_accounts_from`: preserve passwd
+/// order, keep only login accounts, and always include the current account
+/// even when a UID, shell or home rule would drop it.
+fn list_accounts_from(passwd: &str, group: &str, current: &str) -> Vec<AccountInfo> {
+    let admins = admin_members(group);
+    let mut accounts: Vec<AccountInfo> = passwd
+        .lines()
+        .filter_map(|line| {
+            let fields: Vec<&str> = line.split(':').collect();
+            if fields.len() < 7 {
+                return None;
+            }
+            let uid: u32 = fields[2].parse().ok()?;
+            let username = fields[0];
+            if username != current && !is_human_account(uid, fields[6], fields[5]) {
+                return None;
+            }
+            Some(AccountInfo {
+                username: username.to_string(),
+                full_name: fields[4].split(',').next().unwrap_or("").to_string(),
+                admin: admins.iter().any(|admin| admin == username),
+            })
+        })
+        .collect();
+    if !current.is_empty() && !accounts.iter().any(|a| a.username == current) {
+        accounts.push(AccountInfo {
+            username: current.to_string(),
+            full_name: String::new(),
+            admin: admins.iter().any(|admin| admin == current),
+        });
+    }
+    accounts
+}
+
+fn users_from(passwd: &str, group: &str, current: &str) -> Page {
     let mut p = page(
         "users",
         "System",
         "Users",
         "People who can log in to this computer.",
     );
-    let current = std::env::var("USER").unwrap_or_default();
-    let passwd = std::fs::read_to_string("/etc/passwd").unwrap_or_default();
-    let mut rows = Vec::new();
-    for line in passwd.lines() {
-        let fields: Vec<&str> = line.split(':').collect();
-        if fields.len() < 7 {
-            continue;
-        }
-        let uid: u32 = fields[2].parse().unwrap_or(0);
-        if uid < 1000 || uid == 65534 {
-            continue;
-        }
-        let username = fields[0].to_string();
-        let full_name = fields[4].split(',').next().unwrap_or("").to_string();
-        let admin = run("id", &["-nG", &username])
-            .map(|g| g.split_whitespace().any(|x| x == "wheel"))
-            .unwrap_or(false);
-        let mut sub = vec![if admin {
+    let accounts = list_accounts_from(passwd, group, current);
+    let mut rows = Vec::with_capacity(accounts.len() + 1);
+    for account in accounts {
+        let mut parts = vec![if account.admin {
             "Administrator"
         } else {
             "Standard account"
         }
         .to_string()];
-        if !full_name.is_empty() && full_name != username {
-            sub.push(username.clone());
+        if !account.full_name.is_empty() && account.full_name != account.username {
+            parts.push(account.username.clone());
         }
-        if username == current {
-            sub.push("you".into());
+        if account.username == current {
+            parts.push("you".into());
         }
-        let mut row = Row {
+        let label = if account.full_name.is_empty() {
+            account.username.clone()
+        } else {
+            account.full_name.clone()
+        };
+        let shown = if account.full_name.is_empty() {
+            &account.username
+        } else {
+            &account.full_name
+        };
+        rows.push(Row {
             kind: "user".into(),
-            id: format!("user:{username}"),
-            label: if full_name.is_empty() {
-                username.clone()
-            } else {
-                full_name.clone()
-            },
-            hint: sub.join(" · "),
+            id: format!("user:{}", account.username),
+            label,
+            hint: parts.join(" · "),
+            detail: account.username.clone(),
             action: "Change password".into(),
+            tag: if account.username == current {
+                "".into()
+            } else {
+                "Remove".into()
+            },
+            avatar: shown
+                .chars()
+                .next()
+                .map(|c| c.to_uppercase().to_string())
+                .unwrap_or_default(),
             ..Row::default()
-        };
-        row.tag = if username == current {
-            "".into()
-        } else {
-            "Remove".into()
-        };
-        let shown = if full_name.is_empty() {
-            &username
-        } else {
-            &full_name
-        };
-        row.avatar = shown
-            .chars()
-            .next()
-            .map(|c| c.to_uppercase().to_string())
-            .unwrap_or_default();
-        rows.push(row);
+        });
     }
-    let mut add = row("user-add", "");
+    let mut add = row("user-add", "Add a person");
     add.id = "add-user".into();
+    add.action = "Add a person".into();
+    add.icon = crate::icons::commands("plus").into();
     rows.push(add);
-    p.rows("", rows)
+    p = p.push(Block {
+        kind: "usercard".into(),
+        rows,
+        ..Block::default()
+    });
+    p
+}
+
+fn users() -> Page {
+    let current = current_user();
+    let passwd = std::fs::read_to_string("/etc/passwd").unwrap_or_default();
+    let group = std::fs::read_to_string("/etc/group").unwrap_or_default();
+    users_from(&passwd, &group, &current)
 }
 
 fn users_action(id: &str, action: &str) -> Result<(), String> {
@@ -1754,27 +1869,43 @@ fn startup_add(command: &str) -> Result<(), String> {
     save_autostart_rows(&rows)
 }
 
-fn startup() -> Page {
+fn apply_startup_icon(row: &mut Row, icons: &crate::startup::IconResolver, command: &str) {
+    row.icon = crate::icons::commands(crate::startup::FALLBACK_GLYPH).into();
+    if let Some(path) = icons.resolve_command(command) {
+        row.image_path = path.to_string_lossy().into_owned();
+    }
+}
+
+/// Builds the Startup page from autostart rows with the Svelte layout.
+/// Anchors: frontend/src/lib/views/Autostart.svelte:61-96.
+fn build_startup(
+    rows: &[AutostartRow],
+    open: bool,
+    unlocked: bool,
+    icons: &crate::startup::IconResolver,
+) -> Page {
     let mut p = page(
         "startup",
         "Apps",
         "Startup",
         "Apps that open when you log in.",
     );
-    let rows = autostart_rows();
     let mut yours = group("Your apps");
+    // Autostart.svelte:62-70: each non-system entry is a ui-item with label,
+    // sublabel, Edit and Switch; the row's icon tile is populated below.
     for (index, entry) in rows.iter().enumerate() {
         if is_system_startup(&entry.command) {
             continue;
         }
-        yours.rows.push(Row {
+        let label = if entry.label.is_empty() {
+            startup_app_name(&entry.command)
+        } else {
+            entry.label.clone()
+        };
+        let mut row = Row {
             kind: "item".into(),
             id: format!("startup-json:{index}"),
-            label: if entry.label.is_empty() {
-                startup_app_name(&entry.command)
-            } else {
-                entry.label.clone()
-            },
+            label,
             hint: if entry.enabled {
                 "Opens at login".into()
             } else {
@@ -1784,69 +1915,100 @@ fn startup() -> Page {
             tag: "toggle".into(),
             checked: entry.enabled,
             ..Row::default()
-        });
+        };
+        apply_startup_icon(&mut row, icons, &entry.command);
+        yours.rows.push(row);
     }
+    // Autostart.svelte:71: p.empty when no user entries are present.
     if !rows.iter().any(|entry| !is_system_startup(&entry.command)) {
         yours.rows.push(Row {
-            kind: "text".into(),
+            kind: "empty-note".into(),
             id: "startup-empty".into(),
             label: "Nothing opens at login yet.".into(),
+            no_separator: true,
             ..Row::default()
         });
     }
-    let mut add_app = row("leftbutton", "Add an app");
-    add_app.id = "startup-add-app".into();
-    add_app.action = "Add an app".into();
-    add_app.icon = crate::icons::commands("plus").into();
-    let mut add_command = row("leftbutton", "Add a command");
-    add_command.id = "startup-add-command".into();
-    add_command.action = "Add a command".into();
-    yours.rows.extend([add_app, add_command]);
+    // Autostart.svelte:72-75: .foot holds Add an app (+ icon) then Add a
+    // command side by side after the list, before the card ends.
+    yours.rows.push(Row {
+        kind: "foot".into(),
+        id: "startup-add-app".into(),
+        label: "Add an app".into(),
+        value: "Add a command".into(),
+        tag: "startup-add-command".into(),
+        icon: crate::icons::commands("plus").into(),
+        no_separator: true,
+        ..Row::default()
+    });
     p = p.push(yours);
 
+    // Autostart.svelte:78-96: Desktop services card with a collapsed
+    // <details> summary, note, system rows and (when locked) Change these…
     let system: Vec<(usize, &AutostartRow)> = rows
         .iter()
         .enumerate()
         .filter(|(_, entry)| is_system_startup(&entry.command))
         .collect();
-    if !system.is_empty() {
-        let mut services = group("Desktop services");
-        let open = disclosure_open("startup-services", false);
+    let mut services = group("Desktop services");
+    services.rows.push(Row {
+        kind: "disclosure".into(),
+        id: "startup-services".into(),
+        label: format!("Started by BOS ({})", system.len()),
+        action: if open { "Hide" } else { "Show" }.into(),
+        ..Row::default()
+    });
+    if open {
         services.rows.push(Row {
-            kind: "disclosure".into(),
-            id: "startup-services".into(),
-            label: format!("Started by BOS ({})", system.len()),
-            action: if open { "Hide" } else { "Show" }.into(),
+            kind: "empty-note".into(),
+            id: "startup-services-note".into(),
+            label: "These run the bar, locking, screenshots and other parts of the desktop. Leave them on unless you are replacing one.".into(),
+            no_separator: true,
             ..Row::default()
         });
-        if open {
-            for (index, entry) in system {
-                services.rows.push(Row {
-                    kind: "item".into(),
-                    id: format!("startup-json:{index}"),
-                    label: entry.label.clone(),
-                    hint: if entry.enabled {
-                        "Runs at login".into()
-                    } else {
-                        "Turned off".into()
-                    },
-                    tag: "toggle".into(),
-                    checked: entry.enabled,
-                    enabled: startup_unlocked(),
-                    ..Row::default()
-                });
+        for (position, (index, entry)) in system.iter().enumerate() {
+            let mut row = Row {
+                kind: "item".into(),
+                id: format!("startup-json:{index}"),
+                label: if entry.label.is_empty() {
+                    entry.command.clone()
+                } else {
+                    entry.label.clone()
+                },
+                hint: if entry.enabled {
+                    "Runs at login".into()
+                } else {
+                    "Turned off".into()
+                },
+                checked: entry.enabled,
+                enabled: unlocked,
+                // The first system row follows the note paragraph, not an
+                // earlier ui-item, so it has no divider above it.
+                no_separator: position == 0,
+                ..Row::default()
+            };
+            if unlocked {
+                row.tag = "toggle".into();
             }
-            if !startup_unlocked() {
-                services.rows.push(Row {
-                    kind: "line".into(),
-                    tag: "confirm-explicit".into(),
-                    detail: "Turning one off can stop locking, screenshots, the wallpaper or other parts of the desktop.".into(),
-                    ..button("startup-unlock", "Change these…", "Change them")
-                });
-            }
+            apply_startup_icon(&mut row, icons, &entry.command);
+            services.rows.push(row);
         }
-        p = p.push(services);
+        if !unlocked {
+            services.rows.push(Row {
+                kind: "footbutton".into(),
+                id: "startup-unlock".into(),
+                label: "Change these…".into(),
+                // The inline confirmation uses `detail` as the prompt and
+                // `action` as the confirm button label.
+                action: "Change them".into(),
+                tag: "confirm-explicit".into(),
+                detail: "Turning one off can stop locking, screenshots, the wallpaper or other parts of the desktop.".into(),
+                no_separator: true,
+                ..Row::default()
+            });
+        }
     }
+    p = p.push(services);
 
     let form = *startup_form()
         .lock()
@@ -1892,6 +2054,17 @@ fn startup() -> Page {
         _ => {}
     }
     p
+}
+
+fn startup() -> Page {
+    let rows = autostart_rows();
+    let icons = crate::startup::IconResolver::system();
+    build_startup(
+        &rows,
+        disclosure_open("startup-services", false),
+        startup_unlocked(),
+        &icons,
+    )
 }
 
 // --------------------------------------------------------------------- storage
@@ -10331,42 +10504,56 @@ pub fn spec_blocks(blocks: Vec<Block>) -> Vec<crate::SpecBlock> {
                     block
                         .rows
                         .into_iter()
-                        .map(|r| crate::SpecRow {
-                            kind: r.kind.into(),
-                            id: r.id.into(),
-                            label: r.label.into(),
-                            hint: r.hint.into(),
-                            value: r.value.into(),
-                            detail: r.detail.into(),
-                            icon: r.icon.into(),
-                            action: r.action.into(),
-                            tag: r.tag.into(),
-                            avatar: r.avatar.into(),
-                            badges: slint::ModelRc::new(slint::VecModel::from(
-                                r.badges
-                                    .into_iter()
-                                    .map(slint::SharedString::from)
-                                    .collect::<Vec<_>>(),
-                            )),
-                            chip_icons: slint::ModelRc::new(slint::VecModel::from(
-                                r.chip_icons
-                                    .into_iter()
-                                    .map(slint::SharedString::from)
-                                    .collect::<Vec<_>>(),
-                            )),
-                            checked: r.checked,
-                            primary: r.primary,
-                            enabled: r.enabled,
-                            amount: r.amount,
-                            min: r.min,
-                            max: r.max,
-                            options: slint::ModelRc::new(slint::VecModel::from(
-                                r.options
-                                    .into_iter()
-                                    .map(slint::SharedString::from)
-                                    .collect::<Vec<_>>(),
-                            )),
-                            selected: r.selected,
+                        .map(|r| {
+                            let app_icon = if r.image_path.is_empty() {
+                                None
+                            } else {
+                                crate::startup::load_icon_image(
+                                    std::path::Path::new(&r.image_path),
+                                    48,
+                                )
+                            };
+                            let has_app_icon = app_icon.is_some();
+                            crate::SpecRow {
+                                kind: r.kind.into(),
+                                id: r.id.into(),
+                                label: r.label.into(),
+                                hint: r.hint.into(),
+                                value: r.value.into(),
+                                detail: r.detail.into(),
+                                icon: r.icon.into(),
+                                app_icon: app_icon.unwrap_or_default(),
+                                has_app_icon,
+                                no_separator: r.no_separator,
+                                action: r.action.into(),
+                                tag: r.tag.into(),
+                                avatar: r.avatar.into(),
+                                badges: slint::ModelRc::new(slint::VecModel::from(
+                                    r.badges
+                                        .into_iter()
+                                        .map(slint::SharedString::from)
+                                        .collect::<Vec<_>>(),
+                                )),
+                                chip_icons: slint::ModelRc::new(slint::VecModel::from(
+                                    r.chip_icons
+                                        .into_iter()
+                                        .map(slint::SharedString::from)
+                                        .collect::<Vec<_>>(),
+                                )),
+                                checked: r.checked,
+                                primary: r.primary,
+                                enabled: r.enabled,
+                                amount: r.amount,
+                                min: r.min,
+                                max: r.max,
+                                options: slint::ModelRc::new(slint::VecModel::from(
+                                    r.options
+                                        .into_iter()
+                                        .map(slint::SharedString::from)
+                                        .collect::<Vec<_>>(),
+                                )),
+                                selected: r.selected,
+                            }
                         })
                         .collect::<Vec<_>>(),
                 )),
@@ -11065,13 +11252,21 @@ fn dispatch_action(page: &str, block: usize, row: usize, action: &str, current: 
         return reloaded;
     }
     if page == "startup" {
-        let id = current
-            .blocks
-            .get(block)
-            .and_then(|b| b.rows.get(row))
-            .map(|r| r.id.clone())
-            .unwrap_or_default();
-        let action_name = action.to_string();
+        let row_data = current.blocks.get(block).and_then(|b| b.rows.get(row));
+        // The side-by-side footer row holds two buttons: action is the first
+        // (row.id) and secondary is the second (row.tag, the old
+        // startup-add-command id).
+        let (id, action_name) = if action == "secondary" {
+            (
+                row_data.map(|r| r.tag.clone()).unwrap_or_default(),
+                "action".to_string(),
+            )
+        } else {
+            (
+                row_data.map(|r| r.id.clone()).unwrap_or_default(),
+                action.to_string(),
+            )
+        };
         let error = startup_action(&id, &action_name).err();
         let mut reloaded = load(page);
         if let Some(message) = error {
@@ -12116,6 +12311,325 @@ mod startup_tests {
         assert_eq!(again[1].enabled, false);
         assert!(super::parse_autostart("not json").is_empty());
     }
+
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static FIXTURE_NEXT: AtomicUsize = AtomicUsize::new(0);
+    const FIXTURE_SVG: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"48\" height=\"48\"><rect width=\"48\" height=\"48\" fill=\"#ff0000\"/></svg>";
+
+    fn fixture_root(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "bos-settings-startup-page-{name}-{}-{}",
+            std::process::id(),
+            FIXTURE_NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    fn write_fixture(root: &Path, relative: &str, content: &str) -> PathBuf {
+        let path = root.join(relative);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, content).unwrap();
+        path
+    }
+
+    fn fixture_resolver(
+        root: &Path,
+        with_generic: bool,
+    ) -> (crate::startup::IconResolver, PathBuf) {
+        let icons = root.join("icons");
+        write_fixture(
+            &icons,
+            "fixture-theme/index.theme",
+            "[Icon Theme]\nName=Fixture\nDirectories=48x48/apps,48x48/mimetypes\n",
+        );
+        let themed = write_fixture(
+            &icons,
+            "fixture-theme/48x48/apps/themed-app.svg",
+            FIXTURE_SVG,
+        );
+        if with_generic {
+            write_fixture(
+                &icons,
+                "fixture-theme/48x48/mimetypes/application-x-executable.svg",
+                FIXTURE_SVG,
+            );
+        }
+        let apps = root.join("applications");
+        write_fixture(
+            &apps,
+            "themed.desktop",
+            "[Desktop Entry]\nName=Themed\nExec=themed-bin\nIcon=themed-app\n",
+        );
+        let abs_icon = write_fixture(root, "abs-icon.png", "fixture path sentinel");
+        write_fixture(
+            &apps,
+            "abs.desktop",
+            &format!(
+                "[Desktop Entry]\nName=Absolute\nExec=abs-bin\nIcon={}\n",
+                abs_icon.display()
+            ),
+        );
+        write_fixture(
+            &apps,
+            "missing.desktop",
+            "[Desktop Entry]\nName=Missing\nExec=missing-bin\n",
+        );
+        write_fixture(
+            &apps,
+            "bogus.desktop",
+            "[Desktop Entry]\nName=Bogus\nExec=bogus-bin\nIcon=no-such-themed-icon\n",
+        );
+        let autostart = root.join("autostart");
+        write_fixture(
+            &autostart,
+            "xdg.desktop",
+            "[Desktop Entry]\nName=Xdg\nExec=xdg-tool --slow %U\nIcon=themed-app\n",
+        );
+        let sources = crate::startup::IconSources {
+            applications_dirs: vec![apps],
+            autostart_dirs: vec![autostart],
+            icon_roots: vec![icons.clone()],
+            pixmap_dirs: vec![root.join("pixmaps")],
+            theme: "fixture-theme".into(),
+        };
+        (crate::startup::IconResolver::new(sources), themed)
+    }
+
+    fn generic_fixture(root: &Path) -> PathBuf {
+        root.join("icons/fixture-theme/48x48/mimetypes/application-x-executable.svg")
+    }
+
+    #[test]
+    fn startup_rows_follow_the_svelte_inventory_and_footer_order() {
+        let root = fixture_root("inventory");
+        let (icons, themed) = fixture_resolver(&root, true);
+        let generic = generic_fixture(&root);
+        let rows = super::parse_autostart(
+            r#"{"extra": [
+                {"command": "breadbar", "label": "Bar (breadbar)", "enabled": true},
+                {"command": "gtk-launch themed.desktop", "label": "Files", "enabled": true},
+                {"command": "custom --flag", "label": "Sync notes", "enabled": false},
+                {"command": "breadhelp --autostart", "label": "BOS Help", "enabled": true}
+            ]}"#,
+        );
+        // Anchors: frontend/src/lib/views/Autostart.svelte:59 ViewScaffold;
+        // :61 Group "Your apps"; :62-70 ui-item (label, Opens at login/Off,
+        // Edit, Switch); :72-75 .foot (Add an app, Add a command);
+        // :78-80 Desktop services and Started by BOS count.
+        let page = super::build_startup(&rows, false, false, &icons);
+        assert_eq!(page.id, "startup");
+        assert_eq!(page.crumb, "Apps");
+        assert_eq!(page.title, "Startup");
+        assert_eq!(page.lede, "Apps that open when you log in.");
+        let titles: Vec<&str> = page.blocks.iter().map(|b| b.title.as_str()).collect();
+        assert_eq!(titles, ["Your apps", "Desktop services"]);
+
+        let yours = &page.blocks[0];
+        let inventory: Vec<(&str, &str, &str, &str)> = yours
+            .rows
+            .iter()
+            .map(|row| {
+                (
+                    row.kind.as_str(),
+                    row.label.as_str(),
+                    row.hint.as_str(),
+                    row.action.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            inventory,
+            vec![
+                ("item", "Files", "Opens at login", "Edit"),
+                ("item", "Sync notes", "Off", "Edit"),
+                ("foot", "Add an app", "", ""),
+            ]
+        );
+        assert_eq!(yours.rows[0].tag, "toggle");
+        assert!(yours.rows[0].checked);
+        assert_eq!(yours.rows[1].tag, "toggle");
+        assert!(!yours.rows[1].checked);
+        let foot = &yours.rows[2];
+        assert_eq!(foot.value, "Add a command");
+        assert_eq!(foot.id, "startup-add-app");
+        assert_eq!(foot.tag, "startup-add-command");
+        assert_eq!(foot.icon, crate::icons::commands("plus"));
+        assert!(foot.no_separator);
+        assert_eq!(yours.rows[0].image_path, themed.to_string_lossy());
+        assert_eq!(
+            yours.rows[0].icon,
+            crate::icons::commands(crate::startup::FALLBACK_GLYPH)
+        );
+        assert_eq!(yours.rows[1].image_path, generic.to_string_lossy());
+        assert_eq!(yours.rows[1].id, "startup-json:2");
+
+        let services = &page.blocks[1];
+        assert_eq!(services.rows.len(), 1);
+        assert_eq!(services.rows[0].kind, "disclosure");
+        assert_eq!(services.rows[0].id, "startup-services");
+        assert_eq!(services.rows[0].label, "Started by BOS (2)");
+        assert_eq!(services.rows[0].action, "Show");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn startup_empty_state_and_services_details_match_svelte() {
+        let root = fixture_root("empty-open");
+        let (icons, _themed) = fixture_resolver(&root, true);
+        let generic = generic_fixture(&root);
+        let rows = super::parse_autostart(
+            r#"{"extra": [
+                {"command": "breadbar", "label": "Bar (breadbar)", "enabled": true},
+                {"command": "breadhelp --autostart", "label": "BOS Help", "enabled": false}
+            ]}"#,
+        );
+        let note = "These run the bar, locking, screenshots and other parts of the desktop. Leave them on unless you are replacing one.";
+        let closed = super::build_startup(&rows, false, false, &icons);
+        let yours = &closed.blocks[0];
+        // Autostart.svelte:71 p.empty, then :72-75 .foot.
+        let empty_order: Vec<(&str, &str)> = yours
+            .rows
+            .iter()
+            .map(|row| (row.kind.as_str(), row.label.as_str()))
+            .collect();
+        assert_eq!(
+            empty_order,
+            vec![
+                ("empty-note", "Nothing opens at login yet."),
+                ("foot", "Add an app"),
+            ]
+        );
+        assert!(yours.rows[0].no_separator);
+        let closed_services = &closed.blocks[1];
+        assert_eq!(closed_services.rows.len(), 1);
+        assert_eq!(closed_services.rows[0].label, "Started by BOS (2)");
+        assert_eq!(closed_services.rows[0].action, "Show");
+
+        // Autostart.svelte:79-94 open <details>: summary, note, rows and
+        // (while editSystem is off) the Change these… foot button.
+        let locked = super::build_startup(&rows, true, false, &icons);
+        let services = &locked.blocks[1];
+        let kinds: Vec<&str> = services.rows.iter().map(|row| row.kind.as_str()).collect();
+        assert_eq!(
+            kinds,
+            ["disclosure", "empty-note", "item", "item", "footbutton"]
+        );
+        assert_eq!(services.rows[0].action, "Hide");
+        assert_eq!(services.rows[1].label, note);
+        assert_eq!(services.rows[2].label, "Bar (breadbar)");
+        assert_eq!(services.rows[2].hint, "Runs at login");
+        assert_eq!(services.rows[2].tag, "");
+        assert!(services.rows[2].no_separator);
+        assert_eq!(services.rows[3].label, "BOS Help");
+        assert_eq!(services.rows[3].hint, "Turned off");
+        assert!(!services.rows[3].no_separator);
+        assert_eq!(services.rows[2].image_path, generic.to_string_lossy());
+        assert_eq!(services.rows[3].image_path, generic.to_string_lossy());
+        let change = &services.rows[4];
+        assert_eq!(change.id, "startup-unlock");
+        assert_eq!(change.label, "Change these…");
+        assert_eq!(change.action, "Change them");
+        assert_eq!(change.tag, "confirm-explicit");
+        assert_eq!(
+            change.detail,
+            "Turning one off can stop locking, screenshots, the wallpaper or other parts of the desktop."
+        );
+        assert!(change.no_separator);
+
+        let unlocked = super::build_startup(&rows, true, true, &icons);
+        let services = &unlocked.blocks[1];
+        let kinds: Vec<&str> = services.rows.iter().map(|row| row.kind.as_str()).collect();
+        assert_eq!(kinds, ["disclosure", "empty-note", "item", "item"]);
+        assert_eq!(services.rows[2].tag, "toggle");
+        assert_eq!(services.rows[3].tag, "toggle");
+        assert!(services.rows[2].checked);
+        assert!(!services.rows[3].checked);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn startup_icon_resolution_keeps_every_desktop_entry_and_falls_back() {
+        let root = fixture_root("icons");
+        let (icons, themed) = fixture_resolver(&root, true);
+        let generic = generic_fixture(&root);
+        let rows = super::parse_autostart(
+            r#"{"extra": [
+                {"command": "gtk-launch themed.desktop", "label": "Themed", "enabled": true},
+                {"command": "gtk-launch abs.desktop", "label": "Absolute", "enabled": true},
+                {"command": "gtk-launch missing.desktop", "label": "Missing icon", "enabled": true},
+                {"command": "gtk-launch bogus.desktop", "label": "Bogus icon", "enabled": true},
+                {"command": "xdg-tool --slow", "label": "Xdg autostart", "enabled": true},
+                {"command": "unknown-cmd --x", "label": "Unknown", "enabled": true}
+            ]}"#,
+        );
+        let page = super::build_startup(&rows, false, false, &icons);
+        let items: Vec<&super::Row> = page.blocks[0]
+            .rows
+            .iter()
+            .filter(|row| row.kind == "item")
+            .collect();
+        assert_eq!(items.len(), 6, "every autostart entry stays enumerated");
+        let labels: Vec<&str> = items.iter().map(|row| row.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            [
+                "Themed",
+                "Absolute",
+                "Missing icon",
+                "Bogus icon",
+                "Xdg autostart",
+                "Unknown"
+            ]
+        );
+        let abs_icon = root.join("abs-icon.png");
+        let expected = [
+            themed.to_string_lossy().into_owned(),
+            abs_icon.to_string_lossy().into_owned(),
+            generic.to_string_lossy().into_owned(),
+            generic.to_string_lossy().into_owned(),
+            themed.to_string_lossy().into_owned(),
+            generic.to_string_lossy().into_owned(),
+        ];
+        for (row, path) in items.iter().zip(expected) {
+            assert_eq!(row.image_path, path, "unexpected icon for {}", row.label);
+            assert_eq!(
+                row.icon,
+                crate::icons::commands(crate::startup::FALLBACK_GLYPH),
+                "the built-in glyph must always be set for {}",
+                row.label
+            );
+            assert!(!row.icon.is_empty());
+        }
+        assert_eq!(page.blocks[0].rows.last().unwrap().kind, "foot");
+
+        // Without a themed generic icon, missing/bogus/unknown tiles fall back
+        // to the built-in glyph (empty image_path, non-empty icon commands).
+        std::fs::remove_file(&generic).unwrap();
+        let (icons, themed_without_generic) = fixture_resolver(&root, false);
+        assert_eq!(themed_without_generic, themed);
+        let page = super::build_startup(&rows, false, false, &icons);
+        let items: Vec<&super::Row> = page.blocks[0]
+            .rows
+            .iter()
+            .filter(|row| row.kind == "item")
+            .collect();
+        assert_eq!(items.len(), 6);
+        assert_eq!(items[0].image_path, themed.to_string_lossy());
+        assert_eq!(items[1].image_path, abs_icon.to_string_lossy());
+        for index in [2, 3, 5] {
+            assert!(items[index].image_path.is_empty(), "{}", items[index].label);
+            assert_eq!(
+                items[index].icon,
+                crate::icons::commands(crate::startup::FALLBACK_GLYPH)
+            );
+        }
+        assert_eq!(items[4].image_path, themed.to_string_lossy());
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
 
 #[cfg(test)]
@@ -12174,6 +12688,253 @@ mod display_tests {
                 .unwrap();
             assert!(arrangement_index < night_index);
         }
+    }
+}
+
+#[cfg(test)]
+mod users_tests {
+    use super::*;
+
+    // Mirrors frontend/src/lib/views/Users.svelte rows 112-126 and the
+    // account rules in src/src/commands/users.rs:
+    //   Users.svelte:38-42  subtitle parts: role, username, "you"
+    //   Users.svelte:115    avatar initial from full_name || username
+    //   Users.svelte:121-122 Change password, Remove only for non-current
+    //   Users.svelte:125    Add a person button with a 15px Plus icon
+    //   Users.svelte:157-172 card/row/avatar/button CSS
+    //   commands/users.rs:85-123 list_accounts_from
+    const PASSWD: &str = "root:x:0:0:root:/root:/bin/bash\n\
+systemd-network:x:990:990::/:/usr/bin/nologin\n\
+svc:x:1005:1005:Service:/home/svc:/usr/bin/nologin\n\
+ghost:x:1006:1006:Ghost:/:/bin/bash\n\
+alice:x:1000:1000:Alice Adams:/home/alice:/bin/zsh\n\
+bob:x:1001:1001:Bob Brown:/home/bob:/bin/bash\n\
+carol:x:1002:1002:Carol Clark:/home/carol:/bin/bash\n\
+dave:x:1003:1003::/home/dave:/bin/bash\n\
+nobody:x:65534:65534:nobody:/:/usr/bin/nologin\n";
+    const GROUP: &str = "root:x:0:\n\
+wheel:x:998:alice\n\
+sudo:x:27:bob\n\
+extra:x:1000:carol\n";
+
+    fn rows_for(current: &str) -> Vec<Row> {
+        let page = super::users_from(PASSWD, GROUP, current);
+        assert_eq!(page.id, "users");
+        assert_eq!(page.crumb, "System");
+        assert_eq!(page.title, "Users");
+        assert_eq!(page.lede, "People who can log in to this computer.");
+        assert_eq!(page.blocks.len(), 1);
+        assert_eq!(page.blocks[0].kind, "usercard");
+        page.blocks[0].rows.clone()
+    }
+
+    fn assert_user_row(row: &Row, id: &str, label: &str, hint: &str, avatar: &str, tag: &str) {
+        assert_eq!(row.kind, "user");
+        assert_eq!(row.id, id);
+        assert_eq!(row.label, label);
+        assert_eq!(row.hint, hint);
+        assert_eq!(row.avatar, avatar);
+        assert_eq!(row.tag, tag, "Remove only for non-current users");
+        assert_eq!(row.action, "Change password");
+        assert_eq!(row.detail, id.strip_prefix("user:").unwrap());
+    }
+
+    fn assert_add_row(row: &Row) {
+        assert_eq!(row.kind, "user-add");
+        assert_eq!(row.id, "add-user");
+        assert_eq!(row.label, "Add a person");
+        assert_eq!(row.action, "Add a person");
+        assert_eq!(row.icon.as_str(), crate::icons::commands("plus"));
+        assert_eq!(row.tag, "");
+    }
+
+    #[test]
+    fn current_admin_and_additional_users_match_the_svelte_inventory() {
+        let rows = rows_for("alice");
+        let labels: Vec<(&str, &str)> = rows
+            .iter()
+            .map(|row| (row.kind.as_str(), row.label.as_str()))
+            .collect();
+        assert_eq!(
+            labels,
+            vec![
+                ("user", "Alice Adams"),
+                ("user", "Bob Brown"),
+                ("user", "Carol Clark"),
+                ("user", "dave"),
+                ("user-add", "Add a person"),
+            ],
+            "passwd order, current user marked you, service accounts filtered"
+        );
+        assert_user_row(
+            &rows[0],
+            "user:alice",
+            "Alice Adams",
+            "Administrator · alice · you",
+            "A",
+            "",
+        );
+        assert_user_row(
+            &rows[1],
+            "user:bob",
+            "Bob Brown",
+            "Administrator · bob",
+            "B",
+            "Remove",
+        );
+        assert_user_row(
+            &rows[2],
+            "user:carol",
+            "Carol Clark",
+            "Standard account · carol",
+            "C",
+            "Remove",
+        );
+        assert_user_row(
+            &rows[3],
+            "user:dave",
+            "dave",
+            "Standard account",
+            "D",
+            "Remove",
+        );
+        assert_add_row(&rows[4]);
+    }
+
+    #[test]
+    fn current_standard_account_matches_the_svelte_inventory() {
+        let rows = rows_for("carol");
+        assert_eq!(rows.len(), 5);
+        assert_user_row(
+            &rows[0],
+            "user:alice",
+            "Alice Adams",
+            "Administrator · alice",
+            "A",
+            "Remove",
+        );
+        assert_user_row(
+            &rows[1],
+            "user:bob",
+            "Bob Brown",
+            "Administrator · bob",
+            "B",
+            "Remove",
+        );
+        assert_user_row(
+            &rows[2],
+            "user:carol",
+            "Carol Clark",
+            "Standard account · carol · you",
+            "C",
+            "",
+        );
+        assert_user_row(
+            &rows[3],
+            "user:dave",
+            "dave",
+            "Standard account",
+            "D",
+            "Remove",
+        );
+        assert_add_row(&rows[4]);
+    }
+
+    #[test]
+    fn current_user_missing_from_passwd_is_appended_like_svelte() {
+        let rows = rows_for("parity");
+        assert_eq!(
+            rows.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
+            vec![
+                "user:alice",
+                "user:bob",
+                "user:carol",
+                "user:dave",
+                "user:parity",
+                "add-user",
+            ]
+        );
+        assert_user_row(
+            &rows[4],
+            "user:parity",
+            "parity",
+            "Standard account · you",
+            "P",
+            "",
+        );
+        assert_add_row(&rows[5]);
+
+        let admin_group = "wheel:x:998:alice,parity\n";
+        let rows = super::users_from(PASSWD, admin_group, "parity").blocks[0]
+            .rows
+            .clone();
+        assert_user_row(
+            &rows[4],
+            "user:parity",
+            "parity",
+            "Administrator · you",
+            "P",
+            "",
+        );
+    }
+
+    #[test]
+    fn avatar_shape_and_row_tokens_match_the_svelte_css() {
+        let spec = include_str!("../ui/spec.slint");
+        let avatar = spec
+            .split("component AvatarTile inherits Rectangle {")
+            .nth(1)
+            .expect("AvatarTile component")
+            .split("\n}\n")
+            .next()
+            .unwrap();
+        for token in [
+            "width: 40px;",
+            "height: 40px;",
+            "border-radius: 20px;",
+            "source: Theme.avatar;",
+            "color: #ffffff;",
+            "font-size: 16px;",
+        ] {
+            assert!(
+                avatar.contains(token),
+                "AvatarTile missing {token}: {avatar}"
+            );
+        }
+        // Users.svelte:158 `.row { gap:12px; padding:11px 16px }`; add row
+        // uses the same .row padding instead of the old user-add 12px block.
+        let user_start = spec
+            .split("if data.kind == \"user\": HorizontalLayout {")
+            .nth(1)
+            .unwrap();
+        let user = user_start
+            .split("if data.kind == \"user-add\"")
+            .next()
+            .unwrap();
+        for token in [
+            "padding-top: 11px;",
+            "padding-bottom: 11px;",
+            "padding-left: 16px;",
+            "padding-right: 16px;",
+            "spacing: 12px;",
+        ] {
+            assert!(user.contains(token), "user row missing {token}");
+        }
+        let add_start = spec
+            .split("if data.kind == \"user-add\": HorizontalLayout {")
+            .nth(1)
+            .unwrap();
+        let add = add_start.split("if root.editing-account").next().unwrap();
+        for token in [
+            "padding-top: 11px;",
+            "padding-bottom: 11px;",
+            "padding-left: 16px;",
+            "padding-right: 16px;",
+        ] {
+            assert!(add.contains(token), "add row missing {token}");
+        }
+        assert!(add.contains("text: data.label;"));
+        assert!(add.contains("icon: data.icon;"));
     }
 }
 
