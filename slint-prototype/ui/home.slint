@@ -18,20 +18,33 @@ export struct AttentionRow {
     destination: string,
 }
 
+export struct HomeSummary {
+    // "battery", "device" or "storage"; mirrors Home.svelte's .summaries.
+    kind: string,
+    title: string,
+    detail: string,
+    label: string,
+    fraction: float,
+    icon: string,
+}
+
 component Tile inherits Rectangle {
     in property <QuickTile> tile;
     callback clicked(string);
+    // .tile { display:flex; flex-direction:column; gap:10px; min-width:0;
+    // padding:16px; border-radius:14px; } and .quick minmax(170px, 1fr).
     min-width: 170px;
-    min-height: 102px;
     horizontal-stretch: 1;
     border-radius: Theme.radius;
     background: tile.on ? Theme.accent-soft : Theme.surface;
     border-width: 1px;
     border-color: tile.on ? Theme.accent-line : Theme.line;
-    opacity: tile.enabled ? 1 : 0.7;
+    // .tile:disabled { opacity:.6; }
+    opacity: tile.enabled ? 1 : 0.6;
     VerticalLayout {
         // Same box as the shipping tile: 16px padding, 10px between the icon,
-        // the label and the detail line.
+        // the label and the detail line. No fixed height: the CSS tile is as
+        // tall as its content and wraps its small line at the column width.
         padding: 16px;
         spacing: 10px;
         alignment: start;
@@ -62,18 +75,121 @@ component Tile inherits Rectangle {
     TouchArea { enabled: tile.enabled; clicked => { root.clicked(tile.id); } }
 }
 
+component SummaryCard inherits Rectangle {
+    in property <HomeSummary> card;
+    // .summary { display:flex; align-items:center; gap:12px; padding:14px;
+    // border:1px solid var(--line); background:var(--surface);
+    // border-radius:14px; } inside .summaries repeat(auto-fit,minmax(220px,1fr)).
+    min-width: 220px;
+    horizontal-stretch: 1;
+    vertical-stretch: 1;
+    border-radius: Theme.radius;
+    background: Theme.surface;
+    border-width: 1px;
+    border-color: Theme.line;
+
+    HorizontalLayout {
+        padding: 14px;
+        spacing: 12px;
+        alignment: start;
+
+        if root.card.kind == "battery": VerticalLayout {
+            horizontal-stretch: 0;
+            alignment: center;
+            Rectangle {
+                // .ring { width:48px; height:48px; border:4px solid var(--accent);
+                // border-radius:50%; display:grid; place-items:center; flex:none }
+                width: 48px;
+                height: 48px;
+                horizontal-stretch: 0;
+                Path {
+                    width: 48px;
+                    height: 48px;
+                    viewbox-width: 48;
+                    viewbox-height: 48;
+                    commands: "M 24 0 A 24 24 0 1 1 24 48 A 24 24 0 1 1 24 0";
+                    fill: transparent;
+                    stroke: Theme.accent;
+                    stroke-width: 4px;
+                    stroke-line-cap: butt;
+                }
+                Text {
+                    text: root.card.label;
+                    font-family: Theme.body;
+                    color: Theme.fg;
+                    font-size: 11px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        if root.card.kind == "device": VerticalLayout {
+            horizontal-stretch: 0;
+            alignment: center;
+            VectorIcon {
+                icon-size: 24px;
+                commands: root.card.icon;
+                tint: Theme.fg;
+            }
+        }
+
+        if root.card.kind == "battery": VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            horizontal-stretch: 1;
+            Text { text: "Battery"; font-family: Theme.body; color: Theme.fg; font-size: 13.5px; horizontal-alignment: left; }
+            Text { text: root.card.detail; font-family: Theme.body; color: Theme.muted; font-size: 12px; wrap: word-wrap; horizontal-alignment: left; }
+        }
+
+        if root.card.kind == "device": VerticalLayout {
+            alignment: center;
+            spacing: 0px;
+            horizontal-stretch: 1;
+            Text { text: root.card.title; font-family: Theme.body; color: Theme.fg; font-size: 13.5px; wrap: word-wrap; horizontal-alignment: left; }
+            Text { text: root.card.detail; font-family: Theme.body; color: Theme.muted; font-size: 12px; wrap: word-wrap; horizontal-alignment: left; }
+        }
+
+        if root.card.kind == "storage": VerticalLayout {
+            padding-top: 2px;
+            padding-bottom: 3px;
+            spacing: 0px;
+            horizontal-stretch: 1;
+            alignment: start;
+            Text { text: "Storage"; font-family: Theme.body; color: Theme.fg; font-size: 13.5px; horizontal-alignment: left; }
+            Text { text: root.card.detail; font-family: Theme.body; color: Theme.muted; font-size: 12px; horizontal-alignment: left; }
+            Rectangle { height: 7px; }
+            HorizontalLayout {
+                alignment: start;
+                Rectangle {
+                    // The shipping <progress> sits inside the shrink-wrapped
+                    // text column, so its 100% width is about 160px, not the
+                    // full card.
+                    width: 160px;
+                    height: 6px;
+                    border-radius: 3px;
+                    background: Theme.track;
+                    Rectangle {
+                        x: 0;
+                        y: 0;
+                        width: parent.width * min(1, max(0, root.card.fraction));
+                        height: 100%;
+                        border-radius: 3px;
+                        background: Theme.accent;
+                    }
+                }
+            }
+        }
+    }
+}
+
 export component HomePage inherits VerticalLayout {
     in property <length> content-width: 716px;
     in property <string> greeting;
     in property <string> lede;
     in property <[QuickTile]> tiles;
     in property <[AttentionRow]> attention;
-    in property <string> battery-label;
-    in property <string> battery-detail;
-    // SVG arc for the charge ring, from src/main.rs.
-    in property <string> battery-arc;
-    in property <string> storage-detail;
-    in property <float> storage-used;
+    in property <[HomeSummary]> summaries;
     in property <string> status;
     callback tile-clicked(string);
     callback attention-clicked(string);
@@ -82,8 +198,8 @@ export component HomePage inherits VerticalLayout {
     // content. The app.slint column supplies the outer padding.
     spacing: 0px;
     alignment: start;
-    // .summaries is repeat(auto-fit, minmax(220px, 1fr)).
-    property <length> cards-width: root.content-width >= 450px ? (root.content-width - 10px) / 2 : root.content-width;
+    // .summaries is repeat(auto-fit, minmax(220px, 1fr)), gap 10px.
+    property <int> summary-columns: max(1, Math.floor((root.content-width / 1px + 10) / 230));
     PageTitle { text: greeting; }
     Rectangle { height: 6px; }
     Lede { text: lede; }
@@ -116,112 +232,17 @@ export component HomePage inherits VerticalLayout {
 
     Rectangle { height: 14px; }
 
-    if storage-detail != "": HorizontalLayout {
+    if root.summaries.length > 0: GridLayout {
         spacing: 10px;
-        if battery-label != "": Rectangle {
-            width: cards-width;
-            border-radius: Theme.radius;
-            background: Theme.surface;
-            border-width: 1px;
-            border-color: Theme.line;
-            HorizontalLayout {
-                padding: 14px;
-                spacing: 12px;
-                alignment: start;
-                VerticalLayout {
-                    horizontal-stretch: 0;
-                    alignment: center;
-                    Rectangle {
-                        // The shipping app draws a full accent ring, which we
-                        // treat as a bug: the ring fills to the actual charge,
-                        // with a faint track behind it. Path coordinates are
-                        // 48-unit space; Slint insets the fitted viewbox by
-                        // half the stroke, so r=24 and a 4px stroke render a
-                        // 48px outer ring with 40px inside.
-                        width: 48px;
-                        height: 48px;
-                        horizontal-stretch: 0;
-                        Path {
-                            width: 48px;
-                            height: 48px;
-                            viewbox-width: 48;
-                            viewbox-height: 48;
-                            commands: "M 24 0 A 24 24 0 1 1 24 48 A 24 24 0 1 1 24 0";
-                            fill: transparent;
-                            stroke: Theme.surface-2;
-                            stroke-width: 4px;
-                            stroke-line-cap: butt;
-                        }
-                        Path {
-                            width: 48px;
-                            height: 48px;
-                            viewbox-width: 48;
-                            viewbox-height: 48;
-                            commands: root.battery-arc;
-                            fill: transparent;
-                            stroke: Theme.accent;
-                            stroke-width: 4px;
-                            stroke-line-cap: round;
-                        }
-                        Text {
-                            text: battery-label;
-                            font-family: Theme.body;
-                            color: Theme.fg;
-                            font-size: 11px;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
-                        }
-                    }
-                }
-                VerticalLayout {
-                    alignment: center;
-                    spacing: 2px;
-                    horizontal-stretch: 1;
-                    Text { text: "Battery"; font-family: Theme.body; color: Theme.fg; font-size: 13.5px; horizontal-alignment: left; }
-                    Text { text: battery-detail; font-family: Theme.body; color: Theme.muted; font-size: 12px; wrap: word-wrap; horizontal-alignment: left; }
-                }
-            }
-        }
-        Rectangle {
-            width: cards-width;
-            border-radius: Theme.radius;
-            background: Theme.surface;
-            border-width: 1px;
-            border-color: Theme.line;
-            VerticalLayout {
-                padding-left: 14px;
-                padding-right: 14px;
-                padding-top: 16px;
-                padding-bottom: 17px;
-                spacing: 0px;
-                alignment: start;
-                Text { text: "Storage"; font-family: Theme.body; color: Theme.fg; font-size: 13.5px; horizontal-alignment: left; }
-                Text { text: storage-detail; font-family: Theme.body; color: Theme.muted; font-size: 12px; horizontal-alignment: left; }
-                Rectangle { height: 7px; }
-                HorizontalLayout {
-                    alignment: start;
-                    Rectangle {
-                        // The shipping app leaves <progress> at its default
-                        // 10em width, so the bar only spans part of the card.
-                        width: 160px;
-                        height: 6px;
-                        border-radius: 3px;
-                        background: Theme.track;
-                        Rectangle {
-                            x: 0;
-                            y: 0;
-                            width: parent.width * min(1, max(0, root.storage-used));
-                            height: 100%;
-                            border-radius: 3px;
-                            background: Theme.accent;
-                        }
-                    }
-                }
-            }
+        for card[index] in root.summaries: SummaryCard {
+            card: card;
+            row: Math.floor(index / root.summary-columns);
+            col: Math.mod(index, root.summary-columns);
         }
     }
 
-    if status != "": Text {
+    if root.status != "": Rectangle { height: 14px; }
+    if root.status != "": Text {
         text: status;
         font-family: Theme.body;
         color: Theme.faint;
