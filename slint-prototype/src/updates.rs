@@ -237,7 +237,7 @@ pub struct Outcome {
 }
 
 /// Drain both streams while the command runs so a busy pipe cannot stall it.
-fn run_captured(program: &str, args: &[&str]) -> Result<Outcome, String> {
+pub(crate) fn run_captured(program: &str, args: &[&str]) -> Result<Outcome, String> {
     let mut child = Command::new(program)
         .args(args)
         .stdin(Stdio::null())
