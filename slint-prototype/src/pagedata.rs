@@ -1525,75 +1525,184 @@ fn hypr_option(name: &str) -> Option<f32> {
 
 // ----------------------------------------------------------------------- users
 
-fn users() -> Page {
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct AccountInfo {
+    username: String,
+    full_name: String,
+    admin: bool,
+}
+
+fn current_user() -> String {
+    ["USER", "LOGNAME"]
+        .iter()
+        .find_map(|key| {
+            std::env::var(key)
+                .ok()
+                .filter(|value| !value.trim().is_empty())
+        })
+        .unwrap_or_default()
+}
+
+/// Members of the groups that grant sudo (`wheel` on Arch, `sudo` on Debian),
+/// matching src/src/commands/users.rs `admin_members`.
+fn admin_members(group_text: &str) -> Vec<String> {
+    group_text
+        .lines()
+        .filter_map(|line| {
+            let fields: Vec<&str> = line.split(':').collect();
+            if fields.len() < 4 || !matches!(fields[0], "wheel" | "sudo") {
+                return None;
+            }
+            Some(
+                fields[3]
+                    .split(',')
+                    .filter(|member| !member.is_empty())
+                    .map(str::to_string)
+                    .collect::<Vec<_>>(),
+            )
+        })
+        .flatten()
+        .collect()
+}
+
+/// A shell a person can actually log in with, matching users.rs
+/// `is_login_shell`.
+fn is_login_shell(shell: &str) -> bool {
+    let shell = shell.trim();
+    !shell.is_empty()
+        && !shell.ends_with("nologin")
+        && !shell.ends_with("/false")
+        && shell != "/bin/sync"
+}
+
+/// A home directory rather than a service path, matching users.rs
+/// `has_real_home`.
+fn has_real_home(home: &str) -> bool {
+    let home = home.trim();
+    if home.is_empty() {
+        return false;
+    }
+    if home == "/" || home == "/nonexistent" || home.starts_with("/nonexistent/") {
+        return false;
+    }
+    !["/run", "/var", "/usr", "/proc", "/sys", "/dev"]
+        .iter()
+        .any(|root| home == *root || home.starts_with(&format!("{root}/")))
+}
+
+/// Human accounts are decided by shell and home, not only a UID window:
+/// BOS's live user is UID 60001 (BSET-99), above the old 1000..60000 filter.
+/// A UID floor still keeps system accounts out alongside the shell and home
+/// checks, and `nobody` (65534) never counts as a person. Mirrors users.rs
+/// `is_human_account`.
+fn is_human_account(uid: u32, shell: &str, home: &str) -> bool {
+    uid != 0 && (1000..65534).contains(&uid) && is_login_shell(shell) && has_real_home(home)
+}
+
+/// Mirrors src/src/commands/users.rs `list_accounts_from`: preserve passwd
+/// order, keep only login accounts, and always include the current account
+/// even when a UID, shell or home rule would drop it.
+fn list_accounts_from(passwd: &str, group: &str, current: &str) -> Vec<AccountInfo> {
+    let admins = admin_members(group);
+    let mut accounts: Vec<AccountInfo> = passwd
+        .lines()
+        .filter_map(|line| {
+            let fields: Vec<&str> = line.split(':').collect();
+            if fields.len() < 7 {
+                return None;
+            }
+            let uid: u32 = fields[2].parse().ok()?;
+            let username = fields[0];
+            if username != current && !is_human_account(uid, fields[6], fields[5]) {
+                return None;
+            }
+            Some(AccountInfo {
+                username: username.to_string(),
+                full_name: fields[4].split(',').next().unwrap_or("").to_string(),
+                admin: admins.iter().any(|admin| admin == username),
+            })
+        })
+        .collect();
+    if !current.is_empty() && !accounts.iter().any(|a| a.username == current) {
+        accounts.push(AccountInfo {
+            username: current.to_string(),
+            full_name: String::new(),
+            admin: admins.iter().any(|admin| admin == current),
+        });
+    }
+    accounts
+}
+
+fn users_from(passwd: &str, group: &str, current: &str) -> Page {
     let mut p = page(
         "users",
         "System",
         "Users",
         "People who can log in to this computer.",
     );
-    let current = std::env::var("USER").unwrap_or_default();
-    let passwd = std::fs::read_to_string("/etc/passwd").unwrap_or_default();
-    let mut rows = Vec::new();
-    for line in passwd.lines() {
-        let fields: Vec<&str> = line.split(':').collect();
-        if fields.len() < 7 {
-            continue;
-        }
-        let uid: u32 = fields[2].parse().unwrap_or(0);
-        if uid < 1000 || uid == 65534 {
-            continue;
-        }
-        let username = fields[0].to_string();
-        let full_name = fields[4].split(',').next().unwrap_or("").to_string();
-        let admin = run("id", &["-nG", &username])
-            .map(|g| g.split_whitespace().any(|x| x == "wheel"))
-            .unwrap_or(false);
-        let mut sub = vec![if admin {
+    let accounts = list_accounts_from(passwd, group, current);
+    let mut rows = Vec::with_capacity(accounts.len() + 1);
+    for account in accounts {
+        let mut parts = vec![if account.admin {
             "Administrator"
         } else {
             "Standard account"
         }
         .to_string()];
-        if !full_name.is_empty() && full_name != username {
-            sub.push(username.clone());
+        if !account.full_name.is_empty() && account.full_name != account.username {
+            parts.push(account.username.clone());
         }
-        if username == current {
-            sub.push("you".into());
+        if account.username == current {
+            parts.push("you".into());
         }
-        let mut row = Row {
+        let label = if account.full_name.is_empty() {
+            account.username.clone()
+        } else {
+            account.full_name.clone()
+        };
+        let shown = if account.full_name.is_empty() {
+            &account.username
+        } else {
+            &account.full_name
+        };
+        rows.push(Row {
             kind: "user".into(),
-            id: format!("user:{username}"),
-            label: if full_name.is_empty() {
-                username.clone()
-            } else {
-                full_name.clone()
-            },
-            hint: sub.join(" · "),
+            id: format!("user:{}", account.username),
+            label,
+            hint: parts.join(" · "),
+            detail: account.username.clone(),
             action: "Change password".into(),
+            tag: if account.username == current {
+                "".into()
+            } else {
+                "Remove".into()
+            },
+            avatar: shown
+                .chars()
+                .next()
+                .map(|c| c.to_uppercase().to_string())
+                .unwrap_or_default(),
             ..Row::default()
-        };
-        row.tag = if username == current {
-            "".into()
-        } else {
-            "Remove".into()
-        };
-        let shown = if full_name.is_empty() {
-            &username
-        } else {
-            &full_name
-        };
-        row.avatar = shown
-            .chars()
-            .next()
-            .map(|c| c.to_uppercase().to_string())
-            .unwrap_or_default();
-        rows.push(row);
+        });
     }
-    let mut add = row("user-add", "");
+    let mut add = row("user-add", "Add a person");
     add.id = "add-user".into();
+    add.action = "Add a person".into();
+    add.icon = crate::icons::commands("plus").into();
     rows.push(add);
-    p.rows("", rows)
+    p = p.push(Block {
+        kind: "usercard".into(),
+        rows,
+        ..Block::default()
+    });
+    p
+}
+
+fn users() -> Page {
+    let current = current_user();
+    let passwd = std::fs::read_to_string("/etc/passwd").unwrap_or_default();
+    let group = std::fs::read_to_string("/etc/group").unwrap_or_default();
+    users_from(&passwd, &group, &current)
 }
 
 fn users_action(id: &str, action: &str) -> Result<(), String> {
@@ -11963,6 +12072,253 @@ mod display_tests {
                 .unwrap();
             assert!(arrangement_index < night_index);
         }
+    }
+}
+
+#[cfg(test)]
+mod users_tests {
+    use super::*;
+
+    // Mirrors frontend/src/lib/views/Users.svelte rows 112-126 and the
+    // account rules in src/src/commands/users.rs:
+    //   Users.svelte:38-42  subtitle parts: role, username, "you"
+    //   Users.svelte:115    avatar initial from full_name || username
+    //   Users.svelte:121-122 Change password, Remove only for non-current
+    //   Users.svelte:125    Add a person button with a 15px Plus icon
+    //   Users.svelte:157-172 card/row/avatar/button CSS
+    //   commands/users.rs:85-123 list_accounts_from
+    const PASSWD: &str = "root:x:0:0:root:/root:/bin/bash\n\
+systemd-network:x:990:990::/:/usr/bin/nologin\n\
+svc:x:1005:1005:Service:/home/svc:/usr/bin/nologin\n\
+ghost:x:1006:1006:Ghost:/:/bin/bash\n\
+alice:x:1000:1000:Alice Adams:/home/alice:/bin/zsh\n\
+bob:x:1001:1001:Bob Brown:/home/bob:/bin/bash\n\
+carol:x:1002:1002:Carol Clark:/home/carol:/bin/bash\n\
+dave:x:1003:1003::/home/dave:/bin/bash\n\
+nobody:x:65534:65534:nobody:/:/usr/bin/nologin\n";
+    const GROUP: &str = "root:x:0:\n\
+wheel:x:998:alice\n\
+sudo:x:27:bob\n\
+extra:x:1000:carol\n";
+
+    fn rows_for(current: &str) -> Vec<Row> {
+        let page = super::users_from(PASSWD, GROUP, current);
+        assert_eq!(page.id, "users");
+        assert_eq!(page.crumb, "System");
+        assert_eq!(page.title, "Users");
+        assert_eq!(page.lede, "People who can log in to this computer.");
+        assert_eq!(page.blocks.len(), 1);
+        assert_eq!(page.blocks[0].kind, "usercard");
+        page.blocks[0].rows.clone()
+    }
+
+    fn assert_user_row(row: &Row, id: &str, label: &str, hint: &str, avatar: &str, tag: &str) {
+        assert_eq!(row.kind, "user");
+        assert_eq!(row.id, id);
+        assert_eq!(row.label, label);
+        assert_eq!(row.hint, hint);
+        assert_eq!(row.avatar, avatar);
+        assert_eq!(row.tag, tag, "Remove only for non-current users");
+        assert_eq!(row.action, "Change password");
+        assert_eq!(row.detail, id.strip_prefix("user:").unwrap());
+    }
+
+    fn assert_add_row(row: &Row) {
+        assert_eq!(row.kind, "user-add");
+        assert_eq!(row.id, "add-user");
+        assert_eq!(row.label, "Add a person");
+        assert_eq!(row.action, "Add a person");
+        assert_eq!(row.icon.as_str(), crate::icons::commands("plus"));
+        assert_eq!(row.tag, "");
+    }
+
+    #[test]
+    fn current_admin_and_additional_users_match_the_svelte_inventory() {
+        let rows = rows_for("alice");
+        let labels: Vec<(&str, &str)> = rows
+            .iter()
+            .map(|row| (row.kind.as_str(), row.label.as_str()))
+            .collect();
+        assert_eq!(
+            labels,
+            vec![
+                ("user", "Alice Adams"),
+                ("user", "Bob Brown"),
+                ("user", "Carol Clark"),
+                ("user", "dave"),
+                ("user-add", "Add a person"),
+            ],
+            "passwd order, current user marked you, service accounts filtered"
+        );
+        assert_user_row(
+            &rows[0],
+            "user:alice",
+            "Alice Adams",
+            "Administrator · alice · you",
+            "A",
+            "",
+        );
+        assert_user_row(
+            &rows[1],
+            "user:bob",
+            "Bob Brown",
+            "Administrator · bob",
+            "B",
+            "Remove",
+        );
+        assert_user_row(
+            &rows[2],
+            "user:carol",
+            "Carol Clark",
+            "Standard account · carol",
+            "C",
+            "Remove",
+        );
+        assert_user_row(
+            &rows[3],
+            "user:dave",
+            "dave",
+            "Standard account",
+            "D",
+            "Remove",
+        );
+        assert_add_row(&rows[4]);
+    }
+
+    #[test]
+    fn current_standard_account_matches_the_svelte_inventory() {
+        let rows = rows_for("carol");
+        assert_eq!(rows.len(), 5);
+        assert_user_row(
+            &rows[0],
+            "user:alice",
+            "Alice Adams",
+            "Administrator · alice",
+            "A",
+            "Remove",
+        );
+        assert_user_row(
+            &rows[1],
+            "user:bob",
+            "Bob Brown",
+            "Administrator · bob",
+            "B",
+            "Remove",
+        );
+        assert_user_row(
+            &rows[2],
+            "user:carol",
+            "Carol Clark",
+            "Standard account · carol · you",
+            "C",
+            "",
+        );
+        assert_user_row(
+            &rows[3],
+            "user:dave",
+            "dave",
+            "Standard account",
+            "D",
+            "Remove",
+        );
+        assert_add_row(&rows[4]);
+    }
+
+    #[test]
+    fn current_user_missing_from_passwd_is_appended_like_svelte() {
+        let rows = rows_for("parity");
+        assert_eq!(
+            rows.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
+            vec![
+                "user:alice",
+                "user:bob",
+                "user:carol",
+                "user:dave",
+                "user:parity",
+                "add-user",
+            ]
+        );
+        assert_user_row(
+            &rows[4],
+            "user:parity",
+            "parity",
+            "Standard account · you",
+            "P",
+            "",
+        );
+        assert_add_row(&rows[5]);
+
+        let admin_group = "wheel:x:998:alice,parity\n";
+        let rows = super::users_from(PASSWD, admin_group, "parity").blocks[0]
+            .rows
+            .clone();
+        assert_user_row(
+            &rows[4],
+            "user:parity",
+            "parity",
+            "Administrator · you",
+            "P",
+            "",
+        );
+    }
+
+    #[test]
+    fn avatar_shape_and_row_tokens_match_the_svelte_css() {
+        let spec = include_str!("../ui/spec.slint");
+        let avatar = spec
+            .split("component AvatarTile inherits Rectangle {")
+            .nth(1)
+            .expect("AvatarTile component")
+            .split("\n}\n")
+            .next()
+            .unwrap();
+        for token in [
+            "width: 40px;",
+            "height: 40px;",
+            "border-radius: 20px;",
+            "source: Theme.avatar;",
+            "color: #ffffff;",
+            "font-size: 16px;",
+        ] {
+            assert!(
+                avatar.contains(token),
+                "AvatarTile missing {token}: {avatar}"
+            );
+        }
+        // Users.svelte:158 `.row { gap:12px; padding:11px 16px }`; add row
+        // uses the same .row padding instead of the old user-add 12px block.
+        let user_start = spec
+            .split("if data.kind == \"user\": HorizontalLayout {")
+            .nth(1)
+            .unwrap();
+        let user = user_start
+            .split("if data.kind == \"user-add\"")
+            .next()
+            .unwrap();
+        for token in [
+            "padding-top: 11px;",
+            "padding-bottom: 11px;",
+            "padding-left: 16px;",
+            "padding-right: 16px;",
+            "spacing: 12px;",
+        ] {
+            assert!(user.contains(token), "user row missing {token}");
+        }
+        let add_start = spec
+            .split("if data.kind == \"user-add\": HorizontalLayout {")
+            .nth(1)
+            .unwrap();
+        let add = add_start.split("if root.editing-account").next().unwrap();
+        for token in [
+            "padding-top: 11px;",
+            "padding-bottom: 11px;",
+            "padding-left: 16px;",
+            "padding-right: 16px;",
+        ] {
+            assert!(add.contains(token), "add row missing {token}");
+        }
+        assert!(add.contains("text: data.label;"));
+        assert!(add.contains("icon: data.icon;"));
     }
 }
 
