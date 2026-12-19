@@ -1550,7 +1550,6 @@ mod tests {
         assert_eq!(stored["gaps_in"], 9);
         let _ = std::fs::remove_dir_all(&dir);
     }
-
 }
 
 // ---- Appearance hub: shell themes, wallpapers, text settings ----
@@ -1688,7 +1687,10 @@ fn active_theme() -> String {
 }
 
 pub fn set_theme(id: &str) -> Result<(), String> {
-    if !bread_theme::shell::list().iter().any(|theme| theme.id == id) {
+    if !bread_theme::shell::list()
+        .iter()
+        .any(|theme| theme.id == id)
+    {
         return Err(format!("no shell theme with id '{id}'"));
     }
     let path = shell_toml();
