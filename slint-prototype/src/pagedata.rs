@@ -1247,6 +1247,14 @@ fn datetime() -> Page {
             selected: zones.iter().position(|zone| *zone == tz).unwrap_or(0) as i32,
             ..Row::default()
         });
+    } else {
+        time_rows.push(Row {
+            kind: "muted".into(),
+            id: "tz-unavailable".into(),
+            label: "Time zones couldn't be listed on this system.".into(),
+            no_separator: true,
+            ..Row::default()
+        });
     }
     time_rows.push(Row {
         kind: "seg".into(),
@@ -1258,36 +1266,35 @@ fn datetime() -> Page {
     });
     p = p.rows("Time", time_rows);
     if let Some(locale) = locale_info() {
-        let mut lang = Row {
+        let language_options = locale_options(&locale.locales, &locale.language);
+        let region_options = locale_options(&locale.locales, &locale.region);
+        let lang = Row {
             kind: "choice".into(),
             id: "language".into(),
             label: "Language".into(),
-            value: locale_name(&locale.language),
+            value: locale_label(&locale.language),
             detail: locale.language.clone(),
-            selected: locale
-                .locales
+            selected: language_options
                 .iter()
                 .position(|name| *name == locale.language)
                 .unwrap_or(0) as i32,
-            options: locale.locales.clone(),
+            options: language_options.iter().map(|id| locale_label(id)).collect(),
             ..Row::default()
         };
-        lang.options = locale.locales.clone();
-        let mut formats = Row {
+        let formats = Row {
             kind: "choice".into(),
             id: "region".into(),
             label: "Formats".into(),
             hint: sample_formats(&locale.region),
-            value: locale_name(&locale.region),
+            value: locale_label(&locale.region),
             detail: locale.region.clone(),
-            selected: locale
-                .locales
+            selected: region_options
                 .iter()
                 .position(|name| *name == locale.region)
                 .unwrap_or(0) as i32,
+            options: region_options.iter().map(|id| locale_label(id)).collect(),
             ..Row::default()
         };
-        formats.options = locale.locales.clone();
         let mut block = group("Language and region");
         block.hint = "Changes here apply the next time you log in.".into();
         block.rows = vec![lang, formats];
@@ -1301,6 +1308,32 @@ struct LocaleInfo {
     locales: Vec<String>,
     language: String,
     region: String,
+}
+
+/// The installed spelling of a configured locale, as the Tauri backend's
+/// `canonical_locale` does it: "en_US.UTF-8" in locale.conf matches the
+/// installed "en_US.utf8" from `locale -a`, so the dropdowns do not grow a
+/// second entry for the same locale.
+fn canonical_locale(choice: &str, installed: &[String]) -> Option<String> {
+    let normalized = |s: &str| s.to_ascii_lowercase().replace("utf-8", "utf8");
+    installed
+        .iter()
+        .find(|s| normalized(s) == normalized(choice))
+        .cloned()
+}
+
+/// One dropdown's option ids, in the Svelte order: the installed list as
+/// `locale -a` returned it, deduplicated keeping first occurrence, with the
+/// current value appended when it is not installed (`DateTime.svelte` builds
+/// `[...locales, language]` through a Set, and likewise for the region).
+fn locale_options(locales: &[String], current: &str) -> Vec<String> {
+    let mut options: Vec<String> = Vec::new();
+    for locale in locales.iter().chain(std::iter::once(&current.to_string())) {
+        if !options.contains(locale) {
+            options.push(locale.clone());
+        }
+    }
+    options
 }
 
 /// The keys `localectl set-locale` gets: the language plus every regional
@@ -1325,8 +1358,12 @@ fn clock_24h() -> bool {
 
 fn datetime_action(id: &str, action: &str, checked: bool) -> Result<(), String> {
     if id == "ntp" && action == "toggle" {
-        let out = Command::new("timedatectl")
-            .args(["set-ntp", if checked { "false" } else { "true" }])
+        let out = Command::new("pkexec")
+            .args([
+                "timedatectl",
+                "set-ntp",
+                if checked { "false" } else { "true" },
+            ])
             .output()
             .map_err(|error| error.to_string())?;
         return if out.status.success() {
@@ -1359,8 +1396,8 @@ fn datetime_action(id: &str, action: &str, checked: bool) -> Result<(), String> 
                 .unwrap_or(0),
         };
         let zone = zones.get(index).ok_or("unknown time zone")?;
-        let out = Command::new("timedatectl")
-            .args(["set-timezone", zone])
+        let out = Command::new("pkexec")
+            .args(["timedatectl", "set-timezone", zone])
             .output()
             .map_err(|error| error.to_string())?;
         return if out.status.success() {
@@ -1385,20 +1422,19 @@ fn datetime_action(id: &str, action: &str, checked: bool) -> Result<(), String> 
         } else {
             &locale.region
         };
+        let options = locale_options(&locale.locales, current);
         let index = match action
             .strip_prefix("seg:")
             .and_then(|index| index.parse::<usize>().ok())
         {
             Some(index) => index,
-            None => locale
-                .locales
+            None => options
                 .iter()
                 .position(|name| name == current)
-                .map(|index| (index + 1) % locale.locales.len())
+                .map(|index| (index + 1) % options.len())
                 .unwrap_or(0),
         };
-        let chosen = locale
-            .locales
+        let chosen = options
             .get(index)
             .ok_or("Choose an installed locale")?
             .clone();
@@ -1457,21 +1493,19 @@ fn locale_info() -> Option<LocaleInfo> {
     if region.is_empty() {
         region = language.clone();
     }
-    let mut locales: Vec<String> = run("locale", &["-a"])
+    // The backend returns every `locale -a` line unfiltered and unsorted;
+    // C and POSIX are real entries there (with their own labels), so keep
+    // them. The current values are canonicalized to the installed spelling.
+    let locales: Vec<String> = run("locale", &["-a"])
         .map(|s| {
             s.lines()
-                .filter(|l| {
-                    let l = l.trim();
-                    l.contains('.') && !l.starts_with("C.") && !l.starts_with("POSIX")
-                })
+                .filter(|l| !l.trim().is_empty())
                 .map(str::to_string)
                 .collect()
         })
         .unwrap_or_default();
-    locales.push(language.clone());
-    locales.push(region.clone());
-    locales.sort();
-    locales.dedup();
+    let language = canonical_locale(&language, &locales).unwrap_or(language);
+    let region = canonical_locale(&region, &locales).unwrap_or(region);
     Some(LocaleInfo {
         locales,
         language,
@@ -1479,29 +1513,864 @@ fn locale_info() -> Option<LocaleInfo> {
     })
 }
 
-fn locale_name(code: &str) -> String {
-    let tag = code.split('.').next().unwrap_or(code).replace('_', "-");
-    tag
+/// Human-readable name for a glibc locale id, porting
+/// `frontend/src/lib/localeNames.ts`: Svelte asks
+/// `Intl.DisplayNames(["en"], {type: "language", languageDisplay: "standard"})`
+/// for the base tag ("en_US.utf8" -> "English (United States)") and falls
+/// back to the raw id when Intl knows nothing better. The tables below hold
+/// the same ICU English names (dumped from `Intl.DisplayNames`); synthesis
+/// follows ICU's rules for tags it does not list, so unknown languages keep
+/// their code ("xx (YY)") and known languages with an unknown region read
+/// "English (Unknown Region)".
+fn table_lookup<'a>(table: &'a [(&str, &str)], key: &str) -> Option<&'a str> {
+    table
+        .iter()
+        .find(|(name, _)| *name == key)
+        .map(|(_, value)| *value)
+}
+
+fn locale_label(id: &str) -> String {
+    let base = id.split('.').next().unwrap_or(id);
+    let base = base.split('@').next().unwrap_or(base);
+    if base.is_empty() || base == "C" || base == "POSIX" {
+        return if id.starts_with("C.") || id == "C" {
+            "Computer default (C)".into()
+        } else {
+            id.into()
+        };
+    }
+    let mut parts = base.split('_');
+    let lang_raw = parts.next().unwrap_or(base);
+    if lang_raw.len() < 2
+        || lang_raw.len() > 3
+        || !lang_raw.chars().all(|c| c.is_ascii_alphabetic())
+    {
+        return id.into();
+    }
+    let lang_lower = lang_raw.to_ascii_lowercase();
+    // Deprecated ISO codes Intl canonicalizes (iw_IL, in_ID).
+    let lang = match lang_lower.as_str() {
+        "iw" => "he",
+        "in" => "id",
+        "ji" => "yi",
+        other => other,
+    };
+    let mut script: Option<String> = None;
+    let mut region: Option<String> = None;
+    for part in parts {
+        let alpha = part.chars().all(|c| c.is_ascii_alphabetic());
+        if part.len() == 4 && alpha && script.is_none() && region.is_none() {
+            let mut title = part.to_ascii_lowercase();
+            title.replace_range(..1, &part[..1].to_ascii_uppercase());
+            script = Some(title);
+        } else if (part.len() == 2 && alpha
+            || part.len() == 3 && part.chars().all(|c| c.is_ascii_digit()))
+            && region.is_none()
+        {
+            region = Some(part.to_ascii_uppercase());
+        } else {
+            return id.into();
+        }
+    }
+    let lang_name = table_lookup(LANGUAGE_NAMES, lang);
+    let mut qualifiers: Vec<String> = Vec::new();
+    if let Some(script) = &script {
+        qualifiers.push(
+            table_lookup(SCRIPT_NAMES, script)
+                .unwrap_or("Unknown Script")
+                .to_string(),
+        );
+    }
+    if let Some(region) = &region {
+        qualifiers.push(match lang_name {
+            Some(_) => table_lookup(REGION_NAMES, region)
+                .unwrap_or("Unknown Region")
+                .to_string(),
+            None => region.clone(),
+        });
+    }
+    let name = match lang_name {
+        Some(name) => name.to_string(),
+        None => lang_lower,
+    };
+    let result = if qualifiers.is_empty() {
+        name
+    } else {
+        format!("{name} ({})", qualifiers.join(", "))
+    };
+    if result == base {
+        id.into()
+    } else {
+        result
+    }
+}
+
+const LANGUAGE_NAMES: &[(&str, &str)] = &[
+    ("en", "English"),
+    ("de", "German"),
+    ("fr", "French"),
+    ("es", "Spanish"),
+    ("it", "Italian"),
+    ("pt", "Portuguese"),
+    ("nl", "Dutch"),
+    ("sv", "Swedish"),
+    ("da", "Danish"),
+    ("nb", "Norwegian Bokmål"),
+    ("nn", "Norwegian Nynorsk"),
+    ("no", "Norwegian"),
+    ("fi", "Finnish"),
+    ("ru", "Russian"),
+    ("uk", "Ukrainian"),
+    ("be", "Belarusian"),
+    ("pl", "Polish"),
+    ("cs", "Czech"),
+    ("sk", "Slovak"),
+    ("hu", "Hungarian"),
+    ("ro", "Romanian"),
+    ("bg", "Bulgarian"),
+    ("hr", "Croatian"),
+    ("sr", "Serbian"),
+    ("sl", "Slovenian"),
+    ("et", "Estonian"),
+    ("lv", "Latvian"),
+    ("lt", "Lithuanian"),
+    ("el", "Greek"),
+    ("tr", "Turkish"),
+    ("he", "Hebrew"),
+    ("iw", "Hebrew"),
+    ("yi", "Yiddish"),
+    ("ar", "Arabic"),
+    ("fa", "Persian"),
+    ("ur", "Urdu"),
+    ("hi", "Hindi"),
+    ("bn", "Bangla"),
+    ("ta", "Tamil"),
+    ("te", "Telugu"),
+    ("ml", "Malayalam"),
+    ("mr", "Marathi"),
+    ("gu", "Gujarati"),
+    ("kn", "Kannada"),
+    ("pa", "Punjabi"),
+    ("or", "Odia"),
+    ("as", "Assamese"),
+    ("zh", "Chinese"),
+    ("ja", "Japanese"),
+    ("ko", "Korean"),
+    ("th", "Thai"),
+    ("vi", "Vietnamese"),
+    ("id", "Indonesian"),
+    ("in", "Indonesian"),
+    ("ms", "Malay"),
+    ("fil", "Filipino"),
+    ("tl", "Filipino"),
+    ("ca", "Catalan"),
+    ("eu", "Basque"),
+    ("gl", "Galician"),
+    ("cy", "Welsh"),
+    ("ga", "Irish"),
+    ("gd", "Scottish Gaelic"),
+    ("br", "Breton"),
+    ("fy", "Western Frisian"),
+    ("is", "Icelandic"),
+    ("mt", "Maltese"),
+    ("sq", "Albanian"),
+    ("mk", "Macedonian"),
+    ("bs", "Bosnian"),
+    ("az", "Azerbaijani"),
+    ("ka", "Georgian"),
+    ("hy", "Armenian"),
+    ("kk", "Kazakh"),
+    ("ky", "Kyrgyz"),
+    ("uz", "Uzbek"),
+    ("tg", "Tajik"),
+    ("tk", "Turkmen"),
+    ("mn", "Mongolian"),
+    ("ne", "Nepali"),
+    ("si", "Sinhala"),
+    ("km", "Khmer"),
+    ("lo", "Lao"),
+    ("my", "Burmese"),
+    ("am", "Amharic"),
+    ("ti", "Tigrinya"),
+    ("so", "Somali"),
+    ("sw", "Swahili"),
+    ("yo", "Yoruba"),
+    ("ig", "Igbo"),
+    ("ha", "Hausa"),
+    ("zu", "Zulu"),
+    ("af", "Afrikaans"),
+    ("st", "Southern Sotho"),
+    ("tn", "Tswana"),
+    ("xh", "Xhosa"),
+    ("rw", "Kinyarwanda"),
+    ("ast", "Asturian"),
+    ("co", "Corsican"),
+    ("lb", "Luxembourgish"),
+    ("rm", "Romansh"),
+    ("sa", "Sanskrit"),
+    ("dz", "Dzongkha"),
+    ("bo", "Tibetan"),
+    ("ug", "Uyghur"),
+    ("ps", "Pashto"),
+    ("ku", "Kurdish"),
+    ("sd", "Sindhi"),
+    ("ks", "Kashmiri"),
+    ("doi", "Dogri"),
+    ("mai", "Maithili"),
+    ("mni", "Manipuri"),
+    ("sat", "Santali"),
+    ("brx", "Bodo"),
+    ("tcy", "Tulu"),
+    ("gom", "Konkani"),
+    ("chr", "Cherokee"),
+    ("kl", "Kalaallisut"),
+    ("fo", "Faroese"),
+    ("mi", "Māori"),
+    ("haw", "Hawaiian"),
+    ("sm", "Samoan"),
+    ("dv", "Divehi"),
+    ("ii", "Sichuan Yi"),
+    ("gn", "Guarani"),
+    ("ay", "Aymara"),
+    ("qu", "Quechua"),
+    ("an", "Aragonese"),
+    ("wa", "Walloon"),
+    ("li", "Limburgish"),
+    ("nds", "Low German"),
+    ("frr", "Northern Frisian"),
+    ("sma", "Southern Sami"),
+    ("sme", "Northern Sami"),
+    ("smj", "Lule Sami"),
+    ("smn", "Inari Sami"),
+    ("sms", "Skolt Sami"),
+    ("se", "Northern Sami"),
+    ("oc", "Occitan"),
+    ("sc", "Sardinian"),
+    ("yue", "Cantonese"),
+];
+
+const REGION_NAMES: &[(&str, &str)] = &[
+    ("US", "United States"),
+    ("GB", "United Kingdom"),
+    ("AU", "Australia"),
+    ("CA", "Canada"),
+    ("NZ", "New Zealand"),
+    ("IE", "Ireland"),
+    ("IN", "India"),
+    ("ZA", "South Africa"),
+    ("SG", "Singapore"),
+    ("PH", "Philippines"),
+    ("DE", "Germany"),
+    ("AT", "Austria"),
+    ("CH", "Switzerland"),
+    ("FR", "France"),
+    ("BE", "Belgium"),
+    ("ES", "Spain"),
+    ("MX", "Mexico"),
+    ("AR", "Argentina"),
+    ("CL", "Chile"),
+    ("CO", "Colombia"),
+    ("PE", "Peru"),
+    ("VE", "Venezuela"),
+    ("PT", "Portugal"),
+    ("BR", "Brazil"),
+    ("IT", "Italy"),
+    ("NL", "Netherlands"),
+    ("SE", "Sweden"),
+    ("FI", "Finland"),
+    ("DK", "Denmark"),
+    ("NO", "Norway"),
+    ("RU", "Russia"),
+    ("UA", "Ukraine"),
+    ("BY", "Belarus"),
+    ("PL", "Poland"),
+    ("CZ", "Czechia"),
+    ("SK", "Slovakia"),
+    ("HU", "Hungary"),
+    ("RO", "Romania"),
+    ("BG", "Bulgaria"),
+    ("HR", "Croatia"),
+    ("RS", "Serbia"),
+    ("SI", "Slovenia"),
+    ("EE", "Estonia"),
+    ("LV", "Latvia"),
+    ("LT", "Lithuania"),
+    ("GR", "Greece"),
+    ("TR", "Türkiye"),
+    ("IL", "Israel"),
+    ("EG", "Egypt"),
+    ("SA", "Saudi Arabia"),
+    ("IR", "Iran"),
+    ("PK", "Pakistan"),
+    ("BD", "Bangladesh"),
+    ("LK", "Sri Lanka"),
+    ("NP", "Nepal"),
+    ("CN", "China"),
+    ("TW", "Taiwan"),
+    ("HK", "Hong Kong SAR China"),
+    ("MO", "Macao SAR China"),
+    ("JP", "Japan"),
+    ("KR", "South Korea"),
+    ("TH", "Thailand"),
+    ("VN", "Vietnam"),
+    ("ID", "Indonesia"),
+    ("MY", "Malaysia"),
+    ("KH", "Cambodia"),
+    ("LA", "Laos"),
+    ("MM", "Myanmar [Burma]"),
+    ("CY", "Cyprus"),
+    ("AL", "Albania"),
+    ("MK", "North Macedonia"),
+    ("BA", "Bosnia & Herzegovina"),
+    ("AZ", "Azerbaijan"),
+    ("GE", "Georgia"),
+    ("AM", "Armenia"),
+    ("KZ", "Kazakhstan"),
+    ("KG", "Kyrgyzstan"),
+    ("UZ", "Uzbekistan"),
+    ("TJ", "Tajikistan"),
+    ("TM", "Turkmenistan"),
+    ("MN", "Mongolia"),
+    ("AF", "Afghanistan"),
+    ("KE", "Kenya"),
+    ("NG", "Nigeria"),
+    ("ET", "Ethiopia"),
+    ("SO", "Somalia"),
+    ("TZ", "Tanzania"),
+    ("UG", "Uganda"),
+    ("GH", "Ghana"),
+    ("ZW", "Zimbabwe"),
+    ("MZ", "Mozambique"),
+    ("IS", "Iceland"),
+    ("MT", "Malta"),
+    ("LU", "Luxembourg"),
+    ("LI", "Liechtenstein"),
+    ("AD", "Andorra"),
+    ("MC", "Monaco"),
+    ("SM", "San Marino"),
+    ("VA", "Vatican City"),
+    ("FO", "Faroe Islands"),
+    ("GL", "Greenland"),
+    ("GI", "Gibraltar"),
+    ("JE", "Jersey"),
+    ("GG", "Guernsey"),
+    ("IM", "Isle of Man"),
+    ("AX", "Åland Islands"),
+    ("BV", "Bouvet Island"),
+    ("GS", "South Georgia & South Sandwich Islands"),
+    ("HM", "Heard & McDonald Islands"),
+    ("IO", "British Indian Ocean Territory"),
+    ("SH", "St. Helena"),
+    ("UM", "U.S. Outlying Islands"),
+    ("AQ", "Antarctica"),
+    ("BQ", "Caribbean Netherlands"),
+    ("CW", "Curaçao"),
+    ("SS", "South Sudan"),
+    ("SX", "Sint Maarten"),
+    ("MF", "St. Martin"),
+    ("BL", "St. Barthélemy"),
+    ("GF", "French Guiana"),
+    ("GP", "Guadeloupe"),
+    ("MQ", "Martinique"),
+    ("RE", "Réunion"),
+    ("YT", "Mayotte"),
+    ("NC", "New Caledonia"),
+    ("PF", "French Polynesia"),
+    ("NU", "Niue"),
+    ("TK", "Tokelau"),
+    ("WS", "Samoa"),
+    ("TO", "Tonga"),
+    ("VU", "Vanuatu"),
+    ("SB", "Solomon Islands"),
+    ("FJ", "Fiji"),
+    ("KI", "Kiribati"),
+    ("NR", "Nauru"),
+    ("PW", "Palau"),
+    ("MH", "Marshall Islands"),
+    ("FM", "Micronesia"),
+    ("GU", "Guam"),
+    ("MP", "Northern Mariana Islands"),
+    ("AS", "American Samoa"),
+    ("VI", "U.S. Virgin Islands"),
+    ("PR", "Puerto Rico"),
+    ("419", "Latin America"),
+    ("150", "Europe"),
+    ("001", "world"),
+    ("009", "Oceania"),
+    ("015", "Northern Africa"),
+    ("018", "Southern Africa"),
+    ("021", "Northern America"),
+    ("029", "Caribbean"),
+    ("030", "Eastern Asia"),
+    ("034", "Southern Asia"),
+    ("039", "Southern Europe"),
+    ("053", "Australasia"),
+    ("057", "Micronesian Region"),
+    ("061", "Polynesia"),
+    ("081", "081"),
+    ("082", "082"),
+    ("084", "Belize"),
+    ("087", "087"),
+    ("090", "Solomon Islands"),
+    ("104", "Myanmar [Burma]"),
+    ("122", "122"),
+    ("140", "Central African Republic"),
+    ("142", "Asia"),
+    ("143", "Central Asia"),
+    ("145", "Western Asia"),
+    ("149", "149"),
+    ("151", "Eastern Europe"),
+    ("154", "Northern Europe"),
+    ("155", "Western Europe"),
+    ("160", "160"),
+    ("185", "185"),
+    ("187", "187"),
+    ("202", "Sub-Saharan Africa"),
+    ("203", "Czechia"),
+    ("205", "205"),
+    ("210", "210"),
+    ("211", "211"),
+    ("212", "Dominica"),
+    ("213", "213"),
+    ("214", "Dominican Republic"),
+    ("215", "215"),
+    ("216", "216"),
+    ("217", "217"),
+    ("218", "Ecuador"),
+    ("219", "219"),
+    ("220", "220"),
+    ("221", "221"),
+    ("222", "El Salvador"),
+    ("223", "223"),
+    ("224", "224"),
+    ("225", "225"),
+    ("226", "Equatorial Guinea"),
+    ("227", "227"),
+    ("228", "228"),
+    ("229", "229"),
+    ("230", "Ethiopia"),
+    ("231", "Ethiopia"),
+    ("232", "Eritrea"),
+    ("233", "Estonia"),
+    ("234", "Faroe Islands"),
+    ("235", "235"),
+    ("236", "236"),
+    ("237", "237"),
+    ("238", "Falkland Islands"),
+    ("239", "South Georgia & South Sandwich Islands"),
+    ("242", "Fiji"),
+    ("243", "243"),
+    ("244", "244"),
+    ("245", "245"),
+    ("246", "Finland"),
+    ("247", "247"),
+    ("248", "Åland Islands"),
+    ("249", "France"),
+    ("250", "France"),
+    ("251", "251"),
+    ("252", "252"),
+    ("253", "253"),
+    ("254", "French Guiana"),
+    ("255", "255"),
+    ("256", "256"),
+    ("257", "257"),
+    ("258", "French Polynesia"),
+    ("259", "259"),
+    ("260", "French Southern Territories"),
+    ("261", "261"),
+    ("262", "Djibouti"),
+    ("263", "263"),
+    ("264", "264"),
+    ("265", "265"),
+    ("266", "Gabon"),
+    ("267", "267"),
+    ("268", "Georgia"),
+    ("269", "269"),
+    ("270", "Gambia"),
+    ("271", "271"),
+    ("272", "272"),
+    ("273", "273"),
+    ("274", "274"),
+    ("275", "Palestinian Territories"),
+    ("276", "Germany"),
+    ("277", "277"),
+    ("278", "Germany"),
+    ("279", "279"),
+    ("280", "Germany"),
+    ("281", "281"),
+    ("282", "282"),
+    ("283", "283"),
+    ("284", "284"),
+    ("285", "285"),
+    ("286", "286"),
+    ("287", "287"),
+    ("288", "Ghana"),
+    ("289", "289"),
+    ("290", "290"),
+    ("291", "291"),
+    ("292", "Gibraltar"),
+    ("293", "293"),
+    ("294", "294"),
+    ("295", "295"),
+    ("296", "Kiribati"),
+    ("297", "297"),
+    ("298", "298"),
+    ("299", "299"),
+    ("300", "Greece"),
+    ("301", "301"),
+    ("302", "302"),
+    ("303", "303"),
+    ("304", "Greenland"),
+    ("305", "305"),
+    ("306", "306"),
+    ("307", "307"),
+    ("308", "Grenada"),
+    ("309", "309"),
+    ("310", "310"),
+];
+
+const SCRIPT_NAMES: &[(&str, &str)] = &[
+    ("Hans", "Simplified"),
+    ("Hant", "Traditional"),
+    ("Latn", "Latin"),
+    ("Cyrl", "Cyrillic"),
+    ("Arab", "Arabic"),
+    ("Deva", "Devanagari"),
+    ("Ethi", "Ethiopic"),
+    ("Geor", "Georgian"),
+    ("Grek", "Greek"),
+    ("Hang", "Hangul"),
+    ("Hani", "Han"),
+    ("Hebr", "Hebrew"),
+    ("Jpan", "Japanese"),
+    ("Kore", "Korean"),
+    ("Thai", "Thai"),
+    ("Tibt", "Tibetan"),
+    ("Armn", "Armenian"),
+    ("Beng", "Bangla"),
+    ("Guru", "Gurmukhi"),
+    ("Gujr", "Gujarati"),
+    ("Knda", "Kannada"),
+    ("Mlym", "Malayalam"),
+    ("Orya", "Odia"),
+    ("Sinh", "Sinhala"),
+    ("Taml", "Tamil"),
+    ("Telu", "Telugu"),
+    ("Khmr", "Khmer"),
+    ("Laoo", "Lao"),
+    ("Mymr", "Myanmar"),
+    ("Thaa", "Thaana"),
+    ("Adlm", "Adlam"),
+    ("Bali", "Balinese"),
+    ("Bamu", "Bamum"),
+    ("Bass", "Bassa Vah"),
+    ("Batk", "Batak"),
+    ("Brai", "Braille"),
+    ("Bugi", "Buginese"),
+    ("Buhd", "Buhid"),
+    ("Cakm", "Chakma"),
+    ("Cans", "Unified Canadian Aboriginal Syllabics"),
+    ("Cher", "Cherokee"),
+    ("Cham", "Cham"),
+    ("Copt", "Coptic"),
+    ("Cprt", "Cypriot"),
+    ("Dsrt", "Deseret"),
+    ("Egyp", "Egyptian hieroglyphs"),
+    ("Elba", "Elbasan"),
+    ("Elym", "Elymaic"),
+    ("Glag", "Glagolitic"),
+    ("Goth", "Gothic"),
+    ("Gran", "Grantha"),
+    ("Hano", "Hanunoo"),
+    ("Hatr", "Hatran"),
+    ("Hung", "Old Hungarian"),
+    ("Ital", "Old Italic"),
+    ("Java", "Javanese"),
+    ("Kali", "Kayah Li"),
+    ("Khar", "Kharoshthi"),
+    ("Khoj", "Khojki"),
+    ("Lana", "Lanna"),
+    ("Lepc", "Lepcha"),
+    ("Limb", "Limbu"),
+    ("Lina", "Linear A"),
+    ("Linb", "Linear B"),
+    ("Lisu", "Fraser"),
+    ("Lyci", "Lycian"),
+    ("Lydi", "Lydian"),
+    ("Mahj", "Mahajani"),
+    ("Maka", "Makasar"),
+    ("Mand", "Mandaean"),
+    ("Mani", "Manichaean"),
+    ("Marc", "Marchen"),
+    ("Medf", "Medefaidrin"),
+    ("Mend", "Mende"),
+    ("Merc", "Meroitic Cursive"),
+    ("Mero", "Meroitic"),
+    ("Modi", "Modi"),
+    ("Mong", "Mongolian"),
+    ("Mroo", "Mro"),
+    ("Mtei", "Meitei Mayek"),
+    ("Mult", "Multani"),
+    ("Narb", "Old North Arabian"),
+    ("Nbat", "Nabataean"),
+    ("Newa", "Newa"),
+    ("Nkoo", "N’Ko"),
+    ("Ogam", "Ogham"),
+    ("Olck", "Ol Chiki"),
+    ("Orkh", "Orkhon"),
+    ("Osma", "Osmanya"),
+    ("Ougr", "Old Uyghur"),
+    ("Palm", "Palmyrene"),
+    ("Pauc", "Pau Cin Hau"),
+    ("Perm", "Old Permic"),
+    ("Phag", "Phags-pa"),
+    ("Phlp", "Psalter Pahlavi"),
+    ("Phnx", "Phoenician"),
+    ("Plrd", "Pollard Phonetic"),
+    ("Prti", "Inscriptional Parthian"),
+    ("Ranj", "Ranj"),
+    ("Runr", "Runic"),
+    ("Samr", "Samaritan"),
+    ("Sarb", "Old South Arabian"),
+    ("Saur", "Sourashtra"),
+    ("Sgnw", "SignWriting"),
+    ("Shaw", "Shavian"),
+    ("Shrd", "Sharada"),
+    ("Sind", "Khudawadi"),
+    ("Sogd", "Sogdian"),
+    ("Sora", "Sora Sompeng"),
+    ("Soyo", "Soyombo"),
+    ("Sund", "Sundanese"),
+    ("Sylo", "Syloti Nagri"),
+    ("Syrc", "Syriac"),
+    ("Tagb", "Tagbanwa"),
+    ("Tagr", "Tagr"),
+    ("Tale", "Tai Le"),
+    ("Talu", "New Tai Lue"),
+    ("Tang", "Tangut"),
+    ("Tavt", "Tai Viet"),
+    ("Tfng", "Tifinagh"),
+    ("Tglg", "Tagalog"),
+    ("Tirh", "Tirhuta"),
+    ("Tnsa", "Tangsa"),
+    ("Toto", "Toto"),
+    ("Ugar", "Ugaritic"),
+    ("Vaii", "Vai"),
+    ("Visp", "Visible Speech"),
+    ("Vith", "Vithkuqi"),
+    ("Wara", "Varang Kshiti"),
+    ("Wcho", "Wancho"),
+    ("Xpeo", "Old Persian"),
+    ("Xsux", "Sumero-Akkadian Cuneiform"),
+    ("Yiii", "Yi"),
+    ("Zanb", "Zanabazar Square"),
+    ("Zinh", "Inherited"),
+    ("Zmth", "Mathematical Notation"),
+    ("Zsye", "Emoji"),
+    ("Zyyy", "Common"),
+    ("Zzzz", "Unknown Script"),
+];
+
+const SAMPLE_FALLBACK: &str = "Dates, numbers, currency and measurements.";
+
+/// (tag, date template, grouping separator, decimal separator) for the
+/// Formats preview. Templates use {Y}, {M}, {D} and {Y+543} for the
+/// Buddhist year th-TH uses. Values were captured from the same ICU
+/// defaults Svelte's `toLocaleDateString` / `toLocaleString` calls use
+/// (default options, 1234.56) for 2026-12-19; locales whose digits are not
+/// Latin (ar, fa, ne, my, dz, sa, ks) are left out and fall back to the
+/// en-US pattern below, as Intl's root does for unknown tags.
+type SamplePattern = (&'static str, &'static str, Option<char>, char);
+const SAMPLE_EN_US: SamplePattern = ("en-us", "{M}/{D}/{Y}", Some(','), '.');
+
+const SAMPLE_PATTERNS: &[SamplePattern] = &[
+    ("en-us", "{M}/{D}/{Y}", Some(','), '.'), // "12/19/2026" | "1,234.56"
+    ("en-gb", "{D}/{M}/{Y}", Some(','), '.'), // "19/12/2026" | "1,234.56"
+    ("en-au", "{D}/{M}/{Y}", Some(','), '.'), // "19/12/2026" | "1,234.56"
+    ("en-ca", "{Y}-{M}-{D}", Some(','), '.'), // "2026-12-19" | "1,234.56"
+    ("en-nz", "{D}/{M}/{Y}", Some(','), '.'), // "19/12/2026" | "1,234.56"
+    ("en-ie", "{D}/{M}/{Y}", Some(','), '.'), // "19/12/2026" | "1,234.56"
+    ("en-in", "{D}/{M}/{Y}", Some(','), '.'), // "19/12/2026" | "1,234.56"
+    ("en-za", "{Y}/{M}/{D}", Some('\u{a0}'), ','), // "2026/12/19" | "1 234,56"
+    ("en-sg", "{D}/{M}/{Y}", Some(','), '.'), // "19/12/2026" | "1,234.56"
+    ("en-ph", "{M}/{D}/{Y}", Some(','), '.'), // "12/19/2026" | "1,234.56"
+    ("de-de", "{D}.{M}.{Y}", Some('.'), ','), // "19.12.2026" | "1.234,56"
+    ("de-at", "{D}.{M}.{Y}", Some('\u{a0}'), ','), // "19.12.2026" | "1 234,56"
+    ("de-ch", "{D}.{M}.{Y}", Some('\''), '.'), // "19.12.2026" | "1'234.56"
+    ("fr-fr", "{D}/{M}/{Y}", Some('\u{202f}'), ','), // "19/12/2026" | "1 234,56"
+    ("fr-ca", "{Y}-{M}-{D}", Some('\u{a0}'), ','), // "2026-12-19" | "1 234,56"
+    ("fr-be", "{D}/{M}/{Y}", Some('\u{202f}'), ','), // "19/12/2026" | "1 234,56"
+    ("es-es", "{D}/{M}/{Y}", None, ','),      // "19/12/2026" | "1234,56"
+    ("es-mx", "{D}/{M}/{Y}", Some(','), '.'), // "19/12/2026" | "1,234.56"
+    ("es-ar", "{D}/{M}/{Y}", Some('.'), ','), // "19/12/2026" | "1.234,56"
+    ("es-cl", "{D}-{M}-{Y}", Some('.'), ','), // "19-12-2026" | "1.234,56"
+    ("pt-pt", "{D}/{M}/{Y}", None, ','),      // "19/12/2026" | "1234,56"
+    ("pt-br", "{D}/{M}/{Y}", Some('.'), ','), // "19/12/2026" | "1.234,56"
+    ("it-it", "{D}/{M}/{Y}", None, ','),      // "19/12/2026" | "1234,56"
+    ("it-ch", "{D}/{M}/{Y}", None, '.'),      // "19/12/2026" | "1234.56"
+    ("nl-nl", "{D}-{M}-{Y}", Some('.'), ','), // "19-12-2026" | "1.234,56"
+    ("nl-be", "{D}/{M}/{Y}", Some('.'), ','), // "19/12/2026" | "1.234,56"
+    ("sv-se", "{Y}-{M}-{D}", Some('\u{a0}'), ','), // "2026-12-19" | "1 234,56"
+    ("sv-fi", "{D}.{M}.{Y}", Some('\u{a0}'), ','), // "19.12.2026" | "1 234,56"
+    ("da-dk", "{D}.{M}.{Y}", Some('.'), ','), // "19.12.2026" | "1.234,56"
+    ("nb-no", "{D}.{M}.{Y}", Some('\u{a0}'), ','), // "19.12.2026" | "1 234,56"
+    ("nn-no", "{D}.{M}.{Y}", Some('\u{a0}'), ','), // "19.12.2026" | "1 234,56"
+    ("fi-fi", "{D}.{M}.{Y}", Some('\u{a0}'), ','), // "19.12.2026" | "1 234,56"
+    ("ru-ru", "{D}.{M}.{Y}", Some('\u{a0}'), ','), // "19.12.2026" | "1 234,56"
+    ("uk-ua", "{D}.{M}.{Y}", Some('\u{a0}'), ','), // "19.12.2026" | "1 234,56"
+    ("be-by", "{D}.{M}.{Y}", None, ','),      // "19.12.2026" | "1234,56"
+    ("pl-pl", "{D}.{M}.{Y}", None, ','),      // "19.12.2026" | "1234,56"
+    ("cs-cz", "{D}. {M}. {Y}", Some('\u{a0}'), ','), // "19. 12. 2026" | "1 234,56"
+    ("sk-sk", "{D}. {M}. {Y}", Some('\u{a0}'), ','), // "19. 12. 2026" | "1 234,56"
+    ("hu-hu", "{Y}. {M}. {D}.", None, ','),   // "2026. 12. 19." | "1234,56"
+    ("ro-ro", "{D}.{M}.{Y}", Some('.'), ','), // "19.12.2026" | "1.234,56"
+    ("bg-bg", "{D}.{M}.{Y} г.", None, ','),   // "19.12.2026 г." | "1234,56"
+    ("hr-hr", "{D}. {M}. {Y}.", Some('.'), ','), // "19. 12. 2026." | "1.234,56"
+    ("sr-rs", "{D}. {M}. {Y}.", Some('.'), ','), // "19. 12. 2026." | "1.234,56"
+    ("sl-si", "{D}. {M}. {Y}", None, ','),    // "19. 12. 2026" | "1234,56"
+    ("et-ee", "{D}.{M}.{Y}", None, ','),      // "19.12.2026" | "1234,56"
+    ("lv-lv", "{D}.{M}.{Y}.", None, ','),     // "19.12.2026." | "1234,56"
+    ("lt-lt", "{Y}-{M}-{D}", Some('\u{a0}'), ','), // "2026-12-19" | "1 234,56"
+    ("el-gr", "{D}/{M}/{Y}", Some('.'), ','), // "19/12/2026" | "1.234,56"
+    ("tr-tr", "{D}.{M}.{Y}", Some('.'), ','), // "19.12.2026" | "1.234,56"
+    ("he-il", "{D}.{M}.{Y}", Some(','), '.'), // "19.12.2026" | "1,234.56"
+    ("hi-in", "{D}/{M}/{Y}", Some(','), '.'), // "19/12/2026" | "1,234.56"
+    ("zh-cn", "{Y}/{M}/{D}", Some(','), '.'), // "2026/12/19" | "1,234.56"
+    ("zh-tw", "{Y}/{M}/{D}", Some(','), '.'), // "2026/12/19" | "1,234.56"
+    ("zh-hk", "{D}/{M}/{Y}", Some(','), '.'), // "19/12/2026" | "1,234.56"
+    ("ja-jp", "{Y}/{M}/{D}", Some(','), '.'), // "2026/12/19" | "1,234.56"
+    ("ko-kr", "{Y}. {M}. {D}.", Some(','), '.'), // "2026. 12. 19." | "1,234.56"
+    ("th-th", "{D}/{M}/{Y+543}", Some(','), '.'), // "19/12/2569" | "1,234.56"
+    ("vi-vn", "{D}/{M}/{Y}", Some('.'), ','), // "19/12/2026" | "1.234,56"
+    ("id-id", "{D}/{M}/{Y}", Some('.'), ','), // "19/12/2026" | "1.234,56"
+    ("ms-my", "{D}/{M}/{Y}", Some(','), '.'), // "19/12/2026" | "1,234.56"
+    ("fil-ph", "{M}/{D}/{Y}", Some(','), '.'), // "12/19/2026" | "1,234.56"
+    ("ca-es", "{D}/{M}/{Y}", Some('.'), ','), // "19/12/2026" | "1.234,56"
+    ("eu-es", "{Y}/{M}/{D}", Some('.'), ','), // "2026/12/19" | "1.234,56"
+    ("gl-es", "{D}/{M}/{Y}", Some('.'), ','), // "19/12/2026" | "1.234,56"
+    ("cy-gb", "{D}/{M}/{Y}", Some(','), '.'), // "19/12/2026" | "1,234.56"
+    ("ga-ie", "{D}/{M}/{Y}", Some(','), '.'), // "19/12/2026" | "1,234.56"
+    ("gd-gb", "{D}/{M}/{Y}", Some(','), '.'), // "19/12/2026" | "1,234.56"
+    ("af-za", "{Y}-{M}-{D}", Some('\u{a0}'), ','), // "2026-12-19" | "1 234,56"
+    ("sq-al", "{D}.{M}.{Y}", None, ','),      // "19.12.2026" | "1234,56"
+    ("mk-mk", "{D}.{M}.{Y} г.", Some('.'), ','), // "19.12.2026 г." | "1.234,56"
+    ("bs-ba", "{D}. {M}. {Y}.", Some('.'), ','), // "19. 12. 2026." | "1.234,56"
+    ("az-az", "{D}.{M}.{Y}", Some('.'), ','), // "19.12.2026" | "1.234,56"
+    ("ka-ge", "{D}.{M}.{Y}", None, ','),      // "19.12.2026" | "1234,56"
+    ("hy-am", "{D}.{M}.{Y}", None, ','),      // "19.12.2026" | "1234,56"
+    ("kk-kz", "{D}.{M}.{Y}", Some('\u{a0}'), ','), // "19.12.2026" | "1 234,56"
+    ("ky-kg", "{Y}-{D}-{M}", Some('\u{a0}'), ','), // "2026-19-12" | "1 234,56"
+    ("uz-uz", "{D}/{M}/{Y}", Some('\u{a0}'), ','), // "19/12/2026" | "1 234,56"
+    ("tg-tj", "{D}.{M}.{Y}", Some('\u{a0}'), ','), // "19.12.2026" | "1 234,56"
+    ("tk-tm", "{D}.{M}.{Y}", Some('\u{a0}'), ','), // "19.12.2026" | "1 234,56"
+    ("mn-mn", "{Y}.{M}.{D}", Some(','), '.'), // "2026.12.19" | "1,234.56"
+    ("si-lk", "{Y}-{M}-{D}", Some(','), '.'), // "2026-12-19" | "1,234.56"
+    ("km-kh", "{D}/{M}/{Y}", Some(','), '.'), // "19/12/2026" | "1,234.56"
+    ("lo-la", "{D}/{M}/{Y}", Some('.'), ','), // "19/12/2026" | "1.234,56"
+    ("am-et", "{D}/{M}/{Y}", Some(','), '.'), // "19/12/2026" | "1,234.56"
+    ("ti-er", "{M}/{D}/{Y}", Some(','), '.'), // "12/19/2026" | "1,234.56"
+    ("so-so", "{M}/{D}/{Y}", Some(','), '.'), // "12/19/2026" | "1,234.56"
+    ("sw-ke", "{D}/{M}/{Y}", Some(','), '.'), // "19/12/2026" | "1,234.56"
+    ("is-is", "{D}.{M}.{Y}", Some('.'), ','), // "19.12.2026" | "1.234,56"
+    ("mt-mt", "{M}/{D}/{Y}", Some(','), '.'), // "12/19/2026" | "1,234.56"
+    ("lb-lu", "{D}.{M}.{Y}", Some('.'), ','), // "19.12.2026" | "1.234,56"
+    ("ast-es", "{D}/{M}/{Y}", Some('.'), ','), // "19/12/2026" | "1.234,56"
+    ("oc-fr", "{D}/{M}/{Y}", Some('\u{a0}'), ','), // "19/12/2026" | "1 234,56"
+    ("wa-be", "{M}/{D}/{Y}", Some(','), '.'), // "12/19/2026" | "1,234.56"
+    ("fy-nl", "{D}-{M}-{Y}", Some('.'), ','), // "19-12-2026" | "1.234,56"
+    ("fo-fo", "{D}.{M}.{Y}", Some('.'), ','), // "19.12.2026" | "1.234,56"
+    ("kl-gl", "{Y}-{M}-{D}", Some('.'), ','), // "2026-12-19" | "1.234,56"
+    ("mi-nz", "{D}-{M}-{Y}", Some(','), '.'), // "19-12-2026" | "1,234.56"
+    ("haw-us", "{D}/{M}/{Y}", Some(','), '.'), // "19/12/2026" | "1,234.56"
+    ("sm-ws", "{M}/{D}/{Y}", Some(','), '.'), // "12/19/2026" | "1,234.56"
+    ("to-to", "{D}/{M}/{Y}", Some(','), '.'), // "19/12/2026" | "1,234.56"
+    ("chr-us", "{M}/{D}/{Y}", Some(','), '.'), // "12/19/2026" | "1,234.56"
+    ("ii-cn", "{Y}-{M}-{D}", Some(','), '.'), // "2026-12-19" | "1,234.56"
+    ("ug-cn", "{Y}-{D}-{M}", Some(','), '.'), // "2026-19-12" | "1,234.56"
+    ("bo-cn", "{Y}-{M}-{D}", Some(','), '.'), // "2026-12-19" | "1,234.56"
+];
+
+/// Svelte's preview: `new Date().toLocaleDateString(tag)` and
+/// `(1234.56).toLocaleString(tag)` with default options for
+/// `tag = region.split(".")[0]` with "_" turned into "-", falling back to
+/// SAMPLE_FALLBACK when Intl rejects the tag (including "C"). Intl accepts
+/// "POSIX" and formats it like en-US, so that case keeps the en-US pattern.
+fn format_sample_preview(region: &str, year: i32, month: u32, day: u32) -> String {
+    if region.is_empty() {
+        return SAMPLE_FALLBACK.into();
+    }
+    let base = region.split('.').next().unwrap_or(region);
+    if base.is_empty() || base.contains('@') || base == "C" {
+        return SAMPLE_FALLBACK.into();
+    }
+    let render = |pattern: &SamplePattern| {
+        let date = pattern
+            .1
+            .replace("{Y+543}", &(year + 543).to_string())
+            .replace("{Y}", &year.to_string())
+            .replace("{M}", &month.to_string())
+            .replace("{D}", &day.to_string());
+        let int_part = match pattern.2 {
+            Some(group) => format!("1{group}234"),
+            None => "1234".to_string(),
+        };
+        format!("{date} · {int_part}{}56", pattern.3)
+    };
+    if base == "POSIX" {
+        return render(&SAMPLE_EN_US);
+    }
+    let Some(tag) = normalized_preview_tag(base) else {
+        return SAMPLE_FALLBACK.into();
+    };
+    let pattern = SAMPLE_PATTERNS
+        .iter()
+        .find(|(name, _, _, _)| *name == tag)
+        .unwrap_or(&SAMPLE_EN_US);
+    render(pattern)
+}
+
+/// Lowercase hyphenated form of a structurally valid tag ("de_DE" ->
+/// "de-de"), or None when Intl would reject it.
+fn normalized_preview_tag(base: &str) -> Option<String> {
+    let mut parts = base.split('_');
+    let lang = parts.next()?;
+    if lang.len() < 2 || lang.len() > 3 || !lang.chars().all(|c| c.is_ascii_alphabetic()) {
+        return None;
+    }
+    let mut tag = vec![lang.to_ascii_lowercase()];
+    let mut seen_script = false;
+    let mut seen_region = false;
+    for part in parts {
+        let alpha = part.chars().all(|c| c.is_ascii_alphabetic());
+        if part.len() == 4 && alpha && !seen_script && !seen_region {
+            let mut title = part.to_ascii_lowercase();
+            title.replace_range(..1, &part[..1].to_ascii_uppercase());
+            tag.push(title.to_ascii_lowercase());
+            seen_script = true;
+        } else if (part.len() == 2 && alpha
+            || part.len() == 3 && part.chars().all(|c| c.is_ascii_digit()))
+            && !seen_region
+        {
+            tag.push(part.to_ascii_lowercase());
+            seen_region = true;
+        } else {
+            return None;
+        }
+    }
+    Some(tag.join("-"))
 }
 
 fn sample_formats(region: &str) -> String {
-    if region.is_empty() {
-        return "Dates, numbers, currency and measurements.".into();
-    }
-    let date = run("env", &[&format!("LC_ALL={region}"), "date", "+%x"])
-        .unwrap_or_default()
-        .trim()
-        .to_string();
-    let number = run(
-        "env",
-        &[&format!("LC_ALL={region}"), "printf", "%'d", "1234"],
-    )
-    .unwrap_or_default()
-    .trim()
-    .to_string();
-    match (date.is_empty(), number.is_empty()) {
-        (false, false) => format!("{date} · {number}"),
-        _ => "Dates, numbers, currency and measurements.".into(),
+    let today = run("date", &["+%Y-%m-%d"]).unwrap_or_default();
+    let mut parts = today.trim().split('-');
+    let parsed = (
+        parts.next().and_then(|s| s.parse::<i32>().ok()),
+        parts.next().and_then(|s| s.parse::<u32>().ok()),
+        parts.next().and_then(|s| s.parse::<u32>().ok()),
+    );
+    match parsed {
+        (Some(year), Some(month), Some(day)) => format_sample_preview(region, year, month, day),
+        _ => SAMPLE_FALLBACK.into(),
     }
 }
 
@@ -13264,6 +14133,112 @@ mod action_tests {
                 .iter()
                 .all(|arg| !arg.starts_with(&format!("{key}=")) || arg.ends_with("en_AU.UTF-8")));
         }
+    }
+
+    #[test]
+    fn locale_labels_match_the_svelte_display_names() {
+        // frontend/src/lib/localeNames.ts (Intl.DisplayNames "en").
+        assert_eq!(
+            super::locale_label("en_US.UTF-8"),
+            "English (United States)"
+        );
+        assert_eq!(super::locale_label("en_US.utf8"), "English (United States)");
+        assert_eq!(super::locale_label("de_DE.UTF-8"), "German (Germany)");
+        assert_eq!(super::locale_label("fr_FR.UTF-8"), "French (France)");
+        assert_eq!(super::locale_label("zh_CN.UTF-8"), "Chinese (China)");
+        // Legacy glibc codes Intl canonicalizes.
+        assert_eq!(super::locale_label("iw_IL.UTF-8"), "Hebrew (Israel)");
+        assert_eq!(super::locale_label("in_ID.UTF-8"), "Indonesian (Indonesia)");
+        // @modifiers are stripped before naming, as in localeNames.ts.
+        assert_eq!(super::locale_label("sr_RS.UTF-8@latin"), "Serbian (Serbia)");
+        // Unknown language: Intl synthesizes "xx (YY)".
+        assert_eq!(super::locale_label("xx_YY.UTF-8"), "xx (YY)");
+        // Structurally invalid tags fall back to the raw id.
+        assert_eq!(super::locale_label("e_US.UTF-8"), "e_US.UTF-8");
+        // C and POSIX edges from localeNames.ts line 4.
+        assert_eq!(super::locale_label("C"), "Computer default (C)");
+        assert_eq!(super::locale_label("C.UTF-8"), "Computer default (C)");
+        assert_eq!(super::locale_label("POSIX"), "POSIX");
+    }
+
+    #[test]
+    fn locale_options_follow_the_svelte_inventory_order() {
+        // DateTime.svelte: dedup([...locales, current]) through a Set keeps
+        // `locale -a` order and appends a missing current value at the end.
+        let installed: Vec<String> = ["en_US.utf8", "de_DE.UTF-8", "C", "POSIX"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(super::locale_options(&installed, "de_DE.UTF-8"), installed);
+        let mut with_current = installed.clone();
+        with_current.push("fr_FR.UTF-8".into());
+        assert_eq!(
+            super::locale_options(&installed, "fr_FR.UTF-8"),
+            with_current
+        );
+        // Labels line up 1:1 with the ids the set-locale action indexes.
+        let labels: Vec<String> = super::locale_options(&installed, "de_DE.UTF-8")
+            .iter()
+            .map(|id| super::locale_label(id))
+            .collect();
+        assert_eq!(
+            labels,
+            vec![
+                "English (United States)",
+                "German (Germany)",
+                "Computer default (C)",
+                "POSIX"
+            ]
+        );
+        // Backend canonicalization: configured spelling need not match the
+        // installed spelling byte for byte.
+        assert_eq!(
+            super::canonical_locale("en_US.UTF-8", &installed).as_deref(),
+            Some("en_US.utf8")
+        );
+        assert_eq!(super::canonical_locale("fr_FR.UTF-8", &installed), None);
+    }
+
+    #[test]
+    fn formats_preview_matches_the_svelte_sample() {
+        // DateTime.svelte sample(): toLocaleDateString(tag) and
+        // (1234.56).toLocaleString(tag) with default options.
+        assert_eq!(
+            super::format_sample_preview("en_US.UTF-8", 2026, 12, 19),
+            "12/19/2026 · 1,234.56"
+        );
+        assert_eq!(
+            super::format_sample_preview("en_GB.UTF-8", 2026, 12, 19),
+            "19/12/2026 · 1,234.56"
+        );
+        assert_eq!(
+            super::format_sample_preview("de_DE.UTF-8", 2026, 12, 19),
+            "19.12.2026 · 1.234,56"
+        );
+        assert_eq!(
+            super::format_sample_preview("fr_FR.UTF-8", 2026, 12, 19),
+            "19/12/2026 · 1\u{202f}234,56"
+        );
+        assert_eq!(
+            super::format_sample_preview("ja_JP.UTF-8", 2026, 12, 19),
+            "2026/12/19 · 1,234.56"
+        );
+        // Intl rejects "C" (and tags still carrying an @modifier, which
+        // sample() does not strip), so Svelte shows its fallback text.
+        let fallback = "Dates, numbers, currency and measurements.";
+        assert_eq!(
+            super::format_sample_preview("C.UTF-8", 2026, 12, 19),
+            fallback
+        );
+        assert_eq!(
+            super::format_sample_preview("de_DE@euro", 2026, 12, 19),
+            fallback
+        );
+        // Intl accepts "POSIX" and formats it like en-US.
+        assert_eq!(
+            super::format_sample_preview("POSIX", 2026, 12, 19),
+            "12/19/2026 · 1,234.56"
+        );
     }
 
     #[test]
