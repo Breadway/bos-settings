@@ -8332,7 +8332,10 @@ fn file_backup_page_with(fixture: &BackupFixture) -> Page {
                 id: "backup-repo".into(),
                 label: "Folder".into(),
                 value: fixture.repo.clone(),
-                placeholder: "Pick a folder, for example on a USB drive".into(),
+                // Shortened per user live-test preference (deviates from
+                // Backup.svelte's longer copy): the full sentence overflowed
+                // this 190px FileField box in Slint.
+                placeholder: "Pick a folder…".into(),
                 icon: crate::icons::commands("folder").into(),
                 commit_on_blur: true,
                 ..Row::default()
@@ -17240,6 +17243,96 @@ mod backup_views_tests {
         assert_eq!(more[1].action, "");
     }
 
+    // Live-test polish anchors: Snapshots.svelte .event is padding:10px 0
+    // with .lbl flex:1 (Restore hugs the card's 16px right padding), and
+    // .older is margin:0 0 8px 22px on a stretched flex item (full row
+    // width from the label inset). alignment:start on the Slint rows packed
+    // them at preferred widths, stranding Restore by the label text and
+    // leaving Show older a content-width pill; the sheet action rows share
+    // the spacer-pushes-right pattern and must not reintroduce it.
+    #[test]
+    fn backup_timeline_older_and_placeholder_geometry_tokens() {
+        let spec = include_str!("../ui/spec.slint");
+        let timeline = spec
+            .split("if data.kind == \"timeline\": Rectangle {")
+            .nth(1)
+            .expect("timeline branch")
+            .split("if data.kind == \"older\"")
+            .next()
+            .unwrap();
+        for token in [
+            "x: 5px;",
+            "padding-left: 0px;",
+            "padding-right: 0px;",
+            "horizontal-stretch: 0;",
+        ] {
+            assert!(
+                timeline.contains(token),
+                "timeline branch missing {token}: {timeline}"
+            );
+        }
+        assert!(
+            !timeline.contains("alignment: start;"),
+            "timeline row must flex its label so Restore reaches the right edge"
+        );
+        let older = spec
+            .split("if data.kind == \"older\": HorizontalLayout {")
+            .nth(1)
+            .expect("older branch")
+            .split("if data.kind == \"errorline\"")
+            .next()
+            .unwrap();
+        for token in [
+            "padding-left: 22px;",
+            "padding-bottom: 8px;",
+            "horizontal-stretch: 1;",
+        ] {
+            assert!(
+                older.contains(token),
+                "older branch missing {token}: {older}"
+            );
+        }
+        assert!(
+            !older.contains("alignment: start;"),
+            "Show older must stretch to the row width like the Svelte flex item"
+        );
+        for branch in ["snapshot-actions", "sheet-actions"] {
+            let slice = spec
+                .split(&format!(
+                    "if data.kind == \"{branch}\": HorizontalLayout {{"
+                ))
+                .nth(1)
+                .unwrap_or_else(|| panic!("{branch} branch"));
+            let slice = slice.split("\n    }\n").next().unwrap();
+            assert!(
+                !slice.contains("alignment: start;"),
+                "{branch} spacer must distribute the row width to push actions right"
+            );
+        }
+        let input_box = spec
+            .split("component InputBox inherits Rectangle {")
+            .nth(1)
+            .expect("InputBox component")
+            .split("\n}\n")
+            .next()
+            .unwrap();
+        assert!(
+            input_box.contains("clip: true;"),
+            "InputBox must clip placeholder text inside the box: {input_box}"
+        );
+        // Folder placeholder is the shortened user-preference copy; the SSH
+        // format-example placeholder keeps the Svelte string and relies on
+        // the same clipping (asserted in the inventory tests above).
+        let fixture = backup_fixture(true, "", false, false, "off");
+        let page = file_backup_page_with(&fixture);
+        let folder = page.blocks[0]
+            .rows
+            .iter()
+            .find(|row| row.id == "backup-repo")
+            .unwrap();
+        assert_eq!(folder.placeholder, "Pick a folder…");
+    }
+
     #[test]
     fn snapshot_sheet_rows_match_svelte_pick_delete_and_confirm_copy() {
         let mut fixture = snapshot_fixture(
@@ -17422,7 +17515,7 @@ mod backup_views_tests {
         let expected: Vec<Vec<String>> = vec![
             vec!["warnbox".into(), "backup-warning".into(), "Snapshots protect the system, not your home folder. Backups keep copies of your files somewhere else.".into(), "".into(), "".into(), "".into(), "".into(), "-1".into(), "true".into(), "true".into(), "".into(), "".into()],
             vec!["seg".into(), "backup-kind".into(), "Back up to".into(), "".into(), "".into(), "".into(), "A folder or drive|Another computer".into(), "0".into(), "true".into(), "true".into(), "".into(), "".into()],
-            vec!["filefield".into(), "backup-repo".into(), "Folder".into(), "".into(), "".into(), "".into(), "".into(), "-1".into(), "true".into(), "true".into(), "Pick a folder, for example on a USB drive".into(), "".into()],
+            vec!["filefield".into(), "backup-repo".into(), "Folder".into(), "".into(), "".into(), "".into(), "".into(), "-1".into(), "true".into(), "true".into(), "Pick a folder…".into(), "".into()],
             vec!["password".into(), "backup-password".into(), "Backup password".into(), "".into(), "".into(), "".into(), "".into(), "-1".into(), "true".into(), "true".into(), "".into(), "".into()],
             vec!["muted".into(), "backup-password-hint".into(), "Backups are encrypted with this password. Keep it somewhere safe: without it they can't be read.".into(), "".into(), "".into(), "".into(), "".into(), "-1".into(), "true".into(), "true".into(), "".into(), "".into()],
             vec!["seg".into(), "backup-schedule".into(), "How often".into(), "Missed backups run when you next log in.".into(), "".into(), "".into(), "Only when I ask|Every day|Every week".into(), "0".into(), "true".into(), "true".into(), "".into(), "".into()],
