@@ -42,21 +42,46 @@ fn guard() -> &'static Mutex<Guard> {
     })
 }
 
+// Screenshot and test fixture hook, mirroring the shape of
+// `hyprctl monitors all -j` without touching a live compositor. It is compiled
+// in debug builds only (the parity-capture workflow uses the debug binary);
+// release builds contain no environment-variable read or fixture loader.
+#[cfg(debug_assertions)]
+fn fixture_path() -> Option<std::ffi::OsString> {
+    std::env::var_os("BOS_SETTINGS_DISPLAY_FIXTURE").filter(|path| !path.is_empty())
+}
+
+#[cfg(debug_assertions)]
+fn fixture_active() -> bool {
+    fixture_path().is_some()
+}
+
+#[cfg(not(debug_assertions))]
+fn fixture_active() -> bool {
+    false
+}
+
+const FIXTURE_WRITE_REFUSAL: &str =
+    "Display changes are disabled while a display fixture is active.";
+
+fn refuse_fixture_write() -> Result<(), String> {
+    if fixture_active() {
+        Err(FIXTURE_WRITE_REFUSAL.into())
+    } else {
+        Ok(())
+    }
+}
+
 pub fn load() -> Vec<Monitor> {
-    // Screenshot and test fixture hook, mirroring the shape of
-    // `hyprctl monitors all -j` without touching a live compositor. Unset in
-    // normal use, where the compositor's answer is the only input, the same
-    // one the Svelte frontend reads through get_live_monitors.
-    if let Some(path) = std::env::var_os("BOS_SETTINGS_DISPLAY_FIXTURE") {
-        if !path.is_empty() {
-            let Ok(text) = std::fs::read_to_string(path) else {
-                return Vec::new();
-            };
-            let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
-                return Vec::new();
-            };
-            return parse_monitors(&value);
-        }
+    #[cfg(debug_assertions)]
+    if let Some(path) = fixture_path() {
+        let Ok(text) = std::fs::read_to_string(path) else {
+            return Vec::new();
+        };
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+            return Vec::new();
+        };
+        return parse_monitors(&value);
     }
     let Some(text) = text("hyprctl", &["monitors", "all", "-j"]) else {
         return Vec::new();
@@ -426,6 +451,7 @@ pub fn save_monitor_rules(rules: &[MonitorRule]) -> Result<(), String> {
 }
 
 pub fn write_layout(layout: &[Monitor]) -> Result<(), String> {
+    refuse_fixture_write()?;
     validate(layout)?;
     let mut ordered: Vec<&Monitor> = layout.iter().collect();
     ordered.sort_by_key(|monitor| !monitor.mirror_of.is_empty());
@@ -459,6 +485,7 @@ fn now_ms() -> u64 {
 }
 
 pub fn apply(layout: Vec<Monitor>, seconds: u64) -> Result<u64, String> {
+    refuse_fixture_write()?;
     let seconds = seconds.clamp(5, 60);
     let previous = load();
     let mut state = guard().lock().unwrap_or_else(|e| e.into_inner());
@@ -513,6 +540,7 @@ pub fn apply(layout: Vec<Monitor>, seconds: u64) -> Result<u64, String> {
 }
 
 pub fn keep(id: u64) -> Result<(), String> {
+    refuse_fixture_write()?;
     let mut state = guard().lock().unwrap_or_else(|e| e.into_inner());
     match &state.pending {
         Some((pending, _, _)) if *pending == id => {
@@ -527,6 +555,7 @@ pub fn keep(id: u64) -> Result<(), String> {
 }
 
 pub fn revert(id: u64) -> Result<(), String> {
+    refuse_fixture_write()?;
     let mut state = guard().lock().unwrap_or_else(|e| e.into_inner());
     match state.pending.take() {
         Some((pending, _, previous)) if pending == id => {
@@ -543,6 +572,9 @@ pub fn revert(id: u64) -> Result<(), String> {
 /// Called on exit: a layout nobody confirmed is put back before the
 /// window goes away.
 pub fn revert_on_exit() {
+    if fixture_active() {
+        return;
+    }
     let mut state = guard().lock().unwrap_or_else(|e| e.into_inner());
     if let Some((id, _, previous)) = state.pending.take() {
         drop(state);
@@ -667,5 +699,91 @@ mod tests {
         assert!(text.contains("scale = \"1.50\""));
         let mirror = statement(&right).unwrap();
         assert!(mirror.contains("mirror = \"eDP-1\""));
+    }
+
+    #[test]
+    fn fixture_is_debug_only_and_refuses_every_write_path() {
+        use std::sync::Mutex;
+        static ENV_LOCK: Mutex<()> = Mutex::new(());
+        struct RestoreEnv(Option<std::ffi::OsString>);
+        impl Drop for RestoreEnv {
+            fn drop(&mut self) {
+                match &self.0 {
+                    Some(value) => std::env::set_var("BOS_SETTINGS_DISPLAY_FIXTURE", value),
+                    None => std::env::remove_var("BOS_SETTINGS_DISPLAY_FIXTURE"),
+                }
+            }
+        }
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let path = std::env::temp_dir().join(format!(
+            "bos-settings-slint-display-fixture-{}.json",
+            std::process::id()
+        ));
+        std::fs::write(
+            &path,
+            r#"[{
+                "id": 0, "name": "FIXTURE-1", "x": 0, "y": 0,
+                "width": 1920, "height": 1080, "refreshRate": 60.0,
+                "scale": 1.0, "transform": 0, "vrr": false, "mirrorOf": "none",
+                "disabled": false, "availableModes": ["1920x1080@60.00Hz"]
+            }]"#,
+        )
+        .unwrap();
+        let _restore = RestoreEnv(std::env::var_os("BOS_SETTINGS_DISPLAY_FIXTURE"));
+        std::env::set_var("BOS_SETTINGS_DISPLAY_FIXTURE", &path);
+
+        assert!(fixture_active());
+        assert_eq!(load()[0].name, "FIXTURE-1");
+        assert_eq!(load_live()[0].name, "FIXTURE-1");
+        assert_eq!(
+            apply(vec![monitor("eDP-1")], 5),
+            Err(FIXTURE_WRITE_REFUSAL.to_string())
+        );
+        assert_eq!(
+            status().id,
+            0,
+            "refused apply must not create pending state"
+        );
+        assert_eq!(keep(1), Err(FIXTURE_WRITE_REFUSAL.to_string()));
+        assert_eq!(revert(1), Err(FIXTURE_WRITE_REFUSAL.to_string()));
+        assert_eq!(
+            write_layout(&[monitor("eDP-1")]),
+            Err(FIXTURE_WRITE_REFUSAL.to_string())
+        );
+        let rescue = crate::display_rescue::Record {
+            id: 1,
+            pid: std::process::id(),
+            deadline_ms: 0,
+            before: vec![monitor("eDP-1")],
+        };
+        assert_eq!(
+            crate::display_rescue::restore(&rescue),
+            Err(FIXTURE_WRITE_REFUSAL.to_string())
+        );
+        revert_on_exit();
+
+        std::env::remove_var("BOS_SETTINGS_DISPLAY_FIXTURE");
+        assert!(!fixture_active());
+        assert_eq!(
+            write_layout(&[]),
+            Err("There are no displays to apply.".to_string())
+        );
+        assert_eq!(
+            keep(1),
+            Err("That display change is no longer waiting.".to_string())
+        );
+        assert_eq!(
+            revert(1),
+            Err("That display change is no longer waiting.".to_string())
+        );
+        let empty = crate::display_rescue::Record {
+            before: Vec::new(),
+            ..rescue
+        };
+        assert_eq!(
+            crate::display_rescue::restore(&empty),
+            Err("There are no displays to apply.".to_string())
+        );
+        let _ = std::fs::remove_file(path);
     }
 }
