@@ -676,7 +676,7 @@ fn main() -> anyhow::Result<()> {
             .map(|row| row.id.to_string());
         let stage_line = expected_id
             .as_deref()
-            .and_then(|id| operation_stage(&page, id));
+            .and_then(|id| operation_stage(&page, id, &action));
         let updating = stage_line.is_some();
         if is_progress_page(&page) && window.get_update_busy() {
             return;
@@ -871,7 +871,7 @@ fn is_progress_page(page: &str) -> bool {
 }
 
 /// The stage line shown while a long operation runs, by page and row id.
-fn operation_stage(page: &str, id: &str) -> Option<&'static str> {
+fn operation_stage(page: &str, id: &str, action: &str) -> Option<&'static str> {
     if is_update_page(page) {
         let known = id.starts_with("upd:bakery:")
             || matches!(
@@ -888,14 +888,14 @@ fn operation_stage(page: &str, id: &str) -> Option<&'static str> {
         return known.then_some("Working…");
     }
     if page == "restore" {
-        return Some(match id {
-            "backup-install" => "Installing restic…",
-            "backup-now" => "Backing up…",
-            "restic-preview" => "Previewing restore…",
-            "snap-create" => "Taking a snapshot…",
-            id if id.starts_with("restic-restore:") => "Restoring…",
-            id if id.starts_with("snap-restore:") => "Restoring snapshot…",
-            id if id.starts_with("snap-delete:") => "Deleting snapshot…",
+        return Some(match (id, action) {
+            ("backup-install", "action") => "Installing restic…",
+            ("backup-now", "action") => "Backing up…",
+            ("restic-actions", "action") => "Previewing restore…",
+            ("restic-actions", "confirmed") => "Restoring…",
+            ("snap-create", "action") => "Taking a snapshot…",
+            (id, "restore") if id.starts_with("snap-actions:") => "Restoring snapshot…",
+            (id, "action") if id.starts_with("snap-delete:") => "Deleting snapshot…",
             _ => return None,
         });
     }
