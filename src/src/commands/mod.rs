@@ -37,6 +37,7 @@ pub mod optional;
 pub mod packages;
 pub mod power;
 pub mod printing;
+pub mod secureboot;
 pub mod service;
 pub mod sharing;
 pub mod shell_theme;

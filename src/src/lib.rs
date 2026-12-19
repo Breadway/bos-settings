@@ -240,6 +240,8 @@ pub fn run() {
             commands::aur::search_aur,
             commands::aur::install_aur_package,
             commands::firmware::get_updatable_firmware,
+            commands::secureboot::get_secure_boot_status,
+            commands::secureboot::enable_secure_boot,
             commands::snapshots::get_snapshot_availability,
             commands::snapshots::get_snapshots,
             commands::snapshots::create_update_snapshot,

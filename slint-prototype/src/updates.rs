@@ -108,9 +108,18 @@ pub fn pacman_updates() -> Result<Vec<Pending>, String> {
     if !ok && !body.trim().is_empty() {
         return Err(body.trim().to_string());
     }
-    Ok(body
-        .lines()
+    Ok(parse_pacman_updates(&body))
+}
+
+/// Same line grammar as src/src/commands/updates.rs parse_pacman_qu:
+/// "name current -> latest", ignoring malformed lines.
+pub fn parse_pacman_updates(text: &str) -> Vec<Pending> {
+    text.lines()
         .filter_map(|line| {
+            let line = line.trim();
+            if line.is_empty() {
+                return None;
+            }
             let mut parts = line.split_whitespace();
             let name = parts.next()?.to_string();
             let current = parts.next()?.to_string();
@@ -124,7 +133,7 @@ pub fn pacman_updates() -> Result<Vec<Pending>, String> {
                 latest,
             })
         })
-        .collect())
+        .collect()
 }
 
 pub fn bakery_updates() -> Result<Vec<Pending>, String> {
@@ -132,34 +141,67 @@ pub fn bakery_updates() -> Result<Vec<Pending>, String> {
     if !ok {
         return Err(body.trim().to_string());
     }
-    let plain = strip_ansi(&body);
-    Ok(plain
-        .lines()
-        .filter_map(|line| {
-            let line = line.trim();
-            let marker = line.find(" -> ")?;
-            let before = line[..marker].trim();
-            let latest = line[marker + 4..]
-                .split_whitespace()
-                .next()
-                .unwrap_or("")
-                .to_string();
-            let name = before
-                .split_whitespace()
-                .last()
-                .unwrap_or("")
-                .trim_start_matches('+')
-                .to_string();
-            if name.is_empty() {
-                return None;
+    Ok(parse_bakery_updates(&body))
+}
+
+fn parse_would_update(line: &str) -> Option<Pending> {
+    // "dry-run: would update bakery to 0.7.3-dev.…"
+    // "Would update  bakery  0.7.3-dev.…"
+    let lower = line.to_ascii_lowercase();
+    let index = lower.find("would update")?;
+    let rest = line[index + "would update".len()..].trim();
+    let rest = rest.strip_prefix(':').unwrap_or(rest).trim();
+    let rest = rest.strip_prefix("to ").unwrap_or(rest);
+    let mut parts = rest.split_whitespace();
+    let name = parts.next()?.to_string();
+    let mut latest = parts.next().unwrap_or("").to_string();
+    if latest.eq_ignore_ascii_case("to") {
+        latest = parts.next().unwrap_or("").to_string();
+    }
+    if name.is_empty() {
+        return None;
+    }
+    Some(Pending {
+        name,
+        current: String::new(),
+        latest,
+    })
+}
+
+fn parse_updating_arrow(line: &str) -> Option<Pending> {
+    // "updating bakery 0.7.2 → 0.7.3"
+    let line = line.strip_prefix("updating ")?;
+    let (name, rest) = line.split_once(' ')?;
+    let (current, latest) = rest.split_once('→')?;
+    Some(Pending {
+        name: name.trim().to_string(),
+        current: current.trim().to_string(),
+        latest: latest.trim().to_string(),
+    })
+}
+
+/// Same grammar and name deduplication as src/src/commands/updates.rs
+/// parse_bakery_outdated. bakery has no `outdated` subcommand; its dry-run
+/// preview is the source of both the Updates page rows and the Home count.
+pub fn parse_bakery_updates(text: &str) -> Vec<Pending> {
+    let text = strip_ansi(text);
+    let mut out = Vec::new();
+    for raw in text.lines() {
+        let line = raw.trim();
+        if let Some(pkg) = parse_would_update(line).or_else(|| parse_updating_arrow(line)) {
+            if !out.iter().any(|p: &Pending| p.name == pkg.name) {
+                out.push(pkg);
             }
-            Some(Pending {
-                name,
-                current: before.to_string(),
-                latest,
-            })
-        })
-        .collect())
+        }
+    }
+    out
+}
+
+/// Package updates only: system packages plus bread apps. Firmware devices
+/// are listed separately and never enter this count, matching
+/// get_updates_status and frontend updateCounts.
+pub fn package_total(pacman: &[Pending], bakery: &[Pending]) -> usize {
+    pacman.len() + bakery.len()
 }
 
 // The escaping strip lives in util; a second copy here could drift from it.
@@ -237,7 +279,7 @@ pub struct Outcome {
 }
 
 /// Drain both streams while the command runs so a busy pipe cannot stall it.
-fn run_captured(program: &str, args: &[&str]) -> Result<Outcome, String> {
+pub(crate) fn run_captured(program: &str, args: &[&str]) -> Result<Outcome, String> {
     let mut child = Command::new(program)
         .args(args)
         .stdin(Stdio::null())
@@ -459,21 +501,47 @@ mod tests {
     use super::*;
 
     #[test]
-    fn pacman_lines_are_parsed() {
-        let body = "linux 6.10.1-1 -> 6.10.2-1\nvim 9.1-1 -> 9.1-2\n";
-        let updates: Vec<Pending> = body
-            .lines()
-            .filter_map(|line| {
-                let mut parts = line.split_whitespace();
-                Some(Pending {
-                    name: parts.next()?.into(),
-                    current: parts.next()?.into(),
-                    latest: parts.nth(1)?.into(),
-                })
-            })
-            .collect();
-        assert_eq!(updates[0].name, "linux");
-        assert_eq!(updates[1].latest, "9.1-2");
+    fn update_count_matches_svelte_semantics_on_fixture_lists() {
+        let pacman = "\
+linux 6.15.1-1 -> 6.15.2-1
+bos-settings 0.8.0-1 -> 0.8.1-1 [ignored]
+malformed line without arrow
+vim 9.1-1 -> 9.1-2
+";
+        let bakery = "\
+  · breadbar is already at 0.3.2
+updating bakery 0.7.2-dev.1 → 0.7.3-dev.2
+  dry-run: would update bakery to 0.7.3-dev.2
+Would update  breadcast  1.2.3
+Would update  breadcast  1.2.3
+1 updated, 14 already up to date
+";
+        let system = parse_pacman_updates(pacman);
+        let bread = parse_bakery_updates(bakery);
+        assert_eq!(system.len(), 3, "malformed pacman lines are skipped");
+        assert_eq!(system[0].name, "linux");
+        assert_eq!(system[0].latest, "6.15.2-1");
+        assert_eq!(system[1].name, "bos-settings");
+        assert_eq!(system[2].name, "vim");
+        assert_eq!(bread.len(), 2, "bakery names are deduplicated");
+        assert_eq!(bread[0].name, "bakery");
+        assert_eq!(bread[0].latest, "0.7.3-dev.2");
+        assert_eq!(bread[1].name, "breadcast");
+        assert_eq!(bread[1].latest, "1.2.3");
+        // Home's count is pacman + bakery only; firmware is not a package update.
+        assert_eq!(package_total(&system, &bread), 5);
+        // A failed check contributes an empty list, as get_updates_status does.
+        assert_eq!(package_total(&[], &bread), 2);
+        assert_eq!(package_total(&system, &[]), 3);
+    }
+
+    #[test]
+    fn single_arrow_bakery_output_still_counts() {
+        let bakery = "  version      0.5.9 → 0.5.10\nWould update  egress  0.5.10\n";
+        let bread = parse_bakery_updates(bakery);
+        assert_eq!(bread.len(), 1);
+        assert_eq!(bread[0].name, "egress");
+        assert_eq!(bread[0].latest, "0.5.10");
     }
 
     #[test]

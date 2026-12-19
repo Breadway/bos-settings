@@ -10,6 +10,19 @@ export interface FirewallFailure {
 	message: string;
 }
 
+/** True when a privileged command failed because the polkit prompt was dismissed or cancelled. */
+export function isPolkitCancelled(raw: string): boolean {
+	const s = String(raw ?? "").toLowerCase();
+	return (
+		s.includes("request dismissed") ||
+		s.includes("dismissed") ||
+		s.includes("not authorized") ||
+		(s.includes("authentication") && (s.includes("cancel") || s.includes("dismiss"))) ||
+		s.includes("cancelled") ||
+		s.includes("canceled")
+	);
+}
+
 /**
  * Turn a failed privileged check into plain language. A dismissed polkit
  * prompt is not an error the user needs to read raw; it is simply "not
@@ -17,15 +30,7 @@ export interface FirewallFailure {
  */
 export function firewallCheckFailure(raw: string): FirewallFailure {
 	const text = String(raw ?? "");
-	const s = text.toLowerCase();
-	const declined =
-		s.includes("request dismissed") ||
-		s.includes("dismissed") ||
-		s.includes("not authorized") ||
-		(s.includes("authentication") && (s.includes("cancel") || s.includes("dismiss"))) ||
-		s.includes("cancelled") ||
-		s.includes("canceled");
-	if (declined) {
+	if (isPolkitCancelled(text)) {
 		return {
 			declined: true,
 			message: "Firewall status not checked. You cancelled the password request.",
