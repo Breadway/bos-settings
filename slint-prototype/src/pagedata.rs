@@ -2300,15 +2300,39 @@ fn pactl_description(kind: &str, name: &str) -> Option<String> {
 }
 
 fn sound() -> Page {
+    sound_page(
+        crate::sound::devices("sinks"),
+        crate::sound::default_device("sinks"),
+        crate::sound::devices("sources"),
+        crate::sound::default_device("sources"),
+        crate::sound::streams(),
+        disclosure_open("hidden:sinks", false),
+        disclosure_open("hidden:sources", false),
+    )
+}
+
+/// Builds the Sound page from the PipeWire snapshot. Kept separate from the
+/// pactl reads so fixture tests can pin the svelte Sound.svelte layout.
+#[allow(clippy::too_many_arguments)]
+fn sound_page(
+    sinks: Vec<crate::sound::Device>,
+    default_sink: Option<String>,
+    sources: Vec<crate::sound::Device>,
+    default_source: Option<String>,
+    streams: Vec<crate::sound::AppStream>,
+    sinks_open: bool,
+    sources_open: bool,
+) -> Page {
     let mut p = page(
         "sound",
         "Devices",
         "Sound",
         "Where sound goes, what it picks up, and how loud each app is.",
     );
-    for (kind, title) in [("sinks", "Output"), ("sources", "Input")] {
-        let devices = crate::sound::devices(kind);
-        let default = crate::sound::default_device(kind);
+    for (kind, title, devices, default, open) in [
+        ("sinks", "Output", sinks, default_sink, sinks_open),
+        ("sources", "Input", sources, default_source, sources_open),
+    ] {
         if devices.is_empty() {
             p = p.rows(
                 title,
@@ -2330,41 +2354,42 @@ fn sound() -> Page {
             .iter()
             .position(|device| default.as_deref() == Some(device.name.as_str()))
             .unwrap_or(0);
+        let mut visible = 0;
         let mut hidden = Vec::new();
         for (index, device) in devices.iter().enumerate() {
             let in_use = index == selected;
-            let (name, location) = sound_friendly(device, kind);
-            let icon = match location.as_str() {
-                "Bluetooth" => "bluetooth",
-                "Screen" => "monitor",
-                _ if kind == "sources" => "mic",
-                _ => "volume",
+            let (name, location, icon) = sound_friendly(device, kind);
+            let is_hidden = device.virtual_device && !in_use;
+            let cell = if is_hidden {
+                hidden.len() as i32
+            } else {
+                visible
             };
             let row = Row {
-                kind: "pick".into(),
+                kind: if is_hidden { "hidden-pick" } else { "pick" }.into(),
                 id: format!("pick:{kind}:{}", device.name),
                 label: name,
                 hint: format!("{location}{}", if in_use { " · in use" } else { "" }),
                 icon: crate::icons::commands(icon).into(),
                 checked: in_use,
+                selected: cell,
                 ..Row::default()
             };
-            // Same rule as the shipping page: monitor and loopback devices
-            // stay behind a disclosure unless one of them is in use.
-            if device.virtual_device && !in_use {
+            if is_hidden {
                 hidden.push(row);
             } else {
+                visible += 1;
                 block.rows.push(row);
             }
         }
         if !hidden.is_empty() {
             let id = format!("hidden:{kind}");
-            let open = disclosure_open(&id, false);
             block.rows.push(Row {
                 kind: "disclosure".into(),
                 id: id.clone(),
                 label: format!("Monitor and loopback devices ({})", hidden.len()),
                 action: if open { "Hide" } else { "Show" }.into(),
+                checked: open,
                 ..Row::default()
             });
             if open {
@@ -2372,11 +2397,17 @@ fn sound() -> Page {
             }
         }
         if let Some(current) = devices.get(selected) {
+            let icon = if current.mute {
+                "volume-x"
+            } else if kind == "sources" {
+                "mic"
+            } else {
+                "volume"
+            };
             block.rows.push(Row {
                 kind: "volume".into(),
                 id: format!("vol:{kind}"),
-                icon: crate::icons::commands(if kind == "sources" { "mic" } else { "volume" })
-                    .into(),
+                icon: crate::icons::commands(icon).into(),
                 value: if current.mute {
                     "Muted".into()
                 } else {
@@ -2391,8 +2422,8 @@ fn sound() -> Page {
         }
         p = p.push(block);
     }
-    let streams = crate::sound::streams();
     let mut apps = group("Apps");
+    apps.tag = "sound".into();
     apps.hint = if streams.is_empty() {
         "Apps that play sound show up here.".into()
     } else {
@@ -2404,7 +2435,6 @@ fn sound() -> Page {
             id: format!("stream:{}", stream.index),
             label: stream.app.clone(),
             hint: stream.title.clone(),
-            icon: crate::icons::commands("volume").into(),
             value: format!("{}%", stream.percent),
             amount: stream.percent as f32,
             min: 0.0,
@@ -2414,7 +2444,7 @@ fn sound() -> Page {
         });
     }
     apps.rows.push(Row {
-        kind: "leftbutton".into(),
+        kind: "sound-button".into(),
         id: "mixer".into(),
         action: "Open full mixer".into(),
         ..Row::default()
@@ -2422,9 +2452,10 @@ fn sound() -> Page {
     p.push(apps)
 }
 
-/// The shipping page's short device names: "Ryzen HD Audio Controller
-/// Speaker" becomes "Speakers · Built-in".
-fn sound_friendly(device: &crate::sound::Device, _kind: &str) -> (String, String) {
+/// The shipping page's short device names and icons from
+/// frontend/src/lib/views/Sound.svelte's `friendly()`: kind, description and
+/// Bluetooth name determine the name, where it lives, and the lucide glyph.
+fn sound_friendly(device: &crate::sound::Device, kind: &str) -> (String, String, &'static str) {
     fn is(pattern: &str, text: &str) -> bool {
         regex::Regex::new(pattern)
             .map(|regex| regex.is_match(text))
@@ -2443,14 +2474,19 @@ fn sound_friendly(device: &crate::sound::Device, _kind: &str) -> (String, String
     ) && !bluetooth
         && !screen;
     let mut name = desc.clone();
-    if bluetooth || screen {
-        if screen {
-            name = regex::Regex::new(r"(?i)^.*?(HDMI|DisplayPort)")
-                .map(|regex| regex.replace(&desc, "$1").to_string())
-                .unwrap_or(desc.clone());
+    let mut icon = if kind == "sinks" { "speaker" } else { "mic" };
+    if bluetooth {
+        if kind == "sinks" {
+            icon = "headphones";
         }
+    } else if screen {
+        name = regex::Regex::new(r"(?i)^.*?(HDMI|DisplayPort)")
+            .map(|regex| regex.replace(&desc, "$1").to_string())
+            .unwrap_or(desc.clone());
+        icon = "monitor";
     } else if is(r"(?i)headphone", &desc) {
         name = "Headphones".into();
+        icon = "headphones";
     } else if is(r"(?i)speaker", &desc) {
         name = "Speakers".into();
     } else if is(r"(?i)digital microphone", &desc) {
@@ -2469,7 +2505,7 @@ fn sound_friendly(device: &crate::sound::Device, _kind: &str) -> (String, String
     } else {
         "External"
     };
-    (name, location.into())
+    (name, location.into(), icon)
 }
 
 fn sound_action(id: &str, action: &str, checked: bool) -> Result<(), String> {
@@ -10165,7 +10201,7 @@ pub fn spec_blocks(blocks: Vec<Block>) -> Vec<crate::SpecBlock> {
     blocks
         .into_iter()
         .map(|block| {
-            let title: slint::SharedString = if block.kind == "group" {
+            let title: slint::SharedString = if block.kind == "group" || block.kind == "picks" {
                 block.title.to_uppercase().into()
             } else {
                 block.title.into()
@@ -11373,6 +11409,586 @@ mod action_tests {
             );
         }
         assert!(planned_block("network", true, "toggle").is_some());
+    }
+}
+
+#[cfg(test)]
+mod sound_tests {
+    //! Fixture checks against the svelte Sound view source:
+    //! frontend/src/lib/views/Sound.svelte:25-39 (friendly name/where/Icon),
+    //! :80 (Output/Input titles), :151-156 (device card), :158-191
+    //! (sectionCard: empty state, .devgrid.picks, disclosure, .vol),
+    //! :192-212 (ViewScaffold and Apps group), :214-226 (Sound.svelte
+    //! styles); frontend/src/lib/components/Group.svelte:34-63 (uppercase
+    //! title, padding), Row.svelte:28-63 (.field-row/.control), and
+    //! frontend/src/lib/styles/app.css:160-168 (.devgrid/.dev-card/.ico).
+
+    use crate::icons::commands;
+    use crate::sound::{AppStream, Device};
+
+    fn device(
+        name: &str,
+        description: &str,
+        mute: bool,
+        percent: u32,
+        virtual_device: bool,
+    ) -> Device {
+        Device {
+            name: name.into(),
+            description: description.into(),
+            mute,
+            percent,
+            virtual_device,
+        }
+    }
+
+    fn stream(index: u32, app: &str, title: &str, mute: bool, percent: u32) -> AppStream {
+        AppStream {
+            index,
+            app: app.into(),
+            title: title.into(),
+            mute,
+            percent,
+        }
+    }
+
+    struct Fixtures {
+        sinks: Vec<Device>,
+        default_sink: Option<String>,
+        sources: Vec<Device>,
+        default_source: Option<String>,
+        streams: Vec<AppStream>,
+    }
+
+    fn fixture_devices() -> Fixtures {
+        let sinks = vec![
+            device("alsa_output.all_buds", "All Buds", false, 53, false),
+            device(
+                "alsa_output.pci-0000_00_1f.3.analog-stereo",
+                "Ryzen HD Audio Controller Speaker",
+                false,
+                100,
+                false,
+            ),
+            device(
+                "alsa_output.usb-dell-dock",
+                "Dell Universal Dock D6000 Digital Stereo (IEC958)",
+                false,
+                100,
+                false,
+            ),
+            device(
+                "bluez_output.CMF_Buds_Pro_2.1",
+                "CMF Buds Pro 2",
+                false,
+                53,
+                false,
+            ),
+            device("alsa_output.monitor", "Monitor of Output", false, 100, true),
+        ];
+        let sources = vec![
+            device(
+                "alsa_input.usb-jarvis",
+                "Jarvis Microphone (DC blocked)",
+                false,
+                94,
+                false,
+            ),
+            device(
+                "alsa_input.headset",
+                "Headset jack microphone Analog",
+                false,
+                100,
+                false,
+            ),
+            device(
+                "alsa_input.digital",
+                "Digital Microphone",
+                false,
+                100,
+                false,
+            ),
+            device(
+                "alsa_input.usb-dell-dock",
+                "Dell Universal Dock D6000 Digital Stereo (IEC958)",
+                false,
+                100,
+                false,
+            ),
+            device(
+                "alsa_input.loopback",
+                "Loopback of Output",
+                false,
+                100,
+                true,
+            ),
+            device("alsa_input.null", "Null Input", false, 100, true),
+        ];
+        let streams = vec![stream(42, "equibop", "Playback", false, 100)];
+        Fixtures {
+            sinks,
+            default_sink: Some("bluez_output.CMF_Buds_Pro_2.1".into()),
+            sources,
+            default_source: Some("alsa_input.usb-jarvis".into()),
+            streams,
+        }
+    }
+
+    fn pick_rows(block: &super::Block) -> Vec<&super::Row> {
+        block
+            .rows
+            .iter()
+            .filter(|row| row.kind == "pick" || row.kind == "hidden-pick")
+            .collect()
+    }
+
+    #[test]
+    fn sound_page_matches_the_svelte_device_cards_and_volume_rows() {
+        let f = fixture_devices();
+        let page = super::sound_page(
+            f.sinks,
+            f.default_sink,
+            f.sources,
+            f.default_source,
+            f.streams,
+            false,
+            false,
+        );
+        assert_eq!(page.id, "sound");
+        assert_eq!(page.crumb, "Devices");
+        assert_eq!(page.title, "Sound");
+        assert_eq!(
+            page.lede,
+            "Where sound goes, what it picks up, and how loud each app is."
+        );
+
+        // Group.svelte:47 uppercases `.title`; spec_blocks applies that to
+        // every group-style card, including Sound's picks sections.
+        let rendered = super::spec_blocks(page.blocks.clone());
+        assert_eq!(
+            rendered
+                .iter()
+                .map(|block| block.title.to_string())
+                .collect::<Vec<_>>(),
+            vec!["OUTPUT", "INPUT", "APPS"]
+        );
+        assert_eq!(
+            page.blocks
+                .iter()
+                .map(|block| block.title.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Output", "Input", "Apps"]
+        );
+
+        let output = &page.blocks[0];
+        assert_eq!(output.kind, "picks");
+        // Sound.svelte:163-167 .devgrid.picks plus the 4px icon rule at
+        // Sound.svelte:25-39. Expectation table: (label, hint, icon key,
+        // in use, grid cell).
+        let out_table = [
+            (
+                "alsa_output.all_buds",
+                "All Buds",
+                "External",
+                "speaker",
+                false,
+                0,
+            ),
+            (
+                "alsa_output.pci-0000_00_1f.3.analog-stereo",
+                "Speakers",
+                "Built-in",
+                "speaker",
+                false,
+                1,
+            ),
+            (
+                "alsa_output.usb-dell-dock",
+                "Dell Universal Dock D6000 Digital Stereo (IEC958)",
+                "External",
+                "speaker",
+                false,
+                2,
+            ),
+            (
+                "bluez_output.CMF_Buds_Pro_2.1",
+                "CMF Buds Pro 2",
+                "Bluetooth · in use",
+                "headphones",
+                true,
+                3,
+            ),
+        ];
+        let out_picks = pick_rows(output);
+        assert_eq!(out_picks.len(), out_table.len());
+        for (row, (id, label, hint, icon, in_use, cell)) in out_picks.iter().zip(out_table.iter()) {
+            assert_eq!(row.kind, "pick", "svelte Sound.svelte:164 visible grid");
+            assert_eq!(row.id, format!("pick:sinks:{id}"));
+            assert_eq!(row.label.as_str(), *label);
+            assert_eq!(row.hint.as_str(), *hint);
+            assert_eq!(row.icon.as_str(), commands(icon));
+            assert_eq!(row.checked, *in_use);
+            assert_eq!(row.selected, *cell);
+        }
+        assert_eq!(
+            output
+                .rows
+                .iter()
+                .map(|row| row.kind.as_str())
+                .collect::<Vec<_>>(),
+            vec!["pick", "pick", "pick", "pick", "disclosure", "volume"]
+        );
+        let disclosure = &output.rows[4];
+        // Sound.svelte:168-176: hidden virtual/loopback devices stay behind
+        // the disclosure closed by default.
+        assert_eq!(disclosure.label, "Monitor and loopback devices (1)");
+        assert_eq!(disclosure.action, "Show");
+        let volume = &output.rows[5];
+        // Sound.svelte:177-188: current selected device volume, Volume2 icon
+        // for an unmuted sink, percent text and 0..150 range.
+        assert_eq!(volume.id, "vol:sinks");
+        assert_eq!(volume.icon.as_str(), commands("volume"));
+        assert_eq!(volume.value, "53%");
+        assert_eq!(volume.amount, 53.0);
+        assert_eq!((volume.min, volume.max), (0.0, 150.0));
+        assert_eq!(volume.action, "Mute");
+
+        let input = &page.blocks[1];
+        assert_eq!(input.kind, "picks");
+        let in_table = [
+            (
+                "alsa_input.usb-jarvis",
+                "Jarvis Microphone (DC blocked)",
+                "External · in use",
+                "mic",
+                true,
+                0,
+            ),
+            (
+                "alsa_input.headset",
+                "Headset jack microphone",
+                "Built-in",
+                "mic",
+                false,
+                1,
+            ),
+            (
+                "alsa_input.digital",
+                "Microphone",
+                "Built-in",
+                "mic",
+                false,
+                2,
+            ),
+            (
+                "alsa_input.usb-dell-dock",
+                "Dell Universal Dock D6000 Digital Stereo (IEC958)",
+                "External",
+                "mic",
+                false,
+                3,
+            ),
+        ];
+        let in_picks = pick_rows(input);
+        assert_eq!(in_picks.len(), in_table.len());
+        for (row, (id, label, hint, icon, in_use, cell)) in in_picks.iter().zip(in_table.iter()) {
+            assert_eq!(row.kind, "pick");
+            assert_eq!(row.id, format!("pick:sources:{id}"));
+            assert_eq!(row.label.as_str(), *label);
+            assert_eq!(row.hint.as_str(), *hint);
+            assert_eq!(row.icon.as_str(), commands(icon));
+            assert_eq!(row.checked, *in_use);
+            assert_eq!(row.selected, *cell);
+        }
+        assert_eq!(
+            input
+                .rows
+                .iter()
+                .map(|row| row.kind.as_str())
+                .collect::<Vec<_>>(),
+            vec!["pick", "pick", "pick", "pick", "disclosure", "volume"]
+        );
+        let disclosure = &input.rows[4];
+        assert_eq!(disclosure.label, "Monitor and loopback devices (2)");
+        assert_eq!(disclosure.action, "Show");
+        let volume = &input.rows[5];
+        // Sound.svelte:181: unmuted source volume button uses the Mic glyph.
+        assert_eq!(volume.icon.as_str(), commands("mic"));
+        assert_eq!(volume.value, "94%");
+        assert_eq!(volume.amount, 94.0);
+        assert_eq!(volume.action, "Mute");
+
+        let apps = &page.blocks[2];
+        assert_eq!(apps.kind, "group");
+        assert_eq!(apps.title, "Apps");
+        // Sound.svelte:200: hint changes when an app stream exists.
+        assert_eq!(
+            apps.hint,
+            "Volume for each app that is playing sound right now."
+        );
+        assert_eq!(
+            apps.rows
+                .iter()
+                .map(|row| row.kind.as_str())
+                .collect::<Vec<_>>(),
+            vec!["volume", "sound-button"]
+        );
+        let app = &apps.rows[0];
+        assert_eq!(app.id, "stream:42");
+        assert_eq!(app.label, "equibop");
+        assert_eq!(app.hint, "Playback");
+        assert_eq!(app.value, "100%");
+        assert_eq!(app.amount, 100.0);
+        assert_eq!((app.min, app.max), (0.0, 150.0));
+        assert_eq!(app.action, "Mute");
+        // Sound.svelte:203: button text is Mute/Muted.
+        assert_eq!(apps.rows[1].id, "mixer");
+        assert_eq!(apps.rows[1].action, "Open full mixer");
+    }
+
+    #[test]
+    fn sound_page_hidden_picks_move_under_the_open_disclosure() {
+        let f = fixture_devices();
+        let open = super::sound_page(
+            f.sinks,
+            f.default_sink,
+            f.sources,
+            f.default_source,
+            f.streams,
+            true,
+            true,
+        );
+        let output = &open.blocks[0];
+        let kinds = output
+            .rows
+            .iter()
+            .map(|row| row.kind.as_str())
+            .collect::<Vec<_>>();
+        // Sound.svelte:168-175 renders a second .devgrid.picks with the
+        // hidden devices inside <details> once opened.
+        assert_eq!(
+            kinds,
+            vec![
+                "pick",
+                "pick",
+                "pick",
+                "pick",
+                "disclosure",
+                "hidden-pick",
+                "volume"
+            ]
+        );
+        let disclosure = &output.rows[4];
+        assert_eq!(disclosure.action, "Hide");
+        assert!(disclosure.checked);
+        let hidden = &output.rows[5];
+        assert_eq!(hidden.id, "pick:sinks:alsa_output.monitor");
+        assert_eq!(hidden.label, "Monitor of Output");
+        assert_eq!(hidden.hint, "Virtual");
+        assert_eq!(hidden.icon.as_str(), commands("speaker"));
+        assert!(!hidden.checked);
+        assert_eq!(hidden.selected, 0);
+
+        let input = &open.blocks[1];
+        let hidden_inputs: Vec<_> = input
+            .rows
+            .iter()
+            .filter(|row| row.kind == "hidden-pick")
+            .collect();
+        assert_eq!(hidden_inputs.len(), 2);
+        assert_eq!(hidden_inputs[0].label, "Loopback of Output");
+        assert_eq!(hidden_inputs[1].label, "Null Input");
+        assert_eq!(hidden_inputs[0].selected, 0);
+        assert_eq!(hidden_inputs[1].selected, 1);
+        assert_eq!(hidden_inputs[0].icon.as_str(), commands("mic"));
+        assert_eq!(
+            input
+                .rows
+                .iter()
+                .map(|row| row.kind.as_str())
+                .collect::<Vec<_>>(),
+            vec![
+                "pick",
+                "pick",
+                "pick",
+                "pick",
+                "disclosure",
+                "hidden-pick",
+                "hidden-pick",
+                "volume"
+            ]
+        );
+
+        // A virtual device that is currently selected stays in the main grid
+        // (Sound.svelte:120 shown()).
+        let selected_virtual = super::sound_page(
+            vec![
+                device("bluez_output.CMF", "CMF Buds Pro 2", false, 50, false),
+                device(
+                    "alsa_output.loopback",
+                    "Loopback of Output",
+                    false,
+                    100,
+                    true,
+                ),
+            ],
+            Some("alsa_output.loopback".into()),
+            vec![],
+            None,
+            vec![],
+            false,
+            false,
+        );
+        let picks = pick_rows(&selected_virtual.blocks[0]);
+        assert_eq!(picks.len(), 2);
+        assert_eq!(picks[0].kind, "pick");
+        assert_eq!(picks[1].kind, "pick");
+        assert_eq!(picks[1].label, "Loopback of Output");
+        assert_eq!(picks[1].hint, "Virtual · in use");
+        assert!(picks[1].checked);
+    }
+
+    #[test]
+    fn sound_friendly_matches_svelte_kind_icon_and_name_rules() {
+        // Sound.svelte:25-39 friendly() table.
+        let cases = [
+            (
+                device("bluez_output.buds", "CMF Buds Pro 2", true, 75, false),
+                "sinks",
+                "CMF Buds Pro 2",
+                "Bluetooth",
+                "headphones",
+            ),
+            (
+                device("bluez_input.buds", "CMF Buds Pro 2", false, 50, false),
+                "sources",
+                "CMF Buds Pro 2",
+                "Bluetooth",
+                "mic",
+            ),
+            (
+                device(
+                    "alsa_output.hdmi",
+                    "Built-in Audio HDMI 0",
+                    false,
+                    100,
+                    false,
+                ),
+                "sinks",
+                "HDMI 0",
+                "Screen",
+                "monitor",
+            ),
+            (
+                device("alsa_input.hdmi", "DisplayPort Input", false, 100, false),
+                "sources",
+                "DisplayPort Input",
+                "Screen",
+                "monitor",
+            ),
+            (
+                device("alsa_output.usb", "USB Headphones", false, 100, false),
+                "sinks",
+                "Headphones",
+                "External",
+                "headphones",
+            ),
+            (
+                device("alsa_output.dac", "External DAC", false, 100, false),
+                "sinks",
+                "External DAC",
+                "External",
+                "speaker",
+            ),
+            (
+                device(
+                    "alsa_input.analog",
+                    "Analog Headphones Mic",
+                    false,
+                    100,
+                    false,
+                ),
+                "sources",
+                "Headphones",
+                "Built-in",
+                "headphones",
+            ),
+        ];
+        for (device, kind, name, location, icon) in cases {
+            let (got_name, got_location, got_icon) = super::sound_friendly(&device, kind);
+            assert_eq!(
+                (got_name.as_str(), got_location.as_str(), got_icon),
+                (name, location, icon),
+                "device {} ({kind})",
+                device.name
+            );
+        }
+    }
+
+    #[test]
+    fn sound_page_muted_volume_and_stream_rows_use_muted_states() {
+        let page = super::sound_page(
+            vec![device("alsa_output.speakers", "Speakers", true, 0, false)],
+            None,
+            vec![],
+            None,
+            vec![stream(7, "equibop", "Playback", true, 100)],
+            false,
+            false,
+        );
+        let output = &page.blocks[0];
+        let volume = output.rows.last().expect("volume row");
+        // Sound.svelte:181-186: muted sink uses VolumeX and "Muted".
+        assert_eq!(volume.icon.as_str(), commands("volume-x"));
+        assert_eq!(volume.value, "Muted");
+        assert_eq!(volume.action, "Unmute");
+        assert_eq!(volume.amount, 0.0);
+        assert_eq!(volume.min, 0.0);
+        assert_eq!(volume.max, 150.0);
+
+        // Sound.svelte:203: muted stream button reads "Muted".
+        let apps = &page.blocks[2];
+        assert_eq!(apps.rows[0].action, "Muted");
+        assert_eq!(apps.rows[0].value, "100%");
+
+        // Empty section branch: Sound.svelte:160-162 renders only the muted
+        // "No devices found." paragraph (no slider or disclosure).
+        let input = &page.blocks[1];
+        assert_eq!(input.kind, "group");
+        assert_eq!(input.rows.len(), 1);
+        assert_eq!(input.rows[0].kind, "hint");
+        assert_eq!(input.rows[0].label, "No devices found.");
+    }
+
+    #[test]
+    fn sound_page_empty_state_matches_svelte() {
+        let page = super::sound_page(vec![], None, vec![], None, vec![], false, false);
+        assert_eq!(page.blocks.len(), 3);
+        for (index, title) in ["Output", "Input"].into_iter().enumerate() {
+            let block = &page.blocks[index];
+            assert_eq!(block.kind, "group");
+            assert_eq!(block.title, title);
+            assert_eq!(block.rows.len(), 1);
+            assert_eq!(block.rows[0].label, "No devices found.");
+        }
+        // Apps empty hint from Sound.svelte:200; the action stays put.
+        let apps = &page.blocks[2];
+        assert_eq!(apps.hint, "Apps that play sound show up here.");
+        assert_eq!(
+            apps.rows
+                .iter()
+                .map(|row| (row.kind.as_str(), row.action.as_str()))
+                .collect::<Vec<_>>(),
+            vec![("sound-button", "Open full mixer")]
+        );
+        let rendered = super::spec_blocks(page.blocks);
+        assert_eq!(
+            rendered
+                .iter()
+                .map(|block| block.title.to_string())
+                .collect::<Vec<_>>(),
+            vec!["OUTPUT", "INPUT", "APPS"]
+        );
     }
 }
 
