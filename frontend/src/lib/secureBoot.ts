@@ -1,3 +1,5 @@
+import { isPolkitCancelled } from "./firewallCheck.ts";
+
 /** Secure Boot state from bos-secureboot-enable --status and secureboot-hint.json. */
 export interface SecureBootStatus {
 	state: string;
@@ -50,6 +52,30 @@ export function secureBootMessage(status: SecureBootStatus): string {
 export function secureBootNote(status: SecureBootStatus): string {
 	if (status.source !== "hint" || status.state === "signing-failed") return "";
 	return status.hint_message || "";
+}
+
+export interface SecureBootFailure {
+	declined: boolean;
+	message: string;
+}
+
+/**
+ * Turn a failed Enable Secure Boot run into plain language. A dismissed
+ * polkit prompt is the user cancelling the password request; anything else
+ * keeps the helper's output so the reason is visible in the alert.
+ */
+export function secureBootEnableFailure(raw: string): SecureBootFailure {
+	const text = String(raw ?? "");
+	if (isPolkitCancelled(text)) {
+		return {
+			declined: true,
+			message: "Secure Boot was not enabled. You cancelled the password request.",
+		};
+	}
+	return {
+		declined: false,
+		message: text.trim() || "Secure Boot was not enabled. The helper didn't report a reason.",
+	};
 }
 
 export function fallbackSecureBootStatus(error: string): SecureBootStatus {

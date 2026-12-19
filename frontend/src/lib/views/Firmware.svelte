@@ -9,8 +9,10 @@
 		OFF_GUIDANCE_STEPS,
 		canEnableSecureBoot,
 		fallbackSecureBootStatus,
+		secureBootEnableFailure,
 		secureBootMessage,
 		secureBootNote,
+		type SecureBootFailure,
 		type SecureBootStatus,
 	} from "$lib/secureBoot";
 
@@ -25,6 +27,7 @@
 	let log = $state<string[]>([]);
 	let busy = $state(false);
 	let secureBusy = $state(false);
+	let secureFailure = $state<SecureBootFailure | null>(null);
 	let canEnable = $derived(secureBoot ? canEnableSecureBoot(secureBoot.state) : false);
 
 	async function refresh() {
@@ -67,11 +70,20 @@
 	async function enableSecureBoot() {
 		if (!secureBoot || !canEnableSecureBoot(secureBoot.state)) return;
 		log = [];
+		secureFailure = null;
 		secureBusy = true;
+		const output: string[] = [];
 		try {
-			await runStreamed("enable_secure_boot", {}, appendLine);
+			const ok = await runStreamed("enable_secure_boot", {}, (line) => {
+				output.push(line);
+				appendLine(line);
+			});
+			if (!ok) secureFailure = secureBootEnableFailure(output.join("\n"));
 		} catch (e) {
-			log = [...log, `${e}`];
+			const detail = `${e}`;
+			output.push(detail);
+			log = [...log, detail];
+			secureFailure = secureBootEnableFailure(detail);
 		} finally {
 			secureBusy = false;
 			await refreshSecureBoot();
@@ -117,6 +129,7 @@
 			{/if}
 			{#if secureBootNote(secureBoot)}<p class="muted">{secureBootNote(secureBoot)}</p>{/if}
 			{#if secureBoot.state === "unknown" && secureBoot.error}<p class="muted">Could not check Secure Boot: {secureBoot.error}</p>{/if}
+			{#if secureFailure}<p class="muted bad" role="alert">{secureFailure.message}</p>{/if}
 			<div class="foot">
 				<button class="btn small primary" disabled={!canEnable || busy || secureBusy} onclick={enableSecureBoot}>Enable Secure Boot</button>
 			</div>
@@ -126,6 +139,7 @@
 
 <style>
 	.muted { color:var(--muted); font-size:12.5px; margin:4px 2px 8px; }
+	.bad { color:var(--red); }
 	.steps { color:var(--muted); font-size:12.5px; margin:4px 2px 8px; padding-left:20px; }
 	.steps li { margin-bottom:4px; }
 	.foot { display:flex; gap:8px; flex-wrap:wrap; padding:6px 0 10px; }

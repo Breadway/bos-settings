@@ -3,6 +3,7 @@ import {
 	OFF_GUIDANCE_STEPS,
 	canEnableSecureBoot,
 	fallbackSecureBootStatus,
+	secureBootEnableFailure,
 	secureBootMessage,
 	secureBootNote,
 } from "./secureBoot.ts";
@@ -68,4 +69,30 @@ assert.equal(fallback.state, "unknown");
 assert.equal(fallback.can_enable, false);
 assert.equal(fallback.error, "pkexec missing");
 
-console.log("secureBoot: state text, guidance, hint note and button enablement are mapped");
+// Enable failures must be visible in the Secure Boot group, with a dismissed
+// polkit prompt reading as a cancelled password request rather than raw stderr.
+for (const raw of [
+	"Error executing command as another user: Request dismissed",
+	"Not authorized",
+	"polkit authentication cancelled",
+]) {
+	const cancelled = secureBootEnableFailure(raw);
+	assert.equal(cancelled.declined, true, `${raw} is a cancelled auth request`);
+	assert.match(cancelled.message, /You cancelled the password request/);
+	assert.match(cancelled.message, /not enabled/i);
+}
+const enableFailed = secureBootEnableFailure(
+	"Cannot run program bos-secureboot-enable: No such file or directory",
+);
+assert.equal(enableFailed.declined, false, "a real helper failure stays visible");
+assert.equal(
+	enableFailed.message,
+	"Cannot run program bos-secureboot-enable: No such file or directory",
+);
+const enableEmpty = secureBootEnableFailure("");
+assert.equal(enableEmpty.declined, false);
+assert.match(enableEmpty.message, /not enabled/i);
+
+console.log(
+	"secureBoot: state text, guidance, hint note, button enablement and enable failure mapping are covered",
+);
