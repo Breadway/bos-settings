@@ -1741,12 +1741,18 @@ component SpecRowView inherits VerticalLayout {
                     field := InputBox {
                         text: data.value;
                         secret: data.id == "password" || data.id.ends-with("-password");
-                        box-width: 200px;
+                        // Sharing.svelte's hostname `.name` is 150px; other
+                        // text inputs keep the 200px default.
+                        box-width: data.amount > 0 ? data.amount * 1px : 200px;
                         accepted(text) => { root.act("input:" + text); }
                     }
                     if data.action != "": PillButton {
                         text: data.action;
                         small: true;
+                        // Sharing.svelte: Rename stays disabled while the name
+                        // is blank or unchanged from the shown hostname.
+                        enabled: data.enabled && (data.id != "hostname"
+                            || (field.text != "" && field.text != data.value));
                         clicked => { root.act("input:" + field.text); }
                     }
                     if data.kind == "shortcut-key": HorizontalLayout {

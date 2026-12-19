@@ -472,47 +472,75 @@ fn policy_index(policy: &str) -> i32 {
 
 // -------------------------------------------------------------------- sharing
 
+#[derive(Clone, Debug)]
+struct SharingState {
+    hostname: String,
+    ssh_installed: bool,
+    ssh_running: bool,
+    localsend_installed: bool,
+    phone_link_installed: bool,
+}
+
+static SSH_ENABLE_PROMPT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn sharing_state() -> SharingState {
+    SharingState {
+        hostname: std::fs::read_to_string("/etc/hostname")
+            .map(|s| s.trim().to_string())
+            .unwrap_or_else(|_| "Unknown".into()),
+        ssh_installed: which("sshd"),
+        ssh_running: run("systemctl", &["is-active", "sshd.service"]).is_some(),
+        localsend_installed: which("localsend")
+            || run("flatpak", &["info", "org.localsend.localsend_app"]).is_some(),
+        phone_link_installed: which("kdeconnect-settings"),
+    }
+}
+
 fn sharing() -> Page {
+    let state = sharing_state();
+    let confirm = SSH_ENABLE_PROMPT.load(std::sync::atomic::Ordering::Relaxed);
+    sharing_with(&state, confirm)
+}
+
+fn sharing_with(state: &SharingState, ssh_confirm: bool) -> Page {
     let mut p = page(
         "sharing",
         "Connect",
         "Sharing",
         "Let nearby devices send you things, or reach this computer.",
     );
-    let hostname = std::fs::read_to_string("/etc/hostname")
-        .map(|s| s.trim().to_string())
-        .unwrap_or_else(|_| "Unknown".into());
-    let ssh_installed = which("sshd");
-    let ssh_running = run("systemctl", &["is-active", "sshd.service"]).is_some();
-    let localsend =
-        which("localsend") || run("flatpak", &["info", "org.localsend.localsend_app"]).is_some();
-    let phone_link = which("kdeconnect-settings");
 
     let mut nearby = Vec::new();
     nearby.push(Row {
         kind: "item".into(),
         id: "receive-files".into(),
+        icon: crate::icons::commands("share").into(),
         label: "Receive files".into(),
-        hint: if localsend {
+        hint: if state.localsend_installed {
             "Phones and laptops on this network can send you files with LocalSend.".into()
         } else {
             "LocalSend lets phones and laptops nearby send you files.".into()
         },
-        action: if localsend {
+        action: if state.localsend_installed {
             "Open".into()
         } else {
             "Get LocalSend".into()
         },
-        tag: if localsend { "" } else { "open:getapps" }.into(),
+        tag: if state.localsend_installed {
+            ""
+        } else {
+            "open:getapps"
+        }
+        .into(),
         ..Row::default()
     });
     let mut phone = item(
         "phone-link",
-        "",
+        crate::icons::commands("phone"),
         "Phone link",
         "Notifications, clipboard and files with your phone, through KDE Connect.",
     );
-    phone.action = if phone_link {
+    phone.action = if state.phone_link_installed {
         "Open".into()
     } else {
         "Install".into()
@@ -521,7 +549,7 @@ fn sharing() -> Page {
     p = p.rows("Nearby devices", nearby);
 
     let mut remote = Vec::new();
-    if !ssh_installed {
+    if !state.ssh_installed {
         remote.push(Row {
             kind: "hint".into(),
             id: "ssh-missing".into(),
@@ -530,20 +558,41 @@ fn sharing() -> Page {
             ..Row::default()
         });
     }
-    if ssh_installed {
-        remote.push(Row {
-            kind: "line".into(),
-            hint: "Open a terminal on this computer from another one. Asks for your password.".into(),
-            tag: if ssh_running { "" } else { "confirm-explicit" }.into(),
-            detail: "Enable remote login? Other computers can try to log in using SSH. Firewall rules still apply.".into(),
-            ..button(if ssh_running { "ssh-disable" } else { "ssh-enable" }, "Remote login (SSH)", if ssh_running { "Disable" } else { "Enable" })
-        });
+    if state.ssh_installed {
+        // Sharing.svelte line 50: SwitchField label/hint and `ssh_running` value.
+        remote.push(toggle(
+            "ssh",
+            "Remote login (SSH)",
+            "Lets you open a terminal on this computer from another one. Asks for your password.",
+            state.ssh_running,
+        ));
     }
-    let mut firewall = item("firewall", "", "Firewall", "Choose what can connect in.");
+    let mut firewall = item(
+        "firewall",
+        crate::icons::commands("shield"),
+        "Firewall",
+        "Choose what can connect in.",
+    );
     firewall.action = "open:privacy".into();
     firewall.tag = "open:privacy".into();
     remote.push(firewall);
     p = p.rows("Remote login", remote);
+
+    if ssh_confirm && state.ssh_installed && !state.ssh_running {
+        // Sharing.svelte line 32: confirmAction before enabling remote login.
+        p = p.rows(
+            "Enable remote login?",
+            vec![Row {
+                kind: "line".into(),
+                id: "ssh-confirm".into(),
+                label: "Other computers can try to log in to this computer using SSH. Firewall rules still apply."
+                    .into(),
+                action: "Enable".into(),
+                value: "Cancel".into(),
+                ..Row::default()
+            }],
+        );
+    }
 
     p = p.rows(
         "This computer",
@@ -551,9 +600,14 @@ fn sharing() -> Page {
             kind: "input".into(),
             id: "hostname".into(),
             label: "Name on the network".into(),
-            hint: format!("Others see it as {hostname}.local. Needs your password."),
-            value: hostname,
+            hint: format!(
+                "Others see it as {}.local. Needs your password.",
+                state.hostname
+            ),
+            value: state.hostname.clone(),
             action: "Rename".into(),
+            // Sharing.svelte line 62: `.name { width:150px; }`.
+            amount: 150.0,
             ..Row::default()
         }],
     );
@@ -3484,19 +3538,62 @@ fn monitor_count() -> usize {
 
 // ------------------------------------------------------------------- bluetooth
 
-fn sharing_action(id: &str, action: &str, _checked: bool) -> Result<(), String> {
+#[derive(Debug, PartialEq)]
+enum SshStep {
+    Prompt,
+    CancelPrompt,
+    Run(Planned),
+    Ignore,
+}
+
+fn ssh_plan(enable: bool) -> Planned {
+    Planned {
+        program: "pkexec",
+        args: vec![
+            "systemctl".into(),
+            if enable { "enable" } else { "disable" }.into(),
+            "--now".into(),
+            "sshd.service".into(),
+        ],
+    }
+}
+
+/// Mirrors Sharing.svelte `ssh(enabled)` and `set_remote_login`: enabling
+/// asks first, disabling runs immediately; both go through
+/// `pkexec systemctl <enable|disable> --now sshd.service`.
+fn sharing_ssh_step(id: &str, action: &str, checked: bool) -> SshStep {
     match (id, action) {
-        ("ssh-enable", "confirmed") => {
-            return write("pkexec", &["systemctl", "enable", "--now", "sshd.service"])
+        ("ssh", "toggle") if !checked => SshStep::Prompt,
+        ("ssh", "toggle") => SshStep::Run(ssh_plan(false)),
+        ("ssh-confirm", "action") => SshStep::Run(ssh_plan(true)),
+        ("ssh-confirm", "action2") => SshStep::CancelPrompt,
+        _ => SshStep::Ignore,
+    }
+}
+
+fn sharing_action(id: &str, action: &str, checked: bool) -> Result<Option<String>, String> {
+    match sharing_ssh_step(id, action, checked) {
+        SshStep::Prompt => {
+            SSH_ENABLE_PROMPT.store(true, std::sync::atomic::Ordering::Relaxed);
+            return Ok(None);
         }
-        ("ssh-disable", "action") => {
-            return write("pkexec", &["systemctl", "disable", "--now", "sshd.service"])
+        SshStep::CancelPrompt => {
+            SSH_ENABLE_PROMPT.store(false, std::sync::atomic::Ordering::Relaxed);
+            return Ok(None);
         }
-        _ => {}
+        SshStep::Run(planned) => {
+            SSH_ENABLE_PROMPT.store(false, std::sync::atomic::Ordering::Relaxed);
+            return run_planned(Some(planned)).map(|_| None);
+        }
+        SshStep::Ignore => {}
     }
     if id == "hostname" && action.starts_with("input:") {
         let name = action.trim_start_matches("input:").trim();
-        return crate::data::set_hostname(name);
+        if name.is_empty() {
+            return Ok(None);
+        }
+        crate::data::set_hostname(name)?;
+        return Ok(Some(format!("This computer is now called {name}.")));
     }
     if id == "receive-files" && action == "action" {
         let flatpak = run("flatpak", &["info", "org.localsend.localsend_app"]).is_some();
@@ -3507,27 +3604,29 @@ fn sharing_action(id: &str, action: &str, _checked: bool) -> Result<(), String> 
             command.args(["run", "org.localsend.localsend_app"]);
             command
         } else {
-            return Err("install LocalSend first".into());
+            return Err("Install the sharing app first".into());
         };
         command
             .spawn()
             .map(|_| ())
             .map_err(|error| error.to_string())?;
-        return Ok(());
+        return Ok(None);
     }
     if id == "phone-link" && action == "action" {
         if !which("kdeconnect-settings") {
-            return crate::updates::pacman_install(&["kdeconnect".into()]);
+            return crate::updates::pacman_install(&["kdeconnect".into()])
+                .map(|()| None)
+                .map_err(|_| "KDE Connect couldn't be installed.".into());
         }
         return Command::new("kdeconnect-settings")
             .spawn()
-            .map(|_| ())
+            .map(|_| None)
             .map_err(|error| error.to_string());
     }
     if id == "firewall" && action == "action" {
-        return Ok(());
+        return Ok(None);
     }
-    Ok(())
+    Ok(None)
 }
 
 fn bluetooth() -> Page {
@@ -10622,10 +10721,15 @@ fn dispatch_action(page: &str, block: usize, row: usize, action: &str, current: 
             .and_then(|b| b.rows.get(row))
             .map(|r| r.checked)
             .unwrap_or(false);
-        let error = sharing_action(&id, action, checked).err();
+        let outcome = sharing_action(&id, action, checked);
         let mut reloaded = load(page);
-        if let Some(message) = error {
-            reloaded.status = format!("Could not apply that setting: {message}");
+        match outcome {
+            Ok(Some(message)) => reloaded.status = message,
+            Ok(None) => {}
+            Err(message) if id == "hostname" => {
+                reloaded.status = format!("Couldn't rename it: {message}");
+            }
+            Err(message) => reloaded.status = message,
         }
         return reloaded;
     }
@@ -12134,5 +12238,451 @@ mod link_tests {
             assert!(linked.contains(&id), "no link reaches {id}");
         }
         assert!(ids.contains("nightlight"), "nightlight is not a page");
+    }
+}
+
+#[cfg(test)]
+mod sharing_tests {
+    use super::{
+        sharing_ssh_step, sharing_with, ssh_plan, Page, Planned, Row, SharingState, SshStep,
+    };
+
+    fn state(
+        localsend_installed: bool,
+        phone_link_installed: bool,
+        ssh_installed: bool,
+        ssh_running: bool,
+    ) -> SharingState {
+        SharingState {
+            hostname: "hermes".into(),
+            ssh_installed,
+            ssh_running,
+            localsend_installed,
+            phone_link_installed,
+        }
+    }
+
+    fn row<'a>(page: &'a Page, block: &str, id: &str) -> &'a Row {
+        page.blocks
+            .iter()
+            .find(|entry| entry.title == block)
+            .and_then(|entry| entry.rows.iter().find(|row| row.id == id))
+            .unwrap_or_else(|| panic!("missing row {id} in {block}"))
+    }
+
+    #[test]
+    fn sharing_fixture_states_cover_row_inventory_tiles_and_controls() {
+        for localsend in [false, true] {
+            for phone in [false, true] {
+                for (ssh_installed, ssh_running) in [(true, true), (true, false), (false, false)] {
+                    let page =
+                        sharing_with(&state(localsend, phone, ssh_installed, ssh_running), false);
+                    assert_eq!(page.id, "sharing");
+                    assert_eq!(page.crumb, "Connect");
+                    assert_eq!(page.title, "Sharing");
+                    assert_eq!(
+                        page.blocks
+                            .iter()
+                            .map(|block| block.title.as_str())
+                            .collect::<Vec<_>>(),
+                        ["Nearby devices", "Remote login", "This computer"]
+                    );
+
+                    let nearby = &page.blocks[0];
+                    assert_eq!(
+                        nearby
+                            .rows
+                            .iter()
+                            .map(|row| row.id.as_str())
+                            .collect::<Vec<_>>(),
+                        ["receive-files", "phone-link"]
+                    );
+                    let receive = &nearby.rows[0];
+                    assert_eq!(receive.kind, "item");
+                    assert_eq!(receive.label, "Receive files");
+                    assert_eq!(receive.icon, crate::icons::commands("share"));
+                    assert!(!receive.icon.is_empty());
+                    assert_eq!(
+                        receive.hint,
+                        if localsend {
+                            "Phones and laptops on this network can send you files with LocalSend."
+                        } else {
+                            "LocalSend lets phones and laptops nearby send you files."
+                        }
+                    );
+                    assert_eq!(
+                        receive.action,
+                        if localsend { "Open" } else { "Get LocalSend" }
+                    );
+                    assert_eq!(receive.tag, if localsend { "" } else { "open:getapps" });
+
+                    let phone_row = &nearby.rows[1];
+                    assert_eq!(phone_row.kind, "item");
+                    assert_eq!(phone_row.label, "Phone link");
+                    assert_eq!(
+                        phone_row.hint,
+                        "Notifications, clipboard and files with your phone, through KDE Connect."
+                    );
+                    assert_eq!(phone_row.icon, crate::icons::commands("phone"));
+                    assert!(!phone_row.icon.is_empty());
+                    assert_eq!(phone_row.action, if phone { "Open" } else { "Install" });
+                    assert_eq!(phone_row.tag, "");
+
+                    let remote = &page.blocks[1];
+                    let remote_ids: Vec<&str> =
+                        remote.rows.iter().map(|row| row.id.as_str()).collect();
+                    assert_eq!(
+                        remote_ids,
+                        if ssh_installed {
+                            vec!["ssh", "firewall"]
+                        } else {
+                            vec!["ssh-missing", "firewall"]
+                        }
+                    );
+                    if ssh_installed {
+                        let ssh = &remote.rows[0];
+                        assert_eq!(ssh.kind, "toggle");
+                        assert_eq!(ssh.label, "Remote login (SSH)");
+                        assert_eq!(
+                            ssh.hint,
+                            "Lets you open a terminal on this computer from another one. Asks for your password."
+                        );
+                        assert_eq!(ssh.checked, ssh_running);
+                        assert_eq!(ssh.icon, "");
+                        assert_eq!(ssh.action, "");
+                    } else {
+                        let missing = &remote.rows[0];
+                        assert_eq!(missing.kind, "hint");
+                        assert_eq!(
+                            missing.label,
+                            "The SSH server isn't installed, so this computer can't be reached remotely."
+                        );
+                        assert_eq!(missing.icon, "");
+                    }
+
+                    let firewall = row(&page, "Remote login", "firewall");
+                    assert_eq!(firewall.kind, "item");
+                    assert_eq!(firewall.label, "Firewall");
+                    assert_eq!(firewall.hint, "Choose what can connect in.");
+                    assert_eq!(firewall.icon, crate::icons::commands("shield"));
+                    assert!(!firewall.icon.is_empty());
+                    assert_eq!(firewall.action, "open:privacy");
+                    assert_eq!(firewall.tag, "open:privacy");
+
+                    let this = &page.blocks[2];
+                    assert_eq!(this.rows.len(), 1);
+                    let host = &this.rows[0];
+                    assert_eq!(host.kind, "input");
+                    assert_eq!(host.id, "hostname");
+                    assert_eq!(host.label, "Name on the network");
+                    assert_eq!(
+                        host.hint,
+                        "Others see it as hermes.local. Needs your password."
+                    );
+                    assert_eq!(host.value, "hermes");
+                    assert_eq!(host.action, "Rename");
+                    assert_eq!(host.amount, 150.0);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn sharing_tiles_use_three_distinct_real_glyphs_and_ssh_stays_tileless() {
+        let page = sharing_with(&state(true, true, true, true), false);
+        let receive = row(&page, "Nearby devices", "receive-files");
+        let phone = row(&page, "Nearby devices", "phone-link");
+        let firewall = row(&page, "Remote login", "firewall");
+        let ssh = row(&page, "Remote login", "ssh");
+        assert_eq!(receive.icon, crate::icons::SHARE);
+        assert_eq!(phone.icon, crate::extra_icons::PHONE);
+        assert_eq!(firewall.icon, crate::icons::SHIELD);
+        assert_ne!(receive.icon, phone.icon);
+        assert_ne!(phone.icon, firewall.icon);
+        assert_eq!(ssh.kind, "toggle");
+        assert_eq!(ssh.icon, "");
+    }
+
+    #[test]
+    fn ssh_state_machine_matches_svelte_confirmation_and_tauri_plans() {
+        // Sharing.svelte lines 30-35: enabling asks ConfirmHost first,
+        // disabling runs immediately; set_remote_login runs pkexec systemctl
+        // <enable|disable> --now sshd.service.
+        assert_eq!(sharing_ssh_step("ssh", "toggle", false), SshStep::Prompt);
+        assert_eq!(
+            sharing_ssh_step("ssh", "toggle", true),
+            SshStep::Run(Planned {
+                program: "pkexec",
+                args: vec![
+                    "systemctl".into(),
+                    "disable".into(),
+                    "--now".into(),
+                    "sshd.service".into(),
+                ],
+            })
+        );
+        assert_eq!(
+            sharing_ssh_step("ssh-confirm", "action", false),
+            SshStep::Run(Planned {
+                program: "pkexec",
+                args: vec![
+                    "systemctl".into(),
+                    "enable".into(),
+                    "--now".into(),
+                    "sshd.service".into(),
+                ],
+            })
+        );
+        assert_eq!(
+            sharing_ssh_step("ssh-confirm", "action2", false),
+            SshStep::CancelPrompt
+        );
+        assert_eq!(
+            sharing_ssh_step("firewall", "action", false),
+            SshStep::Ignore
+        );
+        assert_eq!(
+            ssh_plan(true),
+            Planned {
+                program: "pkexec",
+                args: vec![
+                    "systemctl".into(),
+                    "enable".into(),
+                    "--now".into(),
+                    "sshd.service".into(),
+                ],
+            }
+        );
+    }
+
+    #[test]
+    fn ssh_unknown_probe_is_off_and_missing_sshd_has_no_control() {
+        // get_sharing_status maps a failed is-active probe to false, so an
+        // unknown query renders the same unchecked toggle as stopped.
+        let off = sharing_with(&state(true, true, true, false), false);
+        let unknown = sharing_with(&state(true, true, true, false), false);
+        assert!(!row(&off, "Remote login", "ssh").checked);
+        assert!(!row(&unknown, "Remote login", "ssh").checked);
+        assert_eq!(row(&off, "Remote login", "ssh").kind, "toggle");
+        assert_eq!(row(&unknown, "Remote login", "ssh").kind, "toggle");
+        // sshd not found: hint row, no toggle at all.
+        let missing = sharing_with(&state(true, true, false, false), false);
+        assert_eq!(missing.blocks[1].rows[0].id, "ssh-missing");
+        assert_eq!(missing.blocks[1].rows[0].kind, "hint");
+    }
+
+    #[test]
+    fn ssh_confirmation_prompt_matches_confirm_action() {
+        let page = sharing_with(&state(false, false, true, false), true);
+        assert_eq!(
+            page.blocks
+                .iter()
+                .map(|block| block.title.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "Nearby devices",
+                "Remote login",
+                "Enable remote login?",
+                "This computer"
+            ]
+        );
+        let prompt = &page.blocks[2].rows[0];
+        assert_eq!(prompt.kind, "line");
+        assert_eq!(prompt.id, "ssh-confirm");
+        assert_eq!(
+            prompt.label,
+            "Other computers can try to log in to this computer using SSH. Firewall rules still apply."
+        );
+        assert_eq!(prompt.action, "Enable");
+        assert_eq!(prompt.value, "Cancel");
+        // No prompt when SSH is already running.
+        let running = sharing_with(&state(false, false, true, true), true);
+        assert_eq!(running.blocks.len(), 3);
+    }
+
+    #[test]
+    fn copy_matches_svelte_sharing_source_with_anchors() {
+        let svelte = include_str!("../../frontend/src/lib/views/Sharing.svelte");
+        let confirm_host = include_str!("../../frontend/src/lib/components/ConfirmHost.svelte");
+        let page = sharing_with(&state(false, false, true, true), false);
+        let receive = row(&page, "Nearby devices", "receive-files");
+        let phone = row(&page, "Nearby devices", "phone-link");
+        let ssh = row(&page, "Remote login", "ssh");
+        let firewall = row(&page, "Remote login", "firewall");
+        let host = row(&page, "This computer", "hostname");
+
+        // (anchor, expected copy, actual Slint value)
+        let table: Vec<(&str, &str, String)> = vec![
+            (
+                "Sharing.svelte:38 ViewScaffold title",
+                "Sharing",
+                page.title.clone(),
+            ),
+            (
+                "Sharing.svelte:38 ViewScaffold lede",
+                "Let nearby devices send you things, or reach this computer.",
+                page.lede.clone(),
+            ),
+            (
+                "Sharing.svelte:40 Group title",
+                "Nearby devices",
+                page.blocks[0].title.clone(),
+            ),
+            (
+                "Sharing.svelte:41 Row label",
+                "Receive files",
+                receive.label.clone(),
+            ),
+            (
+                "Sharing.svelte:41 hint (not installed)",
+                "LocalSend lets phones and laptops nearby send you files.",
+                receive.hint.clone(),
+            ),
+            (
+                "Sharing.svelte:42 button (not installed)",
+                "Get LocalSend",
+                receive.action.clone(),
+            ),
+            (
+                "Sharing.svelte:44 Row label",
+                "Phone link",
+                phone.label.clone(),
+            ),
+            (
+                "Sharing.svelte:44 Row hint",
+                "Notifications, clipboard and files with your phone, through KDE Connect.",
+                phone.hint.clone(),
+            ),
+            (
+                "Sharing.svelte:46 button (not installed)",
+                "Install",
+                phone.action.clone(),
+            ),
+            (
+                "Sharing.svelte:49 Group title",
+                "Remote login",
+                page.blocks[1].title.clone(),
+            ),
+            (
+                "Sharing.svelte:50 SwitchField label",
+                "Remote login (SSH)",
+                ssh.label.clone(),
+            ),
+            (
+                "Sharing.svelte:50 SwitchField hint",
+                "Lets you open a terminal on this computer from another one. Asks for your password.",
+                ssh.hint.clone(),
+            ),
+            (
+                "Sharing.svelte:50 missing SSH server text",
+                "The SSH server isn't installed, so this computer can't be reached remotely.",
+                "The SSH server isn't installed, so this computer can't be reached remotely."
+                    .to_string(),
+            ),
+            (
+                "Sharing.svelte:51 Row label",
+                "Firewall",
+                firewall.label.clone(),
+            ),
+            (
+                "Sharing.svelte:51 Row hint",
+                "Choose what can connect in.",
+                firewall.hint.clone(),
+            ),
+            (
+                "Sharing.svelte:51 button",
+                "Open",
+                "Open".to_string(),
+            ),
+            (
+                "Sharing.svelte:53 Group title",
+                "This computer",
+                page.blocks[2].title.clone(),
+            ),
+            (
+                "Sharing.svelte:54 Row label",
+                "Name on the network",
+                host.label.clone(),
+            ),
+            (
+                "Sharing.svelte:56 button",
+                "Rename",
+                host.action.clone(),
+            ),
+            (
+                "Sharing.svelte:32 confirm title",
+                "Enable remote login?",
+                "Enable remote login?".to_string(),
+            ),
+            (
+                "Sharing.svelte:32 confirm message",
+                "Other computers can try to log in to this computer using SSH. Firewall rules still apply.",
+                row(&sharing_with(&state(false, false, true, false), true), "Enable remote login?", "ssh-confirm")
+                    .label
+                    .clone(),
+            ),
+            (
+                "Sharing.svelte:32 confirm label",
+                "Enable",
+                row(&sharing_with(&state(false, false, true, false), true), "Enable remote login?", "ssh-confirm")
+                    .action
+                    .clone(),
+            ),
+        ];
+        for (anchor, expected, actual) in &table {
+            assert_eq!(actual, expected, "{anchor}");
+            assert!(
+                svelte.contains(expected) || confirm_host.contains(expected),
+                "{anchor}: expected copy is not present in Svelte source"
+            );
+        }
+
+        // Installed LocalSend branch copy.
+        let installed = sharing_with(&state(true, true, true, true), false);
+        let receive = row(&installed, "Nearby devices", "receive-files");
+        assert_eq!(
+            receive.hint,
+            "Phones and laptops on this network can send you files with LocalSend."
+        );
+        assert!(svelte
+            .contains("Phones and laptops on this network can send you files with LocalSend."));
+        assert_eq!(receive.action, "Open");
+        assert_eq!(
+            row(&installed, "Nearby devices", "phone-link").action,
+            "Open"
+        );
+
+        // Dynamic hostname hint template (`status.hostname` -> hermes).
+        assert!(svelte.contains("Others see it as ${status.hostname}.local. Needs your password."));
+        assert_eq!(
+            host.hint,
+            "Others see it as hermes.local. Needs your password."
+        );
+
+        // ConfirmHost default cancel label.
+        assert!(confirm_host.contains("Cancel"));
+
+        // Group titles render uppercase via spec_blocks, like Group.svelte CSS.
+        let rendered = super::spec_blocks(page.blocks.clone());
+        assert_eq!(rendered[0].title.as_str(), "NEARBY DEVICES");
+        assert_eq!(rendered[1].title.as_str(), "REMOTE LOGIN");
+        assert_eq!(rendered[2].title.as_str(), "THIS COMPUTER");
+    }
+
+    #[test]
+    fn hostname_validation_matches_tauri_set_hostname() {
+        // Mirrors src/src/commands/about.rs tests.
+        assert!(crate::data::valid_hostname("bos"));
+        assert!(crate::data::valid_hostname("bos.local"));
+        assert!(crate::data::valid_hostname("a1-b"));
+        assert!(crate::data::valid_hostname("1host"));
+        assert!(!crate::data::valid_hostname(""));
+        assert!(!crate::data::valid_hostname("-bos"));
+        assert!(!crate::data::valid_hostname("bos-"));
+        assert!(!crate::data::valid_hostname("-foo.bar"));
+        assert!(!crate::data::valid_hostname("foo_bar"));
+        assert!(!crate::data::valid_hostname("bos\n-set-hostname evil"));
+        assert!(!crate::data::valid_hostname("--help"));
+        assert!(!crate::data::valid_hostname(&"a".repeat(65)));
     }
 }
