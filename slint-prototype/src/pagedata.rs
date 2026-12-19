@@ -3148,20 +3148,9 @@ fn displays() -> Page {
         "displays",
         "Devices",
         "Displays",
-        "Arrange your monitors. Every change can be kept or reverted.",
+        "Drag to arrange. Every change can be kept or reverted.",
     );
     let layout = display_draft();
-    p = p.rows(
-        "Screen comfort",
-        vec![Row {
-            kind: "line".into(),
-            id: "link-nightlight".into(),
-            label: "Night light".into(),
-            hint: "Warmer colours after sunset.".into(),
-            action: "open:nightlight".into(),
-            ..Row::default()
-        }],
-    );
     let pending = crate::displays::status();
     if pending.id != 0 {
         let mut block = group("Keep this layout?");
@@ -3335,57 +3324,10 @@ fn displays() -> Page {
     let mut night_block = group("NIGHT LIGHT");
     night_block.hint = "A warmer screen after dark helps you wind down.".into();
     night_block.rows = vec![toggle("night-light", "Night light", "", night)];
-    p = p.push(night_block);
-    if let Some(offer) = crate::nvidia::read_offer() {
-        let mut graphics = group("Graphics driver");
-        graphics.hint = offer.reason.clone();
-        graphics.rows = vec![Row {
-            kind: "line".into(),
-            id: "nvidia-setup".into(),
-            label: offer.gpu.clone(),
-            hint: if offer.installed {
-                "The proprietary driver is installed.".into()
-            } else {
-                format!("Installs {}.", offer.packages.join(", "))
-            },
-            action: if offer.installed {
-                "Recheck"
-            } else {
-                "Install"
-            }
-            .into(),
-            ..Row::default()
-        }];
-        p = p.push(graphics);
-    }
-    p = p.rows(
-        "Advanced",
-        vec![
-            Row {
-                kind: "line".into(),
-                id: "edit-hyprland".into(),
-                label: "Edit the Hyprland config".into(),
-                hint: "Opens hyprland.lua in your editor in a terminal.".into(),
-                action: "Edit".into(),
-                ..Row::default()
-            },
-            Row {
-                kind: "line".into(),
-                id: "show-keybinds".into(),
-                label: "Keyboard shortcuts".into(),
-                hint: "What every key combination does.".into(),
-                action: "Open".into(),
-                ..Row::default()
-            },
-        ],
-    );
-    p
+    p.push(night_block)
 }
 
 fn displays_action(id: &str, action: &str) -> Result<(), String> {
-    if id == "nvidia-setup" && action == "action" {
-        return crate::nvidia::setup();
-    }
     if action == "toggle" && id == "night-light" {
         let mut cfg = crate::nightlight::load();
         cfg.enabled = !cfg.enabled;
@@ -3394,16 +3336,6 @@ fn displays_action(id: &str, action: &str) -> Result<(), String> {
     if id == "discard" {
         reset_display_draft();
         return Ok(());
-    }
-    if id == "edit-hyprland" && action == "action" {
-        let editor = std::env::var("EDITOR").unwrap_or_else(|_| "nano".to_string());
-        let path = config_dir().join("hypr/hyprland.lua");
-        return Command::new("kitty")
-            .args(["-e", &editor])
-            .arg(path)
-            .spawn()
-            .map(|_| ())
-            .map_err(|error| error.to_string());
     }
     if let Some(name) = id.strip_prefix("vrr:") {
         if action == "toggle" {
@@ -3414,12 +3346,6 @@ fn displays_action(id: &str, action: &str) -> Result<(), String> {
             set_display_draft(layout);
             return Ok(());
         }
-    }
-    if id == "show-keybinds" && action == "action" {
-        return Command::new("breadhelp")
-            .spawn()
-            .map(|_| ())
-            .map_err(|error| error.to_string());
     }
     if id == "apply" && action == "action" {
         let layout = display_draft();
@@ -5716,6 +5642,31 @@ fn updates() -> Page {
         );
     }
 
+    if let Some(offer) = crate::nvidia::read_offer() {
+        let mut graphics = group("Graphics driver");
+        graphics.rows = vec![Row {
+            kind: "line".into(),
+            id: "nvidia-setup".into(),
+            label: offer.gpu.clone(),
+            hint: if offer.installed {
+                "The NVIDIA driver is installed. Restart to use it.".into()
+            } else {
+                format!(
+                    "{} Installs the NVIDIA driver; restart afterwards.",
+                    offer.reason
+                )
+            },
+            action: if offer.installed {
+                "Set up again"
+            } else {
+                "Install driver"
+            }
+            .into(),
+            ..Row::default()
+        }];
+        p = p.push(graphics);
+    }
+
     let mut what = group("What will update");
     if total == 0 && !failed && firmware.is_empty() && firmware_result.is_ok() {
         what.rows.push(Row {
@@ -5985,6 +5936,9 @@ fn disclosure_open(id: &str, default: bool) -> bool {
 }
 
 fn updates_action(id: &str, action: &str) -> Result<(), String> {
+    if id == "nvidia-setup" && action == "action" {
+        return crate::nvidia::setup();
+    }
     // Stacked Firmware and Channel sections on this page (BSET-135): their
     // ids also start with upd-, so handle them before the disclosure toggle.
     if id == "upd-fw-check" && action == "action" {
@@ -11445,6 +11399,65 @@ mod startup_tests {
 }
 
 #[cfg(test)]
+mod display_tests {
+    #[test]
+    fn displays_page_matches_the_svelte_displays_tab_structure() {
+        let page = super::displays();
+        assert_eq!(page.id, "displays");
+        assert_eq!(page.crumb, "Devices");
+        assert_eq!(page.title, "Displays");
+        assert_eq!(
+            page.lede,
+            "Drag to arrange. Every change can be kept or reverted."
+        );
+        for block in &page.blocks {
+            assert!(
+                !matches!(
+                    block.title.as_str(),
+                    "Screen comfort" | "Advanced" | "Graphics driver"
+                ),
+                "unexpected card on Displays: {}",
+                block.title
+            );
+            for row in &block.rows {
+                assert!(
+                    !matches!(
+                        row.id.as_str(),
+                        "link-nightlight" | "edit-hyprland" | "show-keybinds" | "nvidia-setup"
+                    ),
+                    "unexpected control on Displays: {}",
+                    row.id
+                );
+            }
+        }
+        let night = page.blocks.last().expect("Night light card");
+        assert_eq!(night.title, "NIGHT LIGHT");
+        assert_eq!(
+            night.hint,
+            "A warmer screen after dark helps you wind down."
+        );
+        assert_eq!(night.rows.len(), 1);
+        assert_eq!(night.rows[0].id, "night-light");
+        assert_eq!(night.rows[0].label, "Night light");
+        if super::display_draft().is_empty() {
+            let arrangement = page
+                .blocks
+                .iter()
+                .find(|block| block.title == "Arrangement")
+                .expect("Arrangement card");
+            assert_eq!(arrangement.rows[0].label, "No monitors detected.");
+            let night_index = page.blocks.len() - 1;
+            let arrangement_index = page
+                .blocks
+                .iter()
+                .position(|block| block.title == "Arrangement")
+                .unwrap();
+            assert!(arrangement_index < night_index);
+        }
+    }
+}
+
+#[cfg(test)]
 mod link_tests {
     use std::collections::HashSet;
 
@@ -11497,9 +11510,13 @@ mod link_tests {
         }
         // power-menu is a registry-only view in the shipping app, with no
         // link to it from anywhere, so it is not required here either.
-        for id in ["bread", "nightlight", "ime", "packages", "aur"] {
+        // nightlight is the second Displays tab in the shipping app, so
+        // Slint keeps it as a standalone page reachable from settings search
+        // rather than a link row on the Displays page.
+        for id in ["bread", "ime", "packages", "aur"] {
             assert!(ids.contains(id), "{id} is not a page");
             assert!(linked.contains(&id), "no link reaches {id}");
         }
+        assert!(ids.contains("nightlight"), "nightlight is not a page");
     }
 }

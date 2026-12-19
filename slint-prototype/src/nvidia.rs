@@ -31,7 +31,6 @@ pub const NVIDIA_PACKAGES: [&str; 2] = ["nvidia", "nvidia-utils"];
 pub struct Offer {
     pub gpu: String,
     pub reason: String,
-    pub packages: Vec<String>,
     pub installed: bool,
 }
 
@@ -66,7 +65,6 @@ fn generic_offer() -> Offer {
     Offer {
         gpu: "NVIDIA GPU".into(),
         reason: "BOS found an NVIDIA device. Install the proprietary driver only if you want it; nouveau stays otherwise.".into(),
-        packages: default_packages(),
         installed: nvidia_ready(),
     }
 }
@@ -98,20 +96,9 @@ pub fn read_offer() -> Option<Offer> {
                 .and_then(|item| item.as_str())
                 .unwrap_or("A discrete NVIDIA GPU was detected. The proprietary driver is not installed until you choose it.")
                 .to_string();
-            let packages = value
-                .get("packages")
-                .and_then(|item| item.as_array())
-                .map(|rows| {
-                    rows.iter()
-                        .filter_map(|row| row.as_str().map(str::to_string))
-                        .collect::<Vec<_>>()
-                })
-                .filter(|packages| !packages.is_empty())
-                .unwrap_or_else(default_packages);
             return Some(Offer {
                 gpu,
                 reason,
-                packages,
                 installed: nvidia_ready(),
             });
         }
