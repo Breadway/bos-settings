@@ -130,6 +130,33 @@ def node_to_path(tag: str, a: dict) -> str:
     raise SystemExit(f"unsupported SVG node <{tag}>")
 
 
+def absolutise_leading_moveto(part: str) -> str:
+    """Turn a leading relative moveto node into absolute M/L commands.
+
+    Swapping m for M alone is wrong: the coordinate pairs after a moveto
+    are implicit linetos in the same relativity, so "m18 19 1-7-6 1" would
+    become absolute points (1, -7) and (-6, 1) instead of (19, 12) and
+    (13, 13). Only the all-numbers tail (accessibility, package,
+    bluetooth-off) converts this way; anything else keeps the old swap.
+    """
+    body = part[1:].strip()
+    if not re.fullmatch(r"[-\d\s.,eE+]+", body or " "):
+        return "M" + part[1:]
+    nums = [float(n) for n in re.findall(r"-?\d*\.?\d+(?:e-?\d+)?", body)]
+    if len(nums) < 2 or len(nums) % 2:
+        return "M" + part[1:]
+    points = [(nums[0], nums[1])]
+    x, y = points[0]
+    for i in range(2, len(nums), 2):
+        x, y = x + nums[i], y + nums[i + 1]
+        points.append((x, y))
+    head, *tail = points
+    out = f"M{num(head[0])} {num(head[1])}"
+    for px, py in tail:
+        out += f" L{num(px)} {num(py)}"
+    return out
+
+
 def icon_commands(path: Path) -> str:
     text = path.read_text()
     match = NODE_RE.search(text)
@@ -145,7 +172,7 @@ def icon_commands(path: Path) -> str:
         # end point and leave the viewbox (accessibility, package), so make
         # every later node's leading moveto absolute.
         if index > 0 and part.startswith("m"):
-            part = "M" + part[1:]
+            part = absolutise_leading_moveto(part)
         parts.append(part)
     return " ".join(parts).replace('"', '\\"')
 
