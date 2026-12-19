@@ -111,6 +111,13 @@ export component AppWindow inherits Window {
     in-out property <int> page-focus-block: -1;
     in-out property <string> page-focus-label: "";
     in-out property <length> page-scroll: 0px;
+    // Every page navigation starts at the top, including sidebar clicks
+    // and page assignments from main.rs. Search results set page-scroll
+    // after the destination page loads, so this reset lands first and does
+    // not clobber the estimated jump.
+    changed page => {
+        root.page-scroll = 0px;
+    }
     callback search-requested();
     callback search-changed(string);
     callback search-choose(int);
@@ -199,9 +206,12 @@ export component AppWindow inherits Window {
                 1,
                 (scroller.height / 1px) / (scroller.content-height / 1px)
             );
+            // Clamp the visible offset if the viewport or content height
+            // changes while the page stays open.
+            property <length> scroll-offset: min(root.page-scroll, scroller.max-scroll);
             property <float> scroll-progress: scroller.max-scroll <= 0px ? 0 : min(
                 1,
-                max(0, (root.page-scroll / 1px) / (scroller.max-scroll / 1px))
+                max(0, (scroller.scroll-offset / 1px) / (scroller.max-scroll / 1px))
             );
             // Wheel and touchpad scrolling: the TouchArea is an ancestor of
             // the page content, so scroll events rejected by child controls
@@ -218,12 +228,12 @@ export component AppWindow inherits Window {
                     }
                     root.page-scroll = min(
                         scroller.max-scroll,
-                        max(0px, root.page-scroll - event.delta-y * 2.5)
+                        max(0px, scroller.scroll-offset - event.delta-y * 2.5)
                     );
                     return EventResult.accept;
                 }
                 content-page := VerticalLayout {
-                    y: -root.page-scroll;
+                    y: -scroller.scroll-offset;
                     width: parent.width;
                     // Without this the layout is squeezed to the viewport
                     // height, so max-scroll is always 0 and wheel scrolling
@@ -370,6 +380,9 @@ export component AppWindow inherits Window {
                 root.search-open = false;
                 app-keys.focus();
             }
+            scroll-event(event) => {
+                return EventResult.accept;
+            }
         }
     }
     Rectangle {
@@ -385,6 +398,9 @@ export component AppWindow inherits Window {
         clip: true;
         TouchArea {
             clicked => { }
+            scroll-event(event) => {
+                return EventResult.accept;
+            }
         }
         VerticalLayout {
             padding: 12px;
