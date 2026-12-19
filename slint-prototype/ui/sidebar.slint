@@ -24,6 +24,15 @@ export component Sidebar inherits Rectangle {
     callback search-requested();
     width: 236px;
     background: Theme.bg-2;
+    property <length> nav-max-scroll: max(0px, nav-flick.content-height - nav-flick.height);
+    property <float> nav-viewport-fraction: nav-flick.content-height <= 0px ? 1 : min(
+        1,
+        (nav-flick.height / 1px) / (nav-flick.content-height / 1px)
+    );
+    property <float> nav-scroll-progress: self.nav-max-scroll <= 0px ? 0 : min(
+        1,
+        max(0, (-nav-flick.content-y / 1px) / (self.nav-max-scroll / 1px))
+    );
     VerticalLayout {
         Rectangle {
             HorizontalLayout {
@@ -93,7 +102,7 @@ export component Sidebar inherits Rectangle {
                 }
             }
         }
-        Flickable {
+        nav-flick := Flickable {
             vertical-stretch: 1;
             VerticalLayout {
                 padding-left: root.rail ? 6px : 10px;
@@ -296,6 +305,21 @@ export component Sidebar inherits Rectangle {
                     }
                 }
             }
+        }
+    }
+    // Thin scroll thumb for the navigation list, matching the sidebar's
+    // scrollbar-width: thin in the shipping app.
+    if root.nav-max-scroll > 0px: Rectangle {
+        x: root.width - self.width - 2px;
+        y: root.rail ? 60px : 67px;
+        width: 6px;
+        height: root.height - self.y - (root.rail ? 0px : 55px) - 2px;
+        Rectangle {
+            width: parent.width;
+            height: max(24px, parent.height * root.nav-viewport-fraction);
+            y: (parent.height - self.height) * root.nav-scroll-progress;
+            border-radius: 3px;
+            background: Theme.surface-2;
         }
     }
 }
