@@ -19,6 +19,8 @@ pub struct Row {
     pub value: String,
     pub detail: String,
     pub icon: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub image_path: String,
     pub action: String,
     pub tag: String,
     pub avatar: String,
@@ -32,6 +34,8 @@ pub struct Row {
     pub max: f32,
     pub options: Vec<String>,
     pub selected: i32,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub no_separator: bool,
 }
 
 impl Default for Row {
@@ -44,6 +48,7 @@ impl Default for Row {
             value: String::new(),
             detail: String::new(),
             icon: String::new(),
+            image_path: String::new(),
             action: String::new(),
             tag: String::new(),
             avatar: String::new(),
@@ -59,6 +64,7 @@ impl Default for Row {
             max: 0.0,
             options: Vec::new(),
             selected: -1,
+            no_separator: false,
         }
     }
 }
@@ -1700,27 +1706,43 @@ fn startup_add(command: &str) -> Result<(), String> {
     save_autostart_rows(&rows)
 }
 
-fn startup() -> Page {
+fn apply_startup_icon(row: &mut Row, icons: &crate::startup::IconResolver, command: &str) {
+    row.icon = crate::icons::commands(crate::startup::FALLBACK_GLYPH).into();
+    if let Some(path) = icons.resolve_command(command) {
+        row.image_path = path.to_string_lossy().into_owned();
+    }
+}
+
+/// Builds the Startup page from autostart rows with the Svelte layout.
+/// Anchors: frontend/src/lib/views/Autostart.svelte:61-96.
+fn build_startup(
+    rows: &[AutostartRow],
+    open: bool,
+    unlocked: bool,
+    icons: &crate::startup::IconResolver,
+) -> Page {
     let mut p = page(
         "startup",
         "Apps",
         "Startup",
         "Apps that open when you log in.",
     );
-    let rows = autostart_rows();
     let mut yours = group("Your apps");
+    // Autostart.svelte:62-70: each non-system entry is a ui-item with label,
+    // sublabel, Edit and Switch; the row's icon tile is populated below.
     for (index, entry) in rows.iter().enumerate() {
         if is_system_startup(&entry.command) {
             continue;
         }
-        yours.rows.push(Row {
+        let label = if entry.label.is_empty() {
+            startup_app_name(&entry.command)
+        } else {
+            entry.label.clone()
+        };
+        let mut row = Row {
             kind: "item".into(),
             id: format!("startup-json:{index}"),
-            label: if entry.label.is_empty() {
-                startup_app_name(&entry.command)
-            } else {
-                entry.label.clone()
-            },
+            label,
             hint: if entry.enabled {
                 "Opens at login".into()
             } else {
@@ -1730,69 +1752,100 @@ fn startup() -> Page {
             tag: "toggle".into(),
             checked: entry.enabled,
             ..Row::default()
-        });
+        };
+        apply_startup_icon(&mut row, icons, &entry.command);
+        yours.rows.push(row);
     }
+    // Autostart.svelte:71: p.empty when no user entries are present.
     if !rows.iter().any(|entry| !is_system_startup(&entry.command)) {
         yours.rows.push(Row {
-            kind: "text".into(),
+            kind: "empty-note".into(),
             id: "startup-empty".into(),
             label: "Nothing opens at login yet.".into(),
+            no_separator: true,
             ..Row::default()
         });
     }
-    let mut add_app = row("leftbutton", "Add an app");
-    add_app.id = "startup-add-app".into();
-    add_app.action = "Add an app".into();
-    add_app.icon = crate::icons::commands("plus").into();
-    let mut add_command = row("leftbutton", "Add a command");
-    add_command.id = "startup-add-command".into();
-    add_command.action = "Add a command".into();
-    yours.rows.extend([add_app, add_command]);
+    // Autostart.svelte:72-75: .foot holds Add an app (+ icon) then Add a
+    // command side by side after the list, before the card ends.
+    yours.rows.push(Row {
+        kind: "foot".into(),
+        id: "startup-add-app".into(),
+        label: "Add an app".into(),
+        value: "Add a command".into(),
+        tag: "startup-add-command".into(),
+        icon: crate::icons::commands("plus").into(),
+        no_separator: true,
+        ..Row::default()
+    });
     p = p.push(yours);
 
+    // Autostart.svelte:78-96: Desktop services card with a collapsed
+    // <details> summary, note, system rows and (when locked) Change these…
     let system: Vec<(usize, &AutostartRow)> = rows
         .iter()
         .enumerate()
         .filter(|(_, entry)| is_system_startup(&entry.command))
         .collect();
-    if !system.is_empty() {
-        let mut services = group("Desktop services");
-        let open = disclosure_open("startup-services", false);
+    let mut services = group("Desktop services");
+    services.rows.push(Row {
+        kind: "disclosure".into(),
+        id: "startup-services".into(),
+        label: format!("Started by BOS ({})", system.len()),
+        action: if open { "Hide" } else { "Show" }.into(),
+        ..Row::default()
+    });
+    if open {
         services.rows.push(Row {
-            kind: "disclosure".into(),
-            id: "startup-services".into(),
-            label: format!("Started by BOS ({})", system.len()),
-            action: if open { "Hide" } else { "Show" }.into(),
+            kind: "empty-note".into(),
+            id: "startup-services-note".into(),
+            label: "These run the bar, locking, screenshots and other parts of the desktop. Leave them on unless you are replacing one.".into(),
+            no_separator: true,
             ..Row::default()
         });
-        if open {
-            for (index, entry) in system {
-                services.rows.push(Row {
-                    kind: "item".into(),
-                    id: format!("startup-json:{index}"),
-                    label: entry.label.clone(),
-                    hint: if entry.enabled {
-                        "Runs at login".into()
-                    } else {
-                        "Turned off".into()
-                    },
-                    tag: "toggle".into(),
-                    checked: entry.enabled,
-                    enabled: startup_unlocked(),
-                    ..Row::default()
-                });
+        for (position, (index, entry)) in system.iter().enumerate() {
+            let mut row = Row {
+                kind: "item".into(),
+                id: format!("startup-json:{index}"),
+                label: if entry.label.is_empty() {
+                    entry.command.clone()
+                } else {
+                    entry.label.clone()
+                },
+                hint: if entry.enabled {
+                    "Runs at login".into()
+                } else {
+                    "Turned off".into()
+                },
+                checked: entry.enabled,
+                enabled: unlocked,
+                // The first system row follows the note paragraph, not an
+                // earlier ui-item, so it has no divider above it.
+                no_separator: position == 0,
+                ..Row::default()
+            };
+            if unlocked {
+                row.tag = "toggle".into();
             }
-            if !startup_unlocked() {
-                services.rows.push(Row {
-                    kind: "line".into(),
-                    tag: "confirm-explicit".into(),
-                    detail: "Turning one off can stop locking, screenshots, the wallpaper or other parts of the desktop.".into(),
-                    ..button("startup-unlock", "Change these…", "Change them")
-                });
-            }
+            apply_startup_icon(&mut row, icons, &entry.command);
+            services.rows.push(row);
         }
-        p = p.push(services);
+        if !unlocked {
+            services.rows.push(Row {
+                kind: "footbutton".into(),
+                id: "startup-unlock".into(),
+                label: "Change these…".into(),
+                // The inline confirmation uses `detail` as the prompt and
+                // `action` as the confirm button label.
+                action: "Change them".into(),
+                tag: "confirm-explicit".into(),
+                detail: "Turning one off can stop locking, screenshots, the wallpaper or other parts of the desktop.".into(),
+                no_separator: true,
+                ..Row::default()
+            });
+        }
     }
+    p = p.push(services);
 
     let form = *startup_form()
         .lock()
@@ -1838,6 +1891,17 @@ fn startup() -> Page {
         _ => {}
     }
     p
+}
+
+fn startup() -> Page {
+    let rows = autostart_rows();
+    let icons = crate::startup::IconResolver::system();
+    build_startup(
+        &rows,
+        disclosure_open("startup-services", false),
+        startup_unlocked(),
+        &icons,
+    )
 }
 
 // --------------------------------------------------------------------- storage
@@ -10196,42 +10260,56 @@ pub fn spec_blocks(blocks: Vec<Block>) -> Vec<crate::SpecBlock> {
                     block
                         .rows
                         .into_iter()
-                        .map(|r| crate::SpecRow {
-                            kind: r.kind.into(),
-                            id: r.id.into(),
-                            label: r.label.into(),
-                            hint: r.hint.into(),
-                            value: r.value.into(),
-                            detail: r.detail.into(),
-                            icon: r.icon.into(),
-                            action: r.action.into(),
-                            tag: r.tag.into(),
-                            avatar: r.avatar.into(),
-                            badges: slint::ModelRc::new(slint::VecModel::from(
-                                r.badges
-                                    .into_iter()
-                                    .map(slint::SharedString::from)
-                                    .collect::<Vec<_>>(),
-                            )),
-                            chip_icons: slint::ModelRc::new(slint::VecModel::from(
-                                r.chip_icons
-                                    .into_iter()
-                                    .map(slint::SharedString::from)
-                                    .collect::<Vec<_>>(),
-                            )),
-                            checked: r.checked,
-                            primary: r.primary,
-                            enabled: r.enabled,
-                            amount: r.amount,
-                            min: r.min,
-                            max: r.max,
-                            options: slint::ModelRc::new(slint::VecModel::from(
-                                r.options
-                                    .into_iter()
-                                    .map(slint::SharedString::from)
-                                    .collect::<Vec<_>>(),
-                            )),
-                            selected: r.selected,
+                        .map(|r| {
+                            let app_icon = if r.image_path.is_empty() {
+                                None
+                            } else {
+                                crate::startup::load_icon_image(
+                                    std::path::Path::new(&r.image_path),
+                                    48,
+                                )
+                            };
+                            let has_app_icon = app_icon.is_some();
+                            crate::SpecRow {
+                                kind: r.kind.into(),
+                                id: r.id.into(),
+                                label: r.label.into(),
+                                hint: r.hint.into(),
+                                value: r.value.into(),
+                                detail: r.detail.into(),
+                                icon: r.icon.into(),
+                                app_icon: app_icon.unwrap_or_default(),
+                                has_app_icon,
+                                no_separator: r.no_separator,
+                                action: r.action.into(),
+                                tag: r.tag.into(),
+                                avatar: r.avatar.into(),
+                                badges: slint::ModelRc::new(slint::VecModel::from(
+                                    r.badges
+                                        .into_iter()
+                                        .map(slint::SharedString::from)
+                                        .collect::<Vec<_>>(),
+                                )),
+                                chip_icons: slint::ModelRc::new(slint::VecModel::from(
+                                    r.chip_icons
+                                        .into_iter()
+                                        .map(slint::SharedString::from)
+                                        .collect::<Vec<_>>(),
+                                )),
+                                checked: r.checked,
+                                primary: r.primary,
+                                enabled: r.enabled,
+                                amount: r.amount,
+                                min: r.min,
+                                max: r.max,
+                                options: slint::ModelRc::new(slint::VecModel::from(
+                                    r.options
+                                        .into_iter()
+                                        .map(slint::SharedString::from)
+                                        .collect::<Vec<_>>(),
+                                )),
+                                selected: r.selected,
+                            }
                         })
                         .collect::<Vec<_>>(),
                 )),
@@ -10925,13 +11003,21 @@ fn dispatch_action(page: &str, block: usize, row: usize, action: &str, current: 
         return reloaded;
     }
     if page == "startup" {
-        let id = current
-            .blocks
-            .get(block)
-            .and_then(|b| b.rows.get(row))
-            .map(|r| r.id.clone())
-            .unwrap_or_default();
-        let action_name = action.to_string();
+        let row_data = current.blocks.get(block).and_then(|b| b.rows.get(row));
+        // The side-by-side footer row holds two buttons: action is the first
+        // (row.id) and secondary is the second (row.tag, the old
+        // startup-add-command id).
+        let (id, action_name) = if action == "secondary" {
+            (
+                row_data.map(|r| r.tag.clone()).unwrap_or_default(),
+                "action".to_string(),
+            )
+        } else {
+            (
+                row_data.map(|r| r.id.clone()).unwrap_or_default(),
+                action.to_string(),
+            )
+        };
         let error = startup_action(&id, &action_name).err();
         let mut reloaded = load(page);
         if let Some(message) = error {
@@ -11395,6 +11481,325 @@ mod startup_tests {
         assert_eq!(again[0].command, rows[0].command);
         assert_eq!(again[1].enabled, false);
         assert!(super::parse_autostart("not json").is_empty());
+    }
+
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static FIXTURE_NEXT: AtomicUsize = AtomicUsize::new(0);
+    const FIXTURE_SVG: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"48\" height=\"48\"><rect width=\"48\" height=\"48\" fill=\"#ff0000\"/></svg>";
+
+    fn fixture_root(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "bos-settings-startup-page-{name}-{}-{}",
+            std::process::id(),
+            FIXTURE_NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    fn write_fixture(root: &Path, relative: &str, content: &str) -> PathBuf {
+        let path = root.join(relative);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, content).unwrap();
+        path
+    }
+
+    fn fixture_resolver(
+        root: &Path,
+        with_generic: bool,
+    ) -> (crate::startup::IconResolver, PathBuf) {
+        let icons = root.join("icons");
+        write_fixture(
+            &icons,
+            "fixture-theme/index.theme",
+            "[Icon Theme]\nName=Fixture\nDirectories=48x48/apps,48x48/mimetypes\n",
+        );
+        let themed = write_fixture(
+            &icons,
+            "fixture-theme/48x48/apps/themed-app.svg",
+            FIXTURE_SVG,
+        );
+        if with_generic {
+            write_fixture(
+                &icons,
+                "fixture-theme/48x48/mimetypes/application-x-executable.svg",
+                FIXTURE_SVG,
+            );
+        }
+        let apps = root.join("applications");
+        write_fixture(
+            &apps,
+            "themed.desktop",
+            "[Desktop Entry]\nName=Themed\nExec=themed-bin\nIcon=themed-app\n",
+        );
+        let abs_icon = write_fixture(root, "abs-icon.png", "fixture path sentinel");
+        write_fixture(
+            &apps,
+            "abs.desktop",
+            &format!(
+                "[Desktop Entry]\nName=Absolute\nExec=abs-bin\nIcon={}\n",
+                abs_icon.display()
+            ),
+        );
+        write_fixture(
+            &apps,
+            "missing.desktop",
+            "[Desktop Entry]\nName=Missing\nExec=missing-bin\n",
+        );
+        write_fixture(
+            &apps,
+            "bogus.desktop",
+            "[Desktop Entry]\nName=Bogus\nExec=bogus-bin\nIcon=no-such-themed-icon\n",
+        );
+        let autostart = root.join("autostart");
+        write_fixture(
+            &autostart,
+            "xdg.desktop",
+            "[Desktop Entry]\nName=Xdg\nExec=xdg-tool --slow %U\nIcon=themed-app\n",
+        );
+        let sources = crate::startup::IconSources {
+            applications_dirs: vec![apps],
+            autostart_dirs: vec![autostart],
+            icon_roots: vec![icons.clone()],
+            pixmap_dirs: vec![root.join("pixmaps")],
+            theme: "fixture-theme".into(),
+        };
+        (crate::startup::IconResolver::new(sources), themed)
+    }
+
+    fn generic_fixture(root: &Path) -> PathBuf {
+        root.join("icons/fixture-theme/48x48/mimetypes/application-x-executable.svg")
+    }
+
+    #[test]
+    fn startup_rows_follow_the_svelte_inventory_and_footer_order() {
+        let root = fixture_root("inventory");
+        let (icons, themed) = fixture_resolver(&root, true);
+        let generic = generic_fixture(&root);
+        let rows = super::parse_autostart(
+            r#"{"extra": [
+                {"command": "breadbar", "label": "Bar (breadbar)", "enabled": true},
+                {"command": "gtk-launch themed.desktop", "label": "Files", "enabled": true},
+                {"command": "custom --flag", "label": "Sync notes", "enabled": false},
+                {"command": "breadhelp --autostart", "label": "BOS Help", "enabled": true}
+            ]}"#,
+        );
+        // Anchors: frontend/src/lib/views/Autostart.svelte:59 ViewScaffold;
+        // :61 Group "Your apps"; :62-70 ui-item (label, Opens at login/Off,
+        // Edit, Switch); :72-75 .foot (Add an app, Add a command);
+        // :78-80 Desktop services and Started by BOS count.
+        let page = super::build_startup(&rows, false, false, &icons);
+        assert_eq!(page.id, "startup");
+        assert_eq!(page.crumb, "Apps");
+        assert_eq!(page.title, "Startup");
+        assert_eq!(page.lede, "Apps that open when you log in.");
+        let titles: Vec<&str> = page.blocks.iter().map(|b| b.title.as_str()).collect();
+        assert_eq!(titles, ["Your apps", "Desktop services"]);
+
+        let yours = &page.blocks[0];
+        let inventory: Vec<(&str, &str, &str, &str)> = yours
+            .rows
+            .iter()
+            .map(|row| {
+                (
+                    row.kind.as_str(),
+                    row.label.as_str(),
+                    row.hint.as_str(),
+                    row.action.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            inventory,
+            vec![
+                ("item", "Files", "Opens at login", "Edit"),
+                ("item", "Sync notes", "Off", "Edit"),
+                ("foot", "Add an app", "", ""),
+            ]
+        );
+        assert_eq!(yours.rows[0].tag, "toggle");
+        assert!(yours.rows[0].checked);
+        assert_eq!(yours.rows[1].tag, "toggle");
+        assert!(!yours.rows[1].checked);
+        let foot = &yours.rows[2];
+        assert_eq!(foot.value, "Add a command");
+        assert_eq!(foot.id, "startup-add-app");
+        assert_eq!(foot.tag, "startup-add-command");
+        assert_eq!(foot.icon, crate::icons::commands("plus"));
+        assert!(foot.no_separator);
+        assert_eq!(yours.rows[0].image_path, themed.to_string_lossy());
+        assert_eq!(
+            yours.rows[0].icon,
+            crate::icons::commands(crate::startup::FALLBACK_GLYPH)
+        );
+        assert_eq!(yours.rows[1].image_path, generic.to_string_lossy());
+        assert_eq!(yours.rows[1].id, "startup-json:2");
+
+        let services = &page.blocks[1];
+        assert_eq!(services.rows.len(), 1);
+        assert_eq!(services.rows[0].kind, "disclosure");
+        assert_eq!(services.rows[0].id, "startup-services");
+        assert_eq!(services.rows[0].label, "Started by BOS (2)");
+        assert_eq!(services.rows[0].action, "Show");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn startup_empty_state_and_services_details_match_svelte() {
+        let root = fixture_root("empty-open");
+        let (icons, _themed) = fixture_resolver(&root, true);
+        let generic = generic_fixture(&root);
+        let rows = super::parse_autostart(
+            r#"{"extra": [
+                {"command": "breadbar", "label": "Bar (breadbar)", "enabled": true},
+                {"command": "breadhelp --autostart", "label": "BOS Help", "enabled": false}
+            ]}"#,
+        );
+        let note = "These run the bar, locking, screenshots and other parts of the desktop. Leave them on unless you are replacing one.";
+        let closed = super::build_startup(&rows, false, false, &icons);
+        let yours = &closed.blocks[0];
+        // Autostart.svelte:71 p.empty, then :72-75 .foot.
+        let empty_order: Vec<(&str, &str)> = yours
+            .rows
+            .iter()
+            .map(|row| (row.kind.as_str(), row.label.as_str()))
+            .collect();
+        assert_eq!(
+            empty_order,
+            vec![
+                ("empty-note", "Nothing opens at login yet."),
+                ("foot", "Add an app"),
+            ]
+        );
+        assert!(yours.rows[0].no_separator);
+        let closed_services = &closed.blocks[1];
+        assert_eq!(closed_services.rows.len(), 1);
+        assert_eq!(closed_services.rows[0].label, "Started by BOS (2)");
+        assert_eq!(closed_services.rows[0].action, "Show");
+
+        // Autostart.svelte:79-94 open <details>: summary, note, rows and
+        // (while editSystem is off) the Change these… foot button.
+        let locked = super::build_startup(&rows, true, false, &icons);
+        let services = &locked.blocks[1];
+        let kinds: Vec<&str> = services.rows.iter().map(|row| row.kind.as_str()).collect();
+        assert_eq!(
+            kinds,
+            ["disclosure", "empty-note", "item", "item", "footbutton"]
+        );
+        assert_eq!(services.rows[0].action, "Hide");
+        assert_eq!(services.rows[1].label, note);
+        assert_eq!(services.rows[2].label, "Bar (breadbar)");
+        assert_eq!(services.rows[2].hint, "Runs at login");
+        assert_eq!(services.rows[2].tag, "");
+        assert!(services.rows[2].no_separator);
+        assert_eq!(services.rows[3].label, "BOS Help");
+        assert_eq!(services.rows[3].hint, "Turned off");
+        assert!(!services.rows[3].no_separator);
+        assert_eq!(services.rows[2].image_path, generic.to_string_lossy());
+        assert_eq!(services.rows[3].image_path, generic.to_string_lossy());
+        let change = &services.rows[4];
+        assert_eq!(change.id, "startup-unlock");
+        assert_eq!(change.label, "Change these…");
+        assert_eq!(change.action, "Change them");
+        assert_eq!(change.tag, "confirm-explicit");
+        assert_eq!(
+            change.detail,
+            "Turning one off can stop locking, screenshots, the wallpaper or other parts of the desktop."
+        );
+        assert!(change.no_separator);
+
+        let unlocked = super::build_startup(&rows, true, true, &icons);
+        let services = &unlocked.blocks[1];
+        let kinds: Vec<&str> = services.rows.iter().map(|row| row.kind.as_str()).collect();
+        assert_eq!(kinds, ["disclosure", "empty-note", "item", "item"]);
+        assert_eq!(services.rows[2].tag, "toggle");
+        assert_eq!(services.rows[3].tag, "toggle");
+        assert!(services.rows[2].checked);
+        assert!(!services.rows[3].checked);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn startup_icon_resolution_keeps_every_desktop_entry_and_falls_back() {
+        let root = fixture_root("icons");
+        let (icons, themed) = fixture_resolver(&root, true);
+        let generic = generic_fixture(&root);
+        let rows = super::parse_autostart(
+            r#"{"extra": [
+                {"command": "gtk-launch themed.desktop", "label": "Themed", "enabled": true},
+                {"command": "gtk-launch abs.desktop", "label": "Absolute", "enabled": true},
+                {"command": "gtk-launch missing.desktop", "label": "Missing icon", "enabled": true},
+                {"command": "gtk-launch bogus.desktop", "label": "Bogus icon", "enabled": true},
+                {"command": "xdg-tool --slow", "label": "Xdg autostart", "enabled": true},
+                {"command": "unknown-cmd --x", "label": "Unknown", "enabled": true}
+            ]}"#,
+        );
+        let page = super::build_startup(&rows, false, false, &icons);
+        let items: Vec<&super::Row> = page.blocks[0]
+            .rows
+            .iter()
+            .filter(|row| row.kind == "item")
+            .collect();
+        assert_eq!(items.len(), 6, "every autostart entry stays enumerated");
+        let labels: Vec<&str> = items.iter().map(|row| row.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            [
+                "Themed",
+                "Absolute",
+                "Missing icon",
+                "Bogus icon",
+                "Xdg autostart",
+                "Unknown"
+            ]
+        );
+        let abs_icon = root.join("abs-icon.png");
+        let expected = [
+            themed.to_string_lossy().into_owned(),
+            abs_icon.to_string_lossy().into_owned(),
+            generic.to_string_lossy().into_owned(),
+            generic.to_string_lossy().into_owned(),
+            themed.to_string_lossy().into_owned(),
+            generic.to_string_lossy().into_owned(),
+        ];
+        for (row, path) in items.iter().zip(expected) {
+            assert_eq!(row.image_path, path, "unexpected icon for {}", row.label);
+            assert_eq!(
+                row.icon,
+                crate::icons::commands(crate::startup::FALLBACK_GLYPH),
+                "the built-in glyph must always be set for {}",
+                row.label
+            );
+            assert!(!row.icon.is_empty());
+        }
+        assert_eq!(page.blocks[0].rows.last().unwrap().kind, "foot");
+
+        // Without a themed generic icon, missing/bogus/unknown tiles fall back
+        // to the built-in glyph (empty image_path, non-empty icon commands).
+        std::fs::remove_file(&generic).unwrap();
+        let (icons, themed_without_generic) = fixture_resolver(&root, false);
+        assert_eq!(themed_without_generic, themed);
+        let page = super::build_startup(&rows, false, false, &icons);
+        let items: Vec<&super::Row> = page.blocks[0]
+            .rows
+            .iter()
+            .filter(|row| row.kind == "item")
+            .collect();
+        assert_eq!(items.len(), 6);
+        assert_eq!(items[0].image_path, themed.to_string_lossy());
+        assert_eq!(items[1].image_path, abs_icon.to_string_lossy());
+        for index in [2, 3, 5] {
+            assert!(items[index].image_path.is_empty(), "{}", items[index].label);
+            assert_eq!(
+                items[index].icon,
+                crate::icons::commands(crate::startup::FALLBACK_GLYPH)
+            );
+        }
+        assert_eq!(items[4].image_path, themed.to_string_lossy());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
 
