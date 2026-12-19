@@ -685,73 +685,78 @@ fn sharing_with(state: &SharingState, ssh_confirm: bool) -> Page {
 
 // ------------------------------------------------------------------- defaults
 
+/// Category ids, labels and MIME types in Defaults.svelte order,
+/// matching src/src/commands/defaults.rs CATEGORIES.
+const DEFAULT_CATEGORIES: &[(&str, &str, &[&str])] = &[
+    (
+        "browser",
+        "Browser",
+        &[
+            "x-scheme-handler/http",
+            "x-scheme-handler/https",
+            "text/html",
+        ],
+    ),
+    ("files", "File manager", &["inode/directory"]),
+    ("terminal", "Terminal", &["x-scheme-handler/terminal"]),
+    (
+        "image",
+        "Images",
+        &[
+            "image/png",
+            "image/jpeg",
+            "image/webp",
+            "image/gif",
+            "image/svg+xml",
+        ],
+    ),
+    ("pdf", "PDF", &["application/pdf"]),
+    ("editor", "Editor", &["text/plain", "text/markdown"]),
+];
+
 fn defaults() -> Page {
-    let mut p = page("defaults", "Apps", "Default apps", "");
-    let categories = [
-        (
-            "browser",
-            "Browser",
-            &[
-                "x-scheme-handler/http",
-                "x-scheme-handler/https",
-                "text/html",
-            ][..],
-        ),
-        ("files", "File manager", &["inode/directory"][..]),
-        ("terminal", "Terminal", &["x-scheme-handler/terminal"][..]),
-        (
-            "image",
-            "Images",
-            &[
-                "image/png",
-                "image/jpeg",
-                "image/webp",
-                "image/gif",
-                "image/svg+xml",
-            ][..],
-        ),
-        ("pdf", "PDF", &["application/pdf"][..]),
-        ("editor", "Editor", &["text/plain", "text/markdown"][..]),
-    ];
+    let p = page("defaults", "Apps", "Default apps", "");
     let text = std::fs::read_to_string(config_dir().join("mimeapps.list")).unwrap_or_default();
-    let mut current: Vec<(String, String)> = Vec::new();
-    for line in text.lines() {
-        let t = line.trim();
-        if t.starts_with('[') {
-            continue;
-        }
-        if let Some((k, v)) = t.split_once('=') {
-            let desktop = v.split(';').next().unwrap_or("").trim();
-            if !desktop.is_empty() {
-                current.push((k.trim().to_string(), desktop.to_string()));
-            }
-        }
-    }
-    let terminals_list = std::fs::read_to_string(config_dir().join("xdg-terminals.list"))
-        .ok()
-        .and_then(|s| {
-            s.lines()
-                .map(str::trim)
-                .find(|l| !l.is_empty() && !l.starts_with('#'))
-                .map(str::to_string)
-        });
+    let defaults_map = parse_default_applications(&text);
+    let terminals_text = std::fs::read_to_string(config_dir().join("xdg-terminals.list")).ok();
+    let bound_terminal = read_terminal_bind_command();
+    let dirs = applications_dirs();
+    let apps = scan_default_apps_in(&dirs);
+    let resolver = |id: &str| hidden_desktop_name_in(&dirs, id);
+    let rows = defaults_rows(
+        &defaults_map,
+        terminals_text.as_deref(),
+        bound_terminal.as_deref(),
+        &apps,
+        &resolver,
+    );
+    p.rows("Apps", rows)
+}
+
+/// Build the Default apps card rows. Mirrors Defaults.svelte (one
+/// `<Hint>` after the last row, not one per row) and the Tauri
+/// `get_default_apps` detection in src/src/commands/defaults.rs:
+/// current comes from the [Default Applications] section only, and
+/// the terminal falls back to the Super+Enter bind, then to a sole
+/// installed terminal. A current desktop id that is not in the
+/// scanned options (for example a hidden `userapp-*.desktop` the
+/// browser registered) is inserted as the first option, so the
+/// select shows it instead of "Not set".
+fn defaults_rows(
+    defaults_map: &HashMap<String, String>,
+    terminals_text: Option<&str>,
+    bound_terminal: Option<&str>,
+    apps: &[DefaultAppMeta],
+    current_name: &dyn Fn(&str) -> Option<String>,
+) -> Vec<Row> {
     let mut rows = Vec::new();
-    for (index, (id, label, mimes)) in categories.iter().enumerate() {
-        let mut value = String::new();
-        if *id == "terminal" {
-            if let Some(t) = &terminals_list {
-                value = t.clone();
-            }
-        }
-        if value.is_empty() {
-            for mime in *mimes {
-                if let Some((_, desktop)) = current.iter().find(|(k, _)| k == mime) {
-                    value = desktop.clone();
-                    break;
-                }
-            }
-        }
-        let options = default_app_options(mimes);
+    for (id, label, mimes) in DEFAULT_CATEGORIES {
+        let value = if *id == "terminal" {
+            effective_terminal(defaults_map, terminals_text, apps, bound_terminal)
+        } else {
+            current_for_category(defaults_map, mimes)
+        };
+        let options = options_for_category(apps, id, mimes, &value, current_name);
         let mut choices = vec!["Not set".to_string()];
         choices.extend(options.iter().map(|(_, name)| name.clone()));
         let selected = options
@@ -759,19 +764,37 @@ fn defaults() -> Page {
             .position(|(desktop, _)| desktop == &value)
             .map(|index| index as i32 + 1)
             .unwrap_or(0);
+        let display = if value.is_empty() {
+            "Not set".to_string()
+        } else {
+            options
+                .iter()
+                .find(|(desktop, _)| desktop == &value)
+                .map(|(_, name)| name.clone())
+                .unwrap_or_else(|| desktop_name(&value))
+        };
         rows.push(Row {
             kind: "choice".into(),
             id: format!("cat:{id}"),
             label: (*label).into(),
-            hint: "Applies as you change it.".into(),
-            value: desktop_name(&value),
+            value: display,
             detail: value,
             selected,
             options: choices,
             ..Row::default()
         });
     }
-    p.rows("Apps", rows)
+    // Defaults.svelte line 58: a single Hint at the bottom of the Apps
+    // card. `tag: "plain"` keeps the row separator off, like the
+    // Svelte <p class="hint"> which is not a .field-row.
+    rows.push(Row {
+        kind: "hint".into(),
+        id: "defaults-hint".into(),
+        label: "Applies as you change it.".into(),
+        tag: "plain".into(),
+        ..Row::default()
+    });
+    rows
 }
 
 fn default_mimes(id: &str) -> &'static [&'static str] {
@@ -839,34 +862,382 @@ fn installed_apps() -> Vec<(String, String)> {
     options
 }
 
-fn default_app_options(mimes: &[&str]) -> Vec<(String, String)> {
-    installed_apps()
+/// One scanned desktop entry, mirroring `DesktopMeta` in
+/// src/src/commands/defaults.rs.
+#[derive(Clone, Debug, PartialEq)]
+struct DefaultAppMeta {
+    id: String,
+    name: String,
+    exec: Option<String>,
+    mimes: Vec<String>,
+    terminal: bool,
+}
+
+/// First word of an Exec line with any path and quotes removed.
+fn default_command_binary(command: &str) -> Option<String> {
+    let first = command.split_whitespace().next()?;
+    let first = first.trim_matches(|c| c == '"' || c == '\'');
+    let name = first.rsplit('/').next()?;
+    (!name.is_empty()).then(|| name.to_string())
+}
+
+fn parse_default_desktop(id: &str, text: &str) -> Option<DefaultAppMeta> {
+    let mut in_entry = false;
+    let mut name = String::new();
+    let mut exec = None;
+    let mut mimes = Vec::new();
+    let mut terminal = false;
+    let mut hidden = false;
+    for line in text.lines().map(str::trim) {
+        if line.starts_with('[') {
+            in_entry = line.eq_ignore_ascii_case("[Desktop Entry]");
+            continue;
+        }
+        if !in_entry {
+            continue;
+        }
+        if let Some(v) = line.strip_prefix("Name=") {
+            if name.is_empty() {
+                name = v.to_string();
+            }
+        } else if let Some(v) = line.strip_prefix("Exec=") {
+            if exec.is_none() {
+                exec = default_command_binary(v);
+            }
+        } else if let Some(v) = line.strip_prefix("MimeType=") {
+            mimes = v
+                .split(';')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect();
+        } else if let Some(v) = line.strip_prefix("Categories=") {
+            terminal |= v.split(';').any(|c| c.trim() == "TerminalEmulator");
+        } else if line == "Hidden=true" || line == "NoDisplay=true" {
+            hidden = true;
+        }
+    }
+    if hidden || name.is_empty() {
+        return None;
+    }
+    Some(DefaultAppMeta {
+        id: id.to_string(),
+        name,
+        exec,
+        mimes,
+        terminal,
+    })
+}
+
+fn scan_default_apps_in(dirs: &[PathBuf]) -> Vec<DefaultAppMeta> {
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for dir in dirs {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("desktop") {
+                continue;
+            }
+            let Some(id) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if !seen.insert(id.to_string()) {
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            if let Some(meta) = parse_default_desktop(id, &text) {
+                out.push(meta);
+            }
+        }
+    }
+    out.sort_by_key(|a| a.name.to_lowercase());
+    out
+}
+
+/// The [Default Applications] section of mimeapps.list only, first
+/// desktop id per MIME type (later duplicates win, as in the Tauri
+/// backend's map). [Added Associations] is not a default.
+fn parse_default_applications(text: &str) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    let mut in_defaults = false;
+    for line in text.lines() {
+        let t = line.trim();
+        if t.starts_with('[') {
+            in_defaults = t.eq_ignore_ascii_case("[Default Applications]");
+            continue;
+        }
+        if !in_defaults || t.is_empty() || t.starts_with('#') {
+            continue;
+        }
+        if let Some((k, v)) = t.split_once('=') {
+            let desktop = v.split(';').next().unwrap_or("").trim();
+            if !desktop.is_empty() {
+                map.insert(k.trim().to_string(), desktop.to_string());
+            }
+        }
+    }
+    map
+}
+
+fn current_for_category(defaults_map: &HashMap<String, String>, mimes: &[&str]) -> String {
+    for mime in mimes {
+        if let Some(v) = defaults_map.get(*mime) {
+            return v.clone();
+        }
+    }
+    String::new()
+}
+
+fn options_for_category(
+    apps: &[DefaultAppMeta],
+    category: &str,
+    mimes: &[&str],
+    current: &str,
+    current_name: &dyn Fn(&str) -> Option<String>,
+) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for app in apps {
+        let matches = if category == "terminal" {
+            app.terminal || app.mimes.iter().any(|m| mimes.contains(&m.as_str()))
+        } else {
+            app.mimes.iter().any(|m| mimes.contains(&m.as_str()))
+        };
+        if matches && seen.insert(app.id.clone()) {
+            out.push((app.id.clone(), app.name.clone()));
+        }
+    }
+    if !current.is_empty() && !seen.contains(current) {
+        out.insert(
+            0,
+            (
+                current.to_string(),
+                current_name(current)
+                    .unwrap_or_else(|| current.trim_end_matches(".desktop").to_string()),
+            ),
+        );
+    }
+    out
+}
+
+fn valid_default_desktop_id(id: &str) -> bool {
+    let bytes = id.as_bytes();
+    bytes.ends_with(b".desktop")
+        && bytes.len() > ".desktop".len()
+        && bytes.len() <= 128
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(*b, b'-' | b'_' | b'.' | b'+'))
+}
+
+/// Name of a desktop entry the scan skips (NoDisplay/Hidden), read
+/// straight from its file, like `hidden_desktop_name` in the Tauri
+/// backend. Invalid ids are never joined onto a directory.
+fn hidden_desktop_name_in(dirs: &[PathBuf], id: &str) -> Option<String> {
+    if !valid_default_desktop_id(id) {
+        return None;
+    }
+    dirs.iter().find_map(|dir| {
+        let text = std::fs::read_to_string(dir.join(id)).ok()?;
+        let mut in_entry = false;
+        for line in text.lines().map(str::trim) {
+            if line.starts_with('[') {
+                in_entry = line.eq_ignore_ascii_case("[Desktop Entry]");
+            } else if in_entry {
+                if let Some(v) = line.strip_prefix("Name=") {
+                    return Some(v.to_string()).filter(|v| !v.is_empty());
+                }
+            }
+        }
+        None
+    })
+}
+
+fn is_terminal_app(app: &DefaultAppMeta) -> bool {
+    app.terminal || app.mimes.iter().any(|m| m == "x-scheme-handler/terminal")
+}
+
+fn matches_terminal_binary(app: &DefaultAppMeta, binary: &str) -> bool {
+    let stem = app.id.trim_end_matches(".desktop");
+    app.exec.as_deref() == Some(binary) || stem.eq_ignore_ascii_case(binary)
+}
+
+/// An explicit user choice: xdg-terminals.list first, then the
+/// terminal MIME association, returned as written even if the
+/// desktop entry has since been removed.
+fn configured_terminal(
+    defaults_map: &HashMap<String, String>,
+    terminals_text: Option<&str>,
+) -> String {
+    let listed = terminals_text
         .into_iter()
-        .filter(|(id, _)| {
-            for dir in applications_dirs() {
-                let Ok(text) = std::fs::read_to_string(dir.join(id)) else {
-                    continue;
-                };
-                let mut in_entry = false;
-                for line in text.lines().map(str::trim) {
-                    if line.starts_with('[') {
-                        in_entry = line.eq_ignore_ascii_case("[Desktop Entry]");
-                    } else if in_entry {
-                        if let Some(value) = line.strip_prefix("MimeType=") {
-                            if value
-                                .split(';')
-                                .any(|mime| mimes.iter().any(|wanted| wanted == &mime.trim()))
-                            {
-                                return true;
-                            }
-                        }
+        .flat_map(str::lines)
+        .map(str::trim)
+        .find(|l| !l.is_empty() && !l.starts_with('#'))
+        .unwrap_or("");
+    if !listed.is_empty() {
+        return listed.to_string();
+    }
+    current_for_category(defaults_map, &["x-scheme-handler/terminal"])
+}
+
+/// The terminal the desktop will actually use when nothing is
+/// configured: the Super+Enter bind if it names an installed
+/// terminal, else a sole installed terminal, else unset.
+fn effective_terminal(
+    defaults_map: &HashMap<String, String>,
+    terminals_text: Option<&str>,
+    apps: &[DefaultAppMeta],
+    bound_command: Option<&str>,
+) -> String {
+    let configured = configured_terminal(defaults_map, terminals_text);
+    if !configured.is_empty() {
+        return configured;
+    }
+    if let Some(binary) = bound_command.and_then(default_command_binary) {
+        if let Some(app) = apps
+            .iter()
+            .find(|a| is_terminal_app(a) && matches_terminal_binary(a, &binary))
+        {
+            return app.id.clone();
+        }
+    }
+    let terminals: Vec<&DefaultAppMeta> = apps.iter().filter(|a| is_terminal_app(a)).collect();
+    if terminals.len() == 1 {
+        return terminals[0].id.clone();
+    }
+    String::new()
+}
+
+/// The command bound to Super+Enter in binds.json, mirroring
+/// `terminal_bind_in` in src/src/commands/keybinds.rs. Stored binds
+/// carry `command` at the top level of each bind object.
+fn terminal_bind_command_from_binds(text: &str) -> Option<String> {
+    let root: serde_json::Value = serde_json::from_str(text).ok()?;
+    let default_mods: Vec<String> = root
+        .get("default_mods")
+        .and_then(serde_json::Value::as_array)
+        .map(|mods| {
+            mods.iter()
+                .filter_map(|m| m.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut binds: Vec<&serde_json::Value> = Vec::new();
+    for key in ["bindings", "globals", "common"] {
+        if let Some(arr) = root.get(key).and_then(serde_json::Value::as_array) {
+            binds.extend(arr.iter());
+        }
+    }
+    if let Some(layouts) = root.get("layouts").and_then(serde_json::Value::as_object) {
+        for arr in layouts.values() {
+            if let Some(arr) = arr.as_array() {
+                binds.extend(arr.iter());
+            }
+        }
+    }
+    for bind in binds {
+        if bind.get("action").and_then(serde_json::Value::as_str) != Some("exec") {
+            continue;
+        }
+        let Some(key) = bind.get("key").and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        if !key.eq_ignore_ascii_case("RETURN") && !key.eq_ignore_ascii_case("ENTER") {
+            continue;
+        }
+        let mods: Vec<String> = match bind.get("mods") {
+            Some(serde_json::Value::Array(mods)) => mods
+                .iter()
+                .filter_map(|m| m.as_str().map(str::to_string))
+                .collect(),
+            _ => default_mods.clone(),
+        };
+        if !mods.iter().any(|m| m.eq_ignore_ascii_case("SUPER")) {
+            continue;
+        }
+        if let Some(command) = bind.get("command").and_then(serde_json::Value::as_str) {
+            return Some(command.to_string());
+        }
+    }
+    None
+}
+
+fn read_terminal_bind_command() -> Option<String> {
+    let text = std::fs::read_to_string(config_dir().join("hypr/binds.json")).ok()?;
+    terminal_bind_command_from_binds(&text)
+}
+
+/// Set every MIME type of one category to `desktop` in the
+/// [Default Applications] section, creating the section if needed.
+/// Mirrors `upsert_defaults` in src/src/commands/defaults.rs for a
+/// single category: named keys are replaced in place, missing keys
+/// are appended at the end of the section, everything else (other
+/// sections, comments) is preserved.
+fn upsert_default_category(existing: &str, mimes: &[&str], desktop: &str) -> String {
+    if existing.trim().is_empty() {
+        let mut out = String::from("[Default Applications]\n");
+        for mime in mimes {
+            out.push_str(&format!("{mime}={desktop}\n"));
+        }
+        return out;
+    }
+    let mut out = String::new();
+    let mut in_defaults = false;
+    let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    let mut wrote_header = false;
+    for line in existing.lines() {
+        let t = line.trim();
+        if t.starts_with('[') {
+            if in_defaults {
+                for mime in mimes {
+                    if seen.insert(mime) {
+                        out.push_str(&format!("{mime}={desktop}\n"));
                     }
                 }
-                break;
             }
-            false
-        })
-        .collect()
+            in_defaults = t.eq_ignore_ascii_case("[Default Applications]");
+            if in_defaults {
+                wrote_header = true;
+            }
+            out.push_str(line);
+            out.push('\n');
+            continue;
+        }
+        if in_defaults {
+            if let Some((k, _)) = t.split_once('=') {
+                let key = k.trim();
+                if mimes.contains(&key) {
+                    out.push_str(&format!("{key}={desktop}\n"));
+                    seen.insert(mimes.iter().copied().find(|m| *m == key).unwrap());
+                    continue;
+                }
+            }
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    if in_defaults {
+        for mime in mimes {
+            if seen.insert(mime) {
+                out.push_str(&format!("{mime}={desktop}\n"));
+            }
+        }
+    } else if !wrote_header {
+        if !out.ends_with('\n') && !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str("\n[Default Applications]\n");
+        for mime in mimes {
+            out.push_str(&format!("{mime}={desktop}\n"));
+        }
+    }
+    out
 }
 
 fn defaults_action(id: &str, action: &str) -> Result<(), String> {
@@ -885,21 +1256,25 @@ fn defaults_action(id: &str, action: &str) -> Result<(), String> {
     let path = config_dir().join("mimeapps.list");
     let text = std::fs::read_to_string(&path).unwrap_or_default();
     let mimes = default_mimes(category);
-    let options = default_app_options(mimes);
+    let dirs = applications_dirs();
+    let apps = scan_default_apps_in(&dirs);
+    let defaults_map = parse_default_applications(&text);
+    let terminals_text = std::fs::read_to_string(config_dir().join("xdg-terminals.list")).ok();
+    let current = if category == "terminal" {
+        effective_terminal(
+            &defaults_map,
+            terminals_text.as_deref(),
+            &apps,
+            read_terminal_bind_command().as_deref(),
+        )
+    } else {
+        current_for_category(&defaults_map, mimes)
+    };
+    let resolver = |id: &str| hidden_desktop_name_in(&dirs, id);
+    let options = options_for_category(&apps, category, mimes, &current, &resolver);
     if options.is_empty() {
         return Err("no installed app handles that".into());
     }
-    let current = text
-        .lines()
-        .find_map(|line| {
-            let (mime, desktop) = line.split_once('=')?;
-            if mimes.contains(&mime.trim()) {
-                Some(desktop.split(';').next().unwrap_or("").trim().to_string())
-            } else {
-                None
-            }
-        })
-        .unwrap_or_default();
     let index = if action == "select" {
         options
             .iter()
@@ -914,6 +1289,9 @@ fn defaults_action(id: &str, action: &str) -> Result<(), String> {
         .ok_or("That app is no longer installed")?
         .0
         .clone();
+    if !valid_default_desktop_id(&desktop) {
+        return Err(format!("invalid desktop id '{desktop}'"));
+    }
     if category == "terminal" {
         crate::config::atomic_write(
             &config_dir().join("xdg-terminals.list"),
@@ -921,37 +1299,9 @@ fn defaults_action(id: &str, action: &str) -> Result<(), String> {
         )
         .map_err(|error| error.to_string())?;
     }
-    let mut lines: Vec<String> = Vec::new();
-    let mut in_defaults = false;
-    let mut wrote = false;
-    for line in text.lines() {
-        let trimmed = line.trim();
-        if trimmed.starts_with('[') {
-            if in_defaults && !wrote {
-                for mime in mimes {
-                    lines.push(format!("{mime}={desktop};"));
-                }
-                wrote = true;
-            }
-            in_defaults = trimmed.eq_ignore_ascii_case("[Default Applications]");
-        }
-        if in_defaults {
-            if let Some((mime, _)) = trimmed.split_once('=') {
-                if mimes.contains(&mime.trim()) {
-                    continue;
-                }
-            }
-        }
-        lines.push(line.to_string());
-    }
-    if !wrote {
-        lines.push("[Default Applications]".into());
-        for mime in mimes {
-            lines.push(format!("{mime}={desktop};"));
-        }
-    }
+    let out = upsert_default_category(&text, mimes, &desktop);
     std::fs::create_dir_all(config_dir()).map_err(|error| error.to_string())?;
-    std::fs::write(&path, lines.join("\n") + "\n").map_err(|error| error.to_string())?;
+    std::fs::write(&path, out).map_err(|error| error.to_string())?;
     let _ = Command::new("update-desktop-database")
         .arg(home_dir().join(".local/share/applications"))
         .status();
@@ -983,6 +1333,354 @@ fn desktop_name(id: &str) -> String {
         }
     }
     id.trim_end_matches(".desktop").to_string()
+}
+
+#[cfg(test)]
+mod defaults_tests {
+    use super::*;
+
+    fn fixture_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "bos-settings-defaults-test-{}-{tag}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn write_desktop(dir: &PathBuf, file: &str, body: &str) {
+        std::fs::write(dir.join(file), body).unwrap();
+    }
+
+    fn meta(id: &str, exec: &str, terminal: bool) -> DefaultAppMeta {
+        DefaultAppMeta {
+            id: id.into(),
+            name: id.trim_end_matches(".desktop").into(),
+            exec: default_command_binary(exec),
+            mimes: vec![],
+            terminal,
+        }
+    }
+
+    #[test]
+    fn parse_default_applications_reads_only_default_applications() {
+        let text = "\
+[Added Associations]
+text/html=added.desktop;
+x-scheme-handler/http=added.desktop;
+
+[Default Applications]
+# a comment
+x-scheme-handler/http=userapp-Zen-W24BP3.desktop
+text/html=zen.desktop;userapp-Zen-W24BP3.desktop;
+text/html=last.desktop
+inode/directory=org.kde.dolphin.desktop;
+";
+        let map = parse_default_applications(text);
+        assert_eq!(
+            map.get("x-scheme-handler/http").unwrap(),
+            "userapp-Zen-W24BP3.desktop"
+        );
+        assert_eq!(map.get("text/html").unwrap(), "last.desktop");
+        assert_eq!(
+            map.get("inode/directory").unwrap(),
+            "org.kde.dolphin.desktop"
+        );
+        assert_eq!(map.len(), 3);
+        assert_eq!(
+            current_for_category(
+                &map,
+                &[
+                    "x-scheme-handler/http",
+                    "x-scheme-handler/https",
+                    "text/html"
+                ]
+            ),
+            "userapp-Zen-W24BP3.desktop"
+        );
+    }
+
+    #[test]
+    fn effective_terminal_matches_tauri_detection() {
+        let apps = vec![
+            meta("kitty.desktop", "kitty", true),
+            meta("foot.desktop", "foot", true),
+        ];
+        let empty = HashMap::new();
+        // Explicit xdg-terminals.list choice wins over the bind.
+        assert_eq!(
+            effective_terminal(&empty, Some("foot.desktop\n"), &apps, Some("kitty")),
+            "foot.desktop"
+        );
+        // Explicit mimeapps choice is also honoured as written.
+        let mut with_mime = HashMap::new();
+        with_mime.insert("x-scheme-handler/terminal".into(), "foot.desktop".into());
+        assert_eq!(
+            effective_terminal(&with_mime, None, &apps, None),
+            "foot.desktop"
+        );
+        // Bound terminal when installed.
+        assert_eq!(
+            effective_terminal(&empty, None, &apps, Some("/usr/bin/foot --server")),
+            "foot.desktop"
+        );
+        // Several installed terminals and no choice: unset, never guessed.
+        assert_eq!(effective_terminal(&empty, None, &apps, None), "");
+        // A bound terminal that is not installed is not claimed; the
+        // sole installed terminal is used instead.
+        let only_foot = vec![meta("foot.desktop", "foot", true)];
+        assert_eq!(
+            effective_terminal(&empty, None, &only_foot, Some("kitty")),
+            "foot.desktop"
+        );
+        assert_eq!(effective_terminal(&empty, None, &[], None), "");
+        assert_eq!(
+            effective_terminal(&empty, None, &only_foot, None),
+            "foot.desktop"
+        );
+    }
+
+    #[test]
+    fn terminal_bind_command_finds_super_enter() {
+        let flat = r#"{"default_mods":["SUPER"],"bindings":[
+            {"action":"exec","key":"Q","command":"nope"},
+            {"action":"exec","key":"RETURN","command":"/usr/bin/kitty"}
+        ]}"#;
+        assert_eq!(
+            terminal_bind_command_from_binds(flat).as_deref(),
+            Some("/usr/bin/kitty")
+        );
+        let layouts = r#"{"layouts":{"us":[
+            {"action":"exec","key":"enter","mods":["ctrl"],"command":"not-super"},
+            {"action":"exec","key":"ENTER","mods":["SUPER"],"command":"foot"}
+        ]}}"#;
+        assert_eq!(
+            terminal_bind_command_from_binds(layouts).as_deref(),
+            Some("foot")
+        );
+        let no_bind = r#"{"bindings":[{"action":"exec","key":"RETURN","mods":[],"command":"x"}]}"#;
+        assert_eq!(terminal_bind_command_from_binds(no_bind), None);
+        assert_eq!(terminal_bind_command_from_binds("not json"), None);
+    }
+
+    #[test]
+    fn upsert_replaces_named_keys_and_appends_missing() {
+        let existing = "\
+# keep
+[Default Applications]
+text/html=old.desktop
+image/png=org.gnome.Loupe.desktop
+
+[Added Associations]
+text/html=extra.desktop;
+";
+        let out = upsert_default_category(
+            existing,
+            &[
+                "x-scheme-handler/http",
+                "x-scheme-handler/https",
+                "text/html",
+            ],
+            "zen.desktop",
+        );
+        assert!(out.contains("# keep"));
+        assert!(out.contains("x-scheme-handler/http=zen.desktop\n"));
+        assert!(out.contains("x-scheme-handler/https=zen.desktop\n"));
+        assert!(out.contains("text/html=zen.desktop\n"));
+        assert!(!out.contains("old.desktop"));
+        assert!(out.contains("image/png=org.gnome.Loupe.desktop"));
+        assert!(out.contains("[Added Associations]"));
+        assert!(out.contains("text/html=extra.desktop;"));
+        assert_eq!(out.matches("[Default Applications]").count(), 1);
+        assert_eq!(out.matches("text/html=zen.desktop").count(), 1);
+        // Missing keys land inside the section, before the next one.
+        let defaults_at = out.find("[Default Applications]").unwrap();
+        let http_at = out.find("x-scheme-handler/http=zen.desktop").unwrap();
+        let added_at = out.find("[Added Associations]").unwrap();
+        assert!(defaults_at < http_at && http_at < added_at);
+
+        // Section at EOF: appended in place, no second header.
+        let eof = "[Default Applications]\ntext/html=old.desktop\n";
+        let out =
+            upsert_default_category(eof, &["text/html", "x-scheme-handler/http"], "zen.desktop");
+        assert_eq!(out.matches("[Default Applications]").count(), 1);
+        assert!(out.contains("x-scheme-handler/http=zen.desktop\n"));
+        assert!(!out.contains("old.desktop"));
+
+        // No section yet, and empty file.
+        let out = upsert_default_category("[Other]\na=b\n", &["text/plain"], "ed.desktop");
+        assert!(out.contains("[Default Applications]\ntext/plain=ed.desktop\n"));
+        let out = upsert_default_category("", &["text/plain"], "ed.desktop");
+        assert_eq!(out, "[Default Applications]\ntext/plain=ed.desktop\n");
+    }
+
+    #[test]
+    fn fixture_scan_and_rows_detect_browser_and_terminal() {
+        let sys = fixture_dir("sys");
+        let home = fixture_dir("home");
+        write_desktop(
+            &sys,
+            "zen.desktop",
+            "[Desktop Entry]\nName=Zen Browser\nExec=zen %u\nMimeType=x-scheme-handler/http;x-scheme-handler/https;text/html;\n",
+        );
+        write_desktop(
+            &sys,
+            "kitty.desktop",
+            "[Desktop Entry]\nName=kitty\nExec=/usr/bin/kitty --single-instance\nCategories=System;TerminalEmulator;\n",
+        );
+        write_desktop(
+            &sys,
+            "foot.desktop",
+            "[Desktop Entry]\nName=foot\nExec=foot\nCategories=TerminalEmulator;\n",
+        );
+        write_desktop(
+            &sys,
+            "org.kde.dolphin.desktop",
+            "[Desktop Entry]\nName=Dolphin\nExec=dolphin\nMimeType=inode/directory;\n",
+        );
+        write_desktop(
+            &sys,
+            "swayimg.desktop",
+            "[Desktop Entry]\nName=swayimg\nExec=swayimg\nMimeType=image/png;image/jpeg;image/webp;image/gif;image/svg+xml;\n",
+        );
+        write_desktop(
+            &sys,
+            "evince.desktop",
+            "[Desktop Entry]\nName=Evince\nExec=evince\nMimeType=application/pdf;\n",
+        );
+        write_desktop(
+            &sys,
+            "org.gnome.TextEditor.desktop",
+            "[Desktop Entry]\nName=Text Editor\nExec=gnome-text-editor\nMimeType=text/plain;text/markdown;\n",
+        );
+        // The browser-registered hidden entry: NoDisplay, no MimeType.
+        write_desktop(
+            &home,
+            "userapp-Zen-W24BP3.desktop",
+            "[Desktop Entry]\nNoDisplay=true\nExec=/opt/zen/zen-bin %u\nName=Zen\n",
+        );
+        let dirs = vec![sys.clone(), home.clone()];
+        let apps = scan_default_apps_in(&dirs);
+        let mimeapps = "\
+[Default Applications]
+x-scheme-handler/http=userapp-Zen-W24BP3.desktop
+x-scheme-handler/https=userapp-Zen-W24BP3.desktop
+text/html=userapp-Zen-W24BP3.desktop
+inode/directory=org.kde.dolphin.desktop
+x-scheme-handler/terminal=kitty.desktop
+image/png=swayimg.desktop
+application/pdf=evince.desktop
+text/plain=org.gnome.TextEditor.desktop
+
+[Added Associations]
+text/html=zen.desktop;
+";
+        let map = parse_default_applications(mimeapps);
+        let resolver = |id: &str| hidden_desktop_name_in(&dirs, id);
+        let rows = defaults_rows(&map, Some("kitty.desktop\n"), None, &apps, &resolver);
+        let scanned_ids: Vec<String> = apps.iter().map(|a| a.id.clone()).collect();
+        let _ = std::fs::remove_dir_all(&sys);
+        let _ = std::fs::remove_dir_all(&home);
+
+        // Hidden entries are not scanned as options.
+        assert!(!scanned_ids
+            .iter()
+            .any(|id| id == "userapp-Zen-W24BP3.desktop"));
+        assert!(scanned_ids.iter().any(|id| id == "kitty.desktop"));
+
+        let labels: Vec<&str> = rows.iter().map(|r| r.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            [
+                "Browser",
+                "File manager",
+                "Terminal",
+                "Images",
+                "PDF",
+                "Editor",
+                "Applies as you change it."
+            ]
+        );
+        // Exactly one applies-hint, at the bottom of the card, and no
+        // per-row hints.
+        let hint_rows: Vec<&Row> = rows
+            .iter()
+            .filter(|r| {
+                r.label == "Applies as you change it." || r.hint == "Applies as you change it."
+            })
+            .collect();
+        assert_eq!(hint_rows.len(), 1);
+        assert_eq!(rows.last().unwrap().kind, "hint");
+        assert_eq!(rows.last().unwrap().tag, "plain");
+        for row in &rows[..6] {
+            assert_eq!(row.kind, "choice");
+            assert_eq!(row.hint, "");
+        }
+
+        let by_label = |label: &str| rows.iter().find(|r| r.label == label).unwrap();
+        // Browser: the hidden userapp entry is the current default and
+        // is shown by name, not as "Not set".
+        let browser = by_label("Browser");
+        assert_eq!(browser.detail, "userapp-Zen-W24BP3.desktop");
+        assert_eq!(browser.value, "Zen");
+        assert_eq!(browser.selected, 1);
+        assert_eq!(browser.options[0], "Not set");
+        assert_eq!(browser.options[1], "Zen");
+        assert!(browser.options.iter().any(|o| o == "Zen Browser"));
+        // Terminal: kitty has no MimeType, only the TerminalEmulator
+        // category, and must still be an option and the selection.
+        let terminal = by_label("Terminal");
+        assert_eq!(terminal.detail, "kitty.desktop");
+        assert_eq!(terminal.value, "kitty");
+        assert!(terminal.selected > 0);
+        assert_eq!(
+            terminal.options[terminal.selected as usize].as_str(),
+            "kitty"
+        );
+        assert!(terminal.options.iter().any(|o| o == "foot"));
+        // The remaining categories resolve from mimeapps.list.
+        assert_eq!(by_label("File manager").detail, "org.kde.dolphin.desktop");
+        assert_eq!(by_label("File manager").value, "Dolphin");
+        assert_eq!(by_label("Images").detail, "swayimg.desktop");
+        assert_eq!(by_label("PDF").detail, "evince.desktop");
+        assert_eq!(by_label("Editor").detail, "org.gnome.TextEditor.desktop");
+        for label in ["File manager", "Images", "PDF", "Editor"] {
+            assert!(by_label(label).selected > 0, "{label} must be set");
+        }
+    }
+
+    #[test]
+    fn unset_categories_show_not_set() {
+        let apps = vec![
+            meta("kitty.desktop", "kitty", true),
+            meta("foot.desktop", "foot", true),
+            DefaultAppMeta {
+                id: "zen.desktop".into(),
+                name: "Zen Browser".into(),
+                exec: Some("zen".into()),
+                mimes: vec!["text/html".into()],
+                terminal: false,
+            },
+        ];
+        let no_name = |_: &str| None;
+        let rows = defaults_rows(&HashMap::new(), None, None, &apps, &no_name);
+        let browser = rows.iter().find(|r| r.label == "Browser").unwrap();
+        assert_eq!(browser.detail, "");
+        assert_eq!(browser.value, "Not set");
+        assert_eq!(browser.selected, 0);
+        assert!(browser.options.iter().any(|o| o == "Zen Browser"));
+        // Two installed terminals, no explicit choice: unset.
+        let terminal = rows.iter().find(|r| r.label == "Terminal").unwrap();
+        assert_eq!(terminal.detail, "");
+        assert_eq!(terminal.value, "Not set");
+        assert_eq!(terminal.selected, 0);
+        // Bound terminal resolves when nothing is configured.
+        let rows = defaults_rows(&HashMap::new(), None, Some("foot"), &apps, &no_name);
+        let terminal = rows.iter().find(|r| r.label == "Terminal").unwrap();
+        assert_eq!(terminal.detail, "foot.desktop");
+        assert!(terminal.selected > 0);
+    }
 }
 
 // ------------------------------------------------------------------- printers
