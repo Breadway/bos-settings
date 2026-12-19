@@ -4159,7 +4159,22 @@ fn sharing_action(id: &str, action: &str, checked: bool) -> Result<Option<String
     Ok(None)
 }
 
-fn bluetooth() -> Page {
+#[derive(Clone, Debug, Default)]
+struct BluetoothView {
+    adding: bool,
+    found: Option<Vec<crate::bluetooth::Device>>,
+    scanning: bool,
+    busy: Option<String>,
+    pair_error: String,
+    notice: String,
+    error: String,
+}
+
+fn bluetooth_page_from(
+    state: &crate::bluetooth::State,
+    devices: &[crate::bluetooth::Device],
+    view: &BluetoothView,
+) -> Page {
     use crate::bluetooth::State;
     let mut p = page(
         "bluetooth",
@@ -4167,127 +4182,159 @@ fn bluetooth() -> Page {
         "Bluetooth",
         "Your devices, with battery where they report it.",
     );
-    let state = crate::bluetooth::state();
-    let mut devices = crate::bluetooth::devices();
-    devices.retain(|device| device.paired);
-    let connected = devices.iter().filter(|device| device.connected).count();
-    let mut h = match &state {
-        State::ServiceOff => hero(
-            "Bluetooth service is off",
-            "This computer has Bluetooth, but the service that runs it isn't started. Starting it asks for your password.",
-        ),
-        State::NoAdapter => hero(
-            "No Bluetooth adapter found",
-            "This computer doesn't have Bluetooth, or it is switched off in the firmware settings.",
-        ),
-        State::Ready { powered: false } => hero(
-            "Bluetooth is off",
-            "Turn it on to use your headphones, controllers and other devices.",
-        ),
-        State::Ready { powered: true } => hero(
-            "Bluetooth is on",
-            &format!("{connected} connected · {} paired", devices.len()),
-        ),
-    };
-    h.icon = crate::icons::commands("bluetooth").into();
-    if let State::Ready { powered } = state {
-        h.tag = "toggle".into();
-        h.on = powered;
-        if powered {
+    match state {
+        State::ServiceOff => {
+            let empty = Block {
+                kind: "empty".into(),
+                icon: crate::icons::commands("bt-off").into(),
+                title: "The Bluetooth service is off".into(),
+                hint: "This computer has Bluetooth, but the service that runs it isn't started. Starting it asks for your password.".into(),
+                action: "Start Bluetooth".into(),
+                value: "Check again".into(),
+                primary: true,
+                ..Block::default()
+            };
+            p = p.push(empty);
+            bluetooth_messages(&mut p, view);
+            return p;
+        }
+        State::NoAdapter => {
+            let empty = Block {
+                kind: "empty".into(),
+                icon: crate::icons::commands("bt-off").into(),
+                title: "No Bluetooth adapter found".into(),
+                hint: "This computer doesn't have Bluetooth, or it is switched off in the firmware settings.".into(),
+                ..Block::default()
+            };
+            return p.push(empty);
+        }
+        State::Ready { powered: false } => {
+            let mut h = hero(
+                "Bluetooth is off",
+                "Turn it on to use your headphones, controllers and other devices.",
+            );
+            h.icon = crate::icons::commands("bt-off").into();
+            h.tag = "toggle".into();
+            h.on = false;
+            p = p.push(h);
+            bluetooth_messages(&mut p, view);
+            return p;
+        }
+        State::Ready { powered: true } => {
+            let connected = devices.iter().filter(|device| device.connected).count();
+            let mut h = hero(
+                "Bluetooth is on",
+                &format!("{connected} connected · {} paired", devices.len()),
+            );
+            h.icon = crate::icons::commands("bluetooth").into();
+            h.tag = "toggle".into();
+            h.on = true;
             h.action = "Add device".into();
             h.action_icon = crate::icons::commands("plus").into();
             h.primary = true;
+            p = p.push(h);
+            bluetooth_messages(&mut p, view);
         }
     }
-    p = p.push(h);
 
-    match state {
-        State::ServiceOff => {
-            p = p.rows(
-                "Bluetooth service",
-                vec![
-                    Row {
-                        kind: "line".into(),
-                        id: "bt-start".into(),
-                        label: "Start Bluetooth".into(),
-                        hint: "Starts the background service now.".into(),
-                        action: "Start Bluetooth".into(),
-                        primary: true,
-                        ..Row::default()
-                    },
-                    Row {
-                        kind: "line".into(),
-                        id: "bt-check".into(),
-                        label: "Check again".into(),
-                        action: "Check again".into(),
-                        ..Row::default()
-                    },
-                ],
-            );
-            return p;
-        }
-        State::NoAdapter => return p,
-        State::Ready { powered: false } => return p,
-        State::Ready { powered: true } => {}
-    }
-
-    let adding = bluetooth_adding();
-    if adding {
-        let found = bluetooth_found();
+    if view.adding {
         let mut block = group("Add a device");
         block.hint = "Put your device in pairing mode. It shows up here.".into();
-        if found.is_empty() {
+        match &view.found {
+            None => block.rows.push(row("hint", "Looking for devices…")),
+            Some(found) => {
+                let named: Vec<&crate::bluetooth::Device> =
+                    found.iter().filter(|device| device.named).collect();
+                let unnamed: Vec<&crate::bluetooth::Device> =
+                    found.iter().filter(|device| !device.named).collect();
+                if named.is_empty() {
+                    block.rows.push(row(
+                        "hint",
+                        "Nothing found yet. Check the device is in pairing mode, then scan again.",
+                    ));
+                }
+                for device in named {
+                    let kind = crate::bluetooth::kind(&device.icon);
+                    block.rows.push(Row {
+                        kind: "item".into(),
+                        id: format!("pair:{}", device.address),
+                        label: device.name.clone(),
+                        hint: if kind.word.is_empty() {
+                            "Device".into()
+                        } else {
+                            kind.word.into()
+                        },
+                        icon: crate::icons::commands(kind.icon).into(),
+                        action: if view.busy.as_deref() == Some(device.address.as_str()) {
+                            "Pairing…".into()
+                        } else {
+                            "Pair".into()
+                        },
+                        primary: true,
+                        enabled: view.busy.is_none(),
+                        ..Row::default()
+                    });
+                }
+                if !unnamed.is_empty() {
+                    let open = disclosure_open("bt-unnamed", false);
+                    let count = unnamed.len();
+                    block.rows.push(Row {
+                        kind: "disclosure".into(),
+                        id: "bt-unnamed".into(),
+                        label: format!(
+                            "{} nearby {} share a name",
+                            count,
+                            if count == 1 {
+                                "device doesn't"
+                            } else {
+                                "devices don't"
+                            }
+                        ),
+                        action: if open { "Hide" } else { "Show" }.into(),
+                        ..Row::default()
+                    });
+                    if open {
+                        block.rows.push(row(
+                            "hint",
+                            "Usually phones, trackers and beacons. Pair one only if you know which it is.",
+                        ));
+                        for device in unnamed {
+                            block.rows.push(Row {
+                                kind: "item".into(),
+                                id: format!("pair:{}", device.address),
+                                label: "Unnamed device".into(),
+                                hint: device.address.clone(),
+                                action: if view.busy.as_deref() == Some(device.address.as_str()) {
+                                    "Pairing…".into()
+                                } else {
+                                    "Pair".into()
+                                },
+                                primary: false,
+                                enabled: view.busy.is_none(),
+                                ..Row::default()
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        if !view.pair_error.is_empty() {
             block.rows.push(Row {
-                kind: "hint".into(),
-                id: "bt-none".into(),
-                label: "Nothing found yet. Check the device is in pairing mode, then scan again."
-                    .into(),
+                kind: "error".into(),
+                id: "bt-pair-error".into(),
+                label: view.pair_error.clone(),
                 ..Row::default()
             });
         }
-        let unnamed = |device: &crate::bluetooth::Device| {
-            device.name.is_empty()
-                || device
-                    .name
-                    .replace('-', ":")
-                    .eq_ignore_ascii_case(&device.address)
-        };
-        let pair_row = |device: &crate::bluetooth::Device| Row {
-            kind: "line".into(),
-            id: format!("pair:{}", device.address),
-            label: if unnamed(device) {
-                "Unnamed device".into()
-            } else {
-                device.name.clone()
-            },
-            hint: device.address.clone(),
-            action: "Pair".into(),
-            ..Row::default()
-        };
-        block.rows.extend(
-            found
-                .iter()
-                .filter(|device| !device.paired && !unnamed(device))
-                .map(pair_row),
-        );
-        if found.iter().any(|device| !device.paired && unnamed(device)) {
-            block
-                .rows
-                .push(disclosure_row("bt-unnamed", "Unnamed devices"));
-            if disclosure_open("bt-unnamed", false) {
-                block.rows.extend(
-                    found
-                        .iter()
-                        .filter(|device| !device.paired && unnamed(device))
-                        .map(pair_row),
-                );
-            }
-        }
         block.rows.push(Row {
-            kind: "line".into(),
+            kind: "leftbutton".into(),
             id: "bt-scan".into(),
-            label: "Scan again".into(),
-            action: "Scan".into(),
+            action: if view.scanning {
+                "Scanning…".into()
+            } else {
+                "Scan again".into()
+            },
+            enabled: !view.scanning,
             ..Row::default()
         });
         block.rows.push(Row {
@@ -4301,57 +4348,104 @@ fn bluetooth() -> Page {
     }
 
     if devices.is_empty() {
-        return p.rows(
-            "Devices",
-            vec![row(
-                "hint",
-                "No devices yet. Choose Add device to pair one.",
-            )],
-        );
-    }
-    let mut block = Block {
-        kind: "devgrid".into(),
-        ..Block::default()
-    };
-    let mut seen: HashMap<String, usize> = HashMap::new();
-    for device in &devices {
-        *seen.entry(device.name.clone()).or_default() += 1;
-    }
-    for device in devices {
-        block.rows.push(Row {
-            kind: "dev".into(),
-            id: format!("bt:{}", device.address),
-            label: device.name.clone(),
-            hint: format!(
-                "{}{}{}",
-                if device.connected {
-                    "Connected"
-                } else {
-                    "Not connected"
-                },
-                device
-                    .battery
-                    .map(|battery| format!(" · {battery}% battery"))
-                    .unwrap_or_default(),
-                if seen.get(&device.name).copied().unwrap_or(0) > 1 {
-                    format!(" · {}", short_address(&device.address))
-                } else {
-                    String::new()
-                }
-            ),
-            icon: crate::icons::commands("headphones").into(),
-            action: if device.connected {
-                "Disconnect".into()
+        p.push(Block {
+            kind: "empty".into(),
+            icon: crate::icons::commands("bluetooth").into(),
+            title: "No devices yet".into(),
+            hint: "Press Add device and put your device in pairing mode.".into(),
+            ..Block::default()
+        })
+    } else {
+        let mut block = Block {
+            kind: "devgrid".into(),
+            ..Block::default()
+        };
+        let mut counts: HashMap<String, usize> = HashMap::new();
+        for device in devices {
+            *counts.entry(device.name.clone()).or_default() += 1;
+        }
+        for device in devices {
+            let kind = crate::bluetooth::kind(&device.icon);
+            let mut hint = if device.connected {
+                "Connected".to_string()
             } else {
-                "Connect".into()
-            },
-            value: "Forget".into(),
-            checked: device.connected,
-            primary: !device.connected,
-            ..Row::default()
+                "Not connected".to_string()
+            };
+            if let Some(battery) = device.battery {
+                hint.push_str(&format!(" · {battery}% battery"));
+            }
+            if counts.get(&device.name).copied().unwrap_or(0) > 1 {
+                hint.push_str(&format!(" · {}", short_address(&device.address)));
+            }
+            block.rows.push(Row {
+                kind: "dev".into(),
+                id: format!("bt:{}", device.address),
+                label: device.name.clone(),
+                hint,
+                icon: crate::icons::commands(kind.icon).into(),
+                action: if view.busy.as_deref() == Some(device.address.as_str()) {
+                    if device.connected {
+                        "Disconnecting…".into()
+                    } else {
+                        "Connecting…".into()
+                    }
+                } else if device.connected {
+                    "Disconnect".into()
+                } else {
+                    "Connect".into()
+                },
+                value: "Forget".into(),
+                tag: "confirm-explicit".into(),
+                detail: "You'll need to pair it again to use it.".into(),
+                checked: device.connected,
+                primary: !device.connected,
+                ..Row::default()
+            });
+        }
+        p.push(block)
+    }
+}
+
+fn bluetooth_messages(p: &mut Page, view: &BluetoothView) {
+    if !view.notice.is_empty() {
+        p.blocks.push(Block {
+            kind: "ok".into(),
+            value: view.notice.clone(),
+            ..Block::default()
         });
     }
-    p.push(block)
+    if !view.error.is_empty() {
+        p.blocks.push(Block {
+            kind: "error".into(),
+            value: view.error.clone(),
+            ..Block::default()
+        });
+    }
+}
+
+fn bluetooth() -> Page {
+    let state = crate::bluetooth::state();
+    let devices = if matches!(state, crate::bluetooth::State::Ready { powered: true }) {
+        crate::bluetooth::get_paired_devices()
+    } else {
+        Vec::new()
+    };
+    let adding = bluetooth_adding();
+    let view = BluetoothView {
+        adding,
+        found: if adding { bluetooth_found() } else { None },
+        scanning: false,
+        busy: None,
+        pair_error: if adding {
+            take_bluetooth_pair_error()
+        } else {
+            clear_bluetooth_pair_error();
+            String::new()
+        },
+        notice: take_bluetooth_notice(),
+        error: String::new(),
+    };
+    bluetooth_page_from(&state, &devices, &view)
 }
 
 fn bluetooth_adding_cell() -> &'static Mutex<bool> {
@@ -4365,16 +4459,47 @@ fn bluetooth_adding() -> bool {
         .unwrap_or_else(|e| e.into_inner())
 }
 
-fn bluetooth_found_cell() -> &'static Mutex<Vec<crate::bluetooth::Device>> {
-    static FOUND: OnceLock<Mutex<Vec<crate::bluetooth::Device>>> = OnceLock::new();
-    FOUND.get_or_init(|| Mutex::new(Vec::new()))
+fn bluetooth_found_cell() -> &'static Mutex<Option<Vec<crate::bluetooth::Device>>> {
+    static FOUND: OnceLock<Mutex<Option<Vec<crate::bluetooth::Device>>>> = OnceLock::new();
+    FOUND.get_or_init(|| Mutex::new(None))
 }
 
-fn bluetooth_found() -> Vec<crate::bluetooth::Device> {
+fn bluetooth_found() -> Option<Vec<crate::bluetooth::Device>> {
     bluetooth_found_cell()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .clone()
+}
+
+fn bluetooth_notice_cell() -> &'static Mutex<String> {
+    static NOTICE: OnceLock<Mutex<String>> = OnceLock::new();
+    NOTICE.get_or_init(|| Mutex::new(String::new()))
+}
+
+fn take_bluetooth_notice() -> String {
+    let mut notice = bluetooth_notice_cell()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    std::mem::take(&mut *notice)
+}
+
+fn bluetooth_pair_error_cell() -> &'static Mutex<String> {
+    static PAIR_ERROR: OnceLock<Mutex<String>> = OnceLock::new();
+    PAIR_ERROR.get_or_init(|| Mutex::new(String::new()))
+}
+
+fn take_bluetooth_pair_error() -> String {
+    let mut error = bluetooth_pair_error_cell()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    std::mem::take(&mut *error)
+}
+
+fn clear_bluetooth_pair_error() {
+    bluetooth_pair_error_cell()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clear();
 }
 
 fn bluetooth_action(id: &str, action: &str, checked: bool) -> Result<(), String> {
@@ -4384,47 +4509,84 @@ fn bluetooth_action(id: &str, action: &str, checked: bool) -> Result<(), String>
         return Ok(());
     }
     if id == "bt-start" && action == "action" {
-        crate::bluetooth::start_service()?;
+        let message = crate::bluetooth::start_service()?;
+        *bluetooth_notice_cell()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = message;
         return Ok(());
     }
     if id == "bt-check" {
         return Ok(());
     }
     if id == "add-device" && action == "action" {
+        clear_bluetooth_pair_error();
         let found = crate::bluetooth::scan();
         *bluetooth_found_cell()
             .lock()
-            .unwrap_or_else(|e| e.into_inner()) = found;
+            .unwrap_or_else(|e| e.into_inner()) = Some(found);
         *bluetooth_adding_cell()
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = true;
         return Ok(());
     }
     if id == "bt-scan" && action == "action" {
+        clear_bluetooth_pair_error();
         let found = crate::bluetooth::scan();
         *bluetooth_found_cell()
             .lock()
-            .unwrap_or_else(|e| e.into_inner()) = found;
+            .unwrap_or_else(|e| e.into_inner()) = Some(found);
         return Ok(());
     }
     if id == "bt-done" {
         *bluetooth_adding_cell()
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = false;
+        *bluetooth_found_cell()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
         return Ok(());
     }
     if let Some(address) = id.strip_prefix("pair:") {
         if action == "action" {
-            crate::bluetooth::pair(address)?;
+            clear_bluetooth_pair_error();
+            if crate::bluetooth::pair(address).is_err() {
+                let label = bluetooth_found()
+                    .and_then(|found| {
+                        found
+                            .into_iter()
+                            .find(|device| device.address == address)
+                            .map(|device| {
+                                if device.named {
+                                    device.name
+                                } else {
+                                    "that device".into()
+                                }
+                            })
+                    })
+                    .unwrap_or_else(|| "that device".into());
+                *bluetooth_pair_error_cell()
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = format!(
+                    "Couldn't pair {label}. Put it in pairing mode and try again. Devices that ask for a PIN can't be paired here yet."
+                );
+                return Ok(());
+            }
+            let _ = crate::bluetooth::connect(address, true);
             *bluetooth_adding_cell()
                 .lock()
                 .unwrap_or_else(|e| e.into_inner()) = false;
+            *bluetooth_found_cell()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = None;
         }
         return Ok(());
     }
     if let Some(address) = id.strip_prefix("bt:") {
         return match action {
-            "action2" => crate::bluetooth::forget(address),
+            "confirmed" => crate::bluetooth::forget(address),
+            // The card's Forget button only opens the confirmation; it must
+            // never execute the removal before the user confirms.
+            "action2" => Ok(()),
             _ => crate::bluetooth::connect(address, !checked),
         };
     }
@@ -4443,316 +4605,425 @@ fn short_address(address: &str) -> String {
     format!("…{tail}")
 }
 
-fn bluetooth_devices() -> Vec<(String, String, bool, Option<u32>)> {
-    let out = run("bluetoothctl", &["devices"]).unwrap_or_default();
-    let mut rows = Vec::new();
-    for line in out.lines() {
-        let Some(rest) = line.strip_prefix("Device ") else {
-            continue;
-        };
-        let Some((address, name)) = rest.split_once(' ') else {
-            continue;
-        };
-        // One `bluetoothctl info` per device: it feeds both the connected
-        // flag and the battery level.
-        let info = run("bluetoothctl", &["info", address]).unwrap_or_default();
-        let connected = info.lines().any(|line| line.trim() == "Connected: yes");
-        let battery = info.lines().find_map(|line| {
-            line.trim()
-                .strip_prefix("Battery Percentage:")
-                .and_then(|value| value.split('(').next())
-                .and_then(|value| value.trim().parse::<u32>().ok())
-        });
-        rows.push((
-            name.trim().to_string(),
-            address.to_string(),
-            connected,
-            battery,
-        ));
-    }
-    rows
-}
-
 // --------------------------------------------------------------------- network
 
-fn network() -> Page {
+#[derive(Clone, Debug)]
+struct NetworkData {
+    info: crate::network::Info,
+    places: Vec<crate::network::Place>,
+    current_place: Option<String>,
+    saved: Vec<crate::network::SavedNetwork>,
+    vpns: Result<Vec<crate::network::Vpn>, String>,
+    advanced: crate::network::Advanced,
+    service: crate::network::Service,
+}
+
+#[derive(Clone, Debug, Default)]
+struct NetworkView {
+    scans: Option<Vec<crate::network::Wifi>>,
+    scanning: bool,
+    pending: Option<String>,
+    editing_place: Option<String>,
+    saved_edit: Option<String>,
+    saved_query: String,
+    dns_custom: bool,
+    advanced_open: bool,
+    saved_open: bool,
+}
+
+fn ethernet_up(ethernet: Option<&str>) -> bool {
+    const VIRTUAL_IFACE_PREFIXES: [&str; 10] = [
+        "veth", "docker", "br-", "virbr", "vnet", "tun", "tap", "vmnet", "podman", "",
+    ];
+    let Some(ethernet) = ethernet else {
+        return false;
+    };
+    let Some((iface, state)) = ethernet.split_once(": ") else {
+        return false;
+    };
+    if iface.is_empty()
+        || VIRTUAL_IFACE_PREFIXES
+            .iter()
+            .any(|prefix| !prefix.is_empty() && iface.starts_with(prefix))
+    {
+        return false;
+    }
+    state == "connected"
+}
+
+fn place_icon(name: &str) -> &'static str {
+    let lower = name.to_lowercase();
+    if lower.contains("home") {
+        "home"
+    } else if lower.contains("away") || lower.contains("travel") {
+        "globe"
+    } else {
+        "map-pin"
+    }
+}
+
+fn time_label_seconds(seconds: i64) -> String {
+    if seconds < 60 {
+        format!("{seconds} seconds")
+    } else if seconds == 60 {
+        "1 minute".into()
+    } else {
+        let minutes = seconds as f64 / 60.0;
+        format!("{minutes} minute{}", if seconds == 60 { "" } else { "s" })
+    }
+}
+
+fn time_choice(id: &str, label: &str, presets: [i64; 6], current: i64, minutes: bool) -> Row {
+    let choices = time_choices(presets, current);
+    Row {
+        kind: "choice".into(),
+        id: id.into(),
+        label: label.into(),
+        selected: choices
+            .iter()
+            .position(|time| *time == current)
+            .unwrap_or_default() as i32,
+        options: choices
+            .iter()
+            .map(|time| {
+                if minutes {
+                    time_label_seconds(*time)
+                } else {
+                    format!("{time} seconds")
+                }
+            })
+            .collect(),
+        ..Row::default()
+    }
+}
+
+fn unique_push(list: &mut Vec<String>, value: &str) {
+    if !value.is_empty() && !list.iter().any(|existing| existing == value) {
+        list.push(value.to_string());
+    }
+}
+
+fn bootstrap_values(
+    saved: &[crate::network::SavedNetwork],
+    place: &crate::network::Place,
+) -> Vec<String> {
+    let mut values = vec![String::new()];
+    for network in saved {
+        if !values.iter().any(|existing| existing == &network.ssid) {
+            values.push(network.ssid.clone());
+        }
+    }
+    if !place.bootstrap.is_empty() && !values.iter().any(|existing| existing == &place.bootstrap) {
+        values.push(place.bootstrap.clone());
+    }
+    values
+}
+
+fn network_page_from(data: NetworkData, view: NetworkView) -> Page {
+    let info = &data.info;
+    let scans = view.scans.as_deref();
+    let active = scans.and_then(|list| list.iter().find(|net| net.active));
+    // NetworkManager's own answer wins over the scan list: a hidden network,
+    // or the band the device roamed to, can be missing from a scan.
+    let hero_ssid = info
+        .ssid
+        .clone()
+        .or_else(|| active.map(|net| net.ssid.clone()));
+    let hero_net = hero_ssid
+        .as_ref()
+        .and_then(|ssid| scans.and_then(|list| list.iter().find(|net| &net.ssid == ssid)));
+    let wired = ethernet_up(info.ethernet.as_deref());
+
     let mut p = page(
         "network",
         "Connect",
         "Wi-Fi & network",
         "Connected networks, places that switch settings for you, and VPN.",
     );
-    let info = crate::network::info();
-    let (places, current_place) = crate::network::places();
-    let scans = if info.radio {
-        crate::network::scan()
-    } else {
-        Vec::new()
-    };
-    let active = scans.iter().find(|net| net.active);
-    let mut h = if let Some(ssid) = &info.ssid {
-        hero(
-            ssid,
-            &format!(
-                "Connected{} · {}",
-                active
-                    .map(|net| if net.secured {
-                        " · secured"
-                    } else {
-                        " · open network"
-                    })
-                    .unwrap_or(""),
-                current_place.as_deref().unwrap_or("")
+
+    let (hero_icon, hero_title, hero_sub) = if let Some(ssid) = &hero_ssid {
+        let mut sub = String::from("Connected");
+        if let Some(net) = hero_net {
+            if net.signal != 0 {
+                sub.push_str(&format!(" · {}", crate::network::strength(net.signal)));
+            }
+            sub.push_str(if net.secured {
+                " · secured"
+            } else {
+                " · open network"
+            });
+        }
+        if let Some(place) = &data.current_place {
+            sub.push_str(&format!(" · {place}"));
+        }
+        ("wifi".to_string(), ssid.clone(), sub)
+    } else if wired {
+        (
+            "cable".to_string(),
+            "Wired connection".to_string(),
+            format!(
+                "Connected by cable{}",
+                if info.radio { " · Wi-Fi is on" } else { "" }
             ),
         )
-    } else if let Some(ethernet) = &info.ethernet {
-        hero(
-            "Wired connection",
-            &format!(
-                "Connected by cable{}{}",
-                if info.radio { " · Wi-Fi is on" } else { "" },
-                current_place
-                    .as_deref()
-                    .map(|place| format!(" · {place}"))
-                    .unwrap_or_default()
-            ),
+    } else if info.radio && view.scans.is_none() {
+        (
+            "wifi-off".to_string(),
+            "Checking…".to_string(),
+            "Looking at your connections.".to_string(),
         )
-    } else if info.radio {
-        hero("Not connected", "Pick a network below.")
     } else {
-        hero("Not connected", "Wi-Fi is off.")
+        (
+            "wifi-off".to_string(),
+            "Not connected".to_string(),
+            if info.radio {
+                "Pick a network below.".to_string()
+            } else {
+                "Wi-Fi is off.".to_string()
+            },
+        )
     };
-    h.icon = crate::icons::commands(if info.ethernet.is_some() {
-        "cable"
-    } else {
-        "wifi"
-    })
-    .into();
+    let mut h = hero(&hero_title, &hero_sub);
+    h.icon = crate::icons::commands(&hero_icon).into();
     h.tag = "toggle".into();
     h.on = info.radio;
     p = p.push(h);
+
+    let default_profile = data.advanced.default_profile.clone();
+    let leftovers = crate::network::leftover_places(
+        &data.places,
+        data.current_place.as_deref(),
+        &default_profile,
+    );
+    let visible = crate::network::visible_places(
+        &data.places,
+        data.current_place.as_deref(),
+        &default_profile,
+    );
 
     let mut places_block = group("Places");
     places_block.hint =
         "A place is a set of networks and rules. BOS picks the right one when it sees a familiar network nearby."
             .into();
-    let mut chip_options: Vec<String> = places.iter().map(|place| place.name.clone()).collect();
-    chip_options.push("Add a place".into());
+    let mut options: Vec<String> = visible.iter().map(|place| place.name.clone()).collect();
+    let mut chip_icons: Vec<String> = visible
+        .iter()
+        .map(|place| crate::icons::commands(place_icon(&place.name)).into())
+        .collect();
+    options.push("Add a place".into());
+    chip_icons.push(crate::icons::commands("plus").into());
+    let selected = visible
+        .iter()
+        .position(|place| Some(place.name.as_str()) == data.current_place.as_deref())
+        .map(|index| index as i32)
+        .unwrap_or(-1);
     places_block.rows.push(Row {
         kind: "chips".into(),
         id: "place-tabs".into(),
-        options: chip_options,
-        selected: places
-            .iter()
-            .position(|place| Some(place.name.as_str()) == current_place.as_deref())
-            .map(|index| index as i32)
-            .unwrap_or(-1),
+        options,
+        chip_icons,
+        selected,
         ..Row::default()
     });
-    let default_profile = crate::network::advanced().default_profile;
-    for place in &places {
-        let in_use = current_place.as_deref() == Some(place.name.as_str());
+    for place in &visible {
         let mut badges = Vec::new();
-        if in_use {
-            badges.push("in use".into());
+        if Some(place.name.as_str()) == data.current_place.as_deref() {
+            badges.push("In use".into());
         }
         if place.name == default_profile {
             badges.push("Fallback".into());
         }
         places_block.rows.push(Row {
-            kind: "line".into(),
+            kind: "place".into(),
             id: format!("place:{}", place.name),
             label: place.name.clone(),
-            hint: if place.networks.is_empty() {
-                "No networks yet.".into()
-            } else {
-                format!("Join {}.", place.networks.join(", "))
-            },
-            action: "Edit".into(),
+            hint: crate::network::place_sentence(place, &data.advanced.exit_node),
+            detail: crate::network::unused_tailscale_bits(place).unwrap_or_default(),
             badges,
+            action: "Edit".into(),
             ..Row::default()
         });
     }
-    let saved = crate::network::breadcrumbs_networks();
-    if let Some(editing_name) = network_editing() {
-        if let Some(place) = places.iter().find(|place| place.name == editing_name) {
+    if !leftovers.is_empty() {
+        places_block.rows.push(Row {
+            kind: "warnbox".into(),
+            id: "places-tidy".into(),
+            icon: crate::icons::commands("info").into(),
+            label: format!(
+                "You also have empty {} {} left over from an older version.",
+                leftovers.join(", "),
+                if leftovers.len() == 1 {
+                    "place"
+                } else {
+                    "places"
+                }
+            ),
+            action: "Tidy up".into(),
+            ..Row::default()
+        });
+    }
+    if let Some(editing_name) = &view.editing_place {
+        if let Some(place) = data.places.iter().find(|place| &place.name == editing_name) {
             places_block.rows.extend(place_editor_rows(
                 place,
                 &default_profile,
-                &saved,
-                &scans,
-                info.ssid.as_deref(),
+                &data.saved,
+                view.scans.as_deref().unwrap_or(&[]),
+                hero_ssid.as_deref(),
+                &data.advanced.exit_node,
             ));
         }
     }
-    let leftovers =
-        crate::network::leftover_places(&places, current_place.as_deref(), &default_profile);
-    if !leftovers.is_empty() {
-        places_block.rows.push(Row {
-            kind: "line".into(),
-            tag: "confirm-explicit".into(),
-            detail: format!(
-                "Remove these unused legacy places: {}?",
-                leftovers.join(", ")
-            ),
-            ..button("places-tidy", "Empty legacy places", "Tidy up")
-        });
-    }
     p = p.push(places_block);
 
-    let mut nearby = group("Nearby networks");
-    nearby.hint = if !info.radio {
-        "Turn on Wi-Fi to see networks.".into()
-    } else if scans.is_empty() {
-        "No networks found.".into()
+    let mut nearby = group(if view.scanning {
+        "Nearby networks · scanning…"
     } else {
-        "".into()
-    };
-    let pending = network_pending();
-    if let Some(ssid) = pending.as_deref() {
-        nearby.rows.push(Row {
-            kind: "input".into(),
-            id: "password".into(),
-            label: format!("Password for {ssid}"),
-            hint: "Press Enter to join.".into(),
-            action: "Join".into(),
-            ..Row::default()
-        });
-    }
-    for net in scans.iter().filter(|net| !net.active) {
-        let strength = match net.signal {
-            value if value >= 75 => "strong signal",
-            value if value >= 50 => "good signal",
-            value if value >= 25 => "weak signal",
-            _ => "very weak signal",
-        };
-        nearby.rows.push(Row {
-            kind: "line".into(),
-            id: format!("wifi:{}", net.ssid),
-            label: net.ssid.clone(),
-            hint: format!(
-                "{}{} · {} · {}%",
-                if net.known { "Saved · " } else { "" },
-                if net.secured { "Secured" } else { "Open" },
-                strength,
-                net.signal
-            ),
-            action: "Connect".into(),
-            tag: "signal".into(),
-            amount: net.signal as f32,
-            ..Row::default()
-        });
+        "Nearby networks"
+    });
+    if !info.radio {
+        nearby
+            .rows
+            .push(row("hint", "Turn on Wi-Fi to see networks."));
+    } else if let Some(scans) = view.scans.as_deref() {
+        let nearby_nets: Vec<&crate::network::Wifi> = scans
+            .iter()
+            .filter(|net| !net.active && Some(net.ssid.as_str()) != hero_ssid.as_deref())
+            .collect();
+        if nearby_nets.is_empty() {
+            nearby.rows.push(row("hint", "No other networks found."));
+        }
+        for net in nearby_nets {
+            let mut banner = Row {
+                kind: "line".into(),
+                id: format!("wifi:{}", net.ssid),
+                label: net.ssid.clone(),
+                // Network.svelte shows only Saved prefix + Secured/Open as
+                // text; strength word lives in the bars aria-label and the
+                // Slint bars carry the percentage in `amount`.
+                hint: format!(
+                    "{}{}",
+                    if net.known { "Saved · " } else { "" },
+                    if net.secured { "Secured" } else { "Open" }
+                ),
+                action: "Connect".into(),
+                tag: "signal".into(),
+                amount: net.signal as f32,
+                ..Row::default()
+            };
+            if net.secured {
+                banner.icon = crate::icons::commands("lock").into();
+            }
+            nearby.rows.push(banner);
+            if view.pending.as_deref() == Some(net.ssid.as_str()) {
+                nearby.rows.push(Row {
+                    kind: "input".into(),
+                    id: "password".into(),
+                    label: format!("Password for {}", net.ssid),
+                    action: "Join".into(),
+                    ..Row::default()
+                });
+            }
+        }
+    } else {
+        nearby.rows.push(row("hint", "Looking for networks…"));
     }
     nearby.rows.push(Row {
-        kind: "line".into(),
+        kind: "leftbutton".into(),
         id: "scan".into(),
-        label: "Scan again".into(),
-        hint: "Look for networks that appeared since this page opened.".into(),
-        action: "Scan".into(),
-        enabled: info.radio,
+        action: if view.scanning {
+            "Scanning…".into()
+        } else {
+            "Scan again".into()
+        },
+        enabled: !view.scanning && info.radio,
         ..Row::default()
     });
-    let saved_open = disclosure_open("saved-networks", false);
+
     nearby.rows.push(Row {
         kind: "disclosure".into(),
         id: "saved-networks".into(),
-        label: format!("Saved networks ({})", saved.len()),
-        action: if saved_open { "Hide" } else { "Show" }.into(),
+        label: format!("Saved networks ({})", data.saved.len()),
+        action: if view.saved_open { "Hide" } else { "Show" }.into(),
         ..Row::default()
     });
-    if saved_open && saved.is_empty() {
-        nearby.rows.push(Row {
-            kind: "hint".into(),
-            id: "no-saved".into(),
-            label: "No saved networks.".into(),
-            ..Row::default()
-        });
-    }
-    if saved_open {
-        let query = SAVED_QUERY.lock().unwrap().clone();
-        if saved.len() > 6 {
+    if view.saved_open {
+        let query = view.saved_query.trim().to_lowercase();
+        if data.saved.len() > 6 {
             nearby.rows.push(Row {
                 kind: "input".into(),
-                value: query.clone(),
-                ..button("saved-query", "Search saved networks", "Search")
+                id: "saved-query".into(),
+                label: format!("Search {} saved networks", data.saved.len()),
+                value: view.saved_query.clone(),
+                ..Row::default()
             });
         }
-        for network in saved.iter().filter(|network| {
-            saved.len() <= 6 || network.ssid.to_lowercase().contains(&query.to_lowercase())
-        }) {
+        for network in data
+            .saved
+            .iter()
+            .filter(|network| network.ssid.to_lowercase().contains(&query))
+        {
             nearby.rows.push(Row {
                 kind: "line".into(),
                 id: format!("saved:{}", network.ssid),
                 label: network.ssid.clone(),
-                hint: format!(
-                    "{}{}",
-                    if network.hidden {
-                        "Hidden network"
-                    } else {
-                        "Saved"
-                    },
-                    if network.has_password {
-                        " · password saved"
-                    } else {
-                        ""
-                    }
-                ),
+                hint: if network.hidden {
+                    "Hidden network".into()
+                } else {
+                    String::new()
+                },
                 action: "Edit".into(),
                 value: "Forget".into(),
                 ..Row::default()
             });
         }
-        if let Some(editing) = network_saved_edit() {
+        if let Some(editing) = &view.saved_edit {
             if editing.is_empty() {
+                nearby.rows.push(Row {
+                    kind: "hint".into(),
+                    id: "sn-add-lede".into(),
+                    label: "For a network that isn't nearby right now, or one that hides its name."
+                        .into(),
+                    ..Row::default()
+                });
                 nearby.rows.push(Row {
                     kind: "wifi-add".into(),
                     ..button("sn-add", "Add a network", "Add")
                 });
             } else {
-                let current = saved.iter().find(|network| network.ssid == editing);
-                if current.is_none() {
-                    nearby
-                        .rows
-                        .push(row("hint", "That network is no longer saved."));
-                } else {
-                    nearby.rows.push(Row {
-                        kind: "input".into(),
-                        value: editing,
-                        ..button("sn-ssid", "Network name", "Save")
-                    });
+                let current = data.saved.iter().find(|network| &network.ssid == editing);
+                if let Some(current) = current {
                     nearby.rows.push(Row {
                         kind: "input".into(),
                         id: "sn-password".into(),
-                        label: "Password".into(),
+                        label: "New password".into(),
                         hint: "Leave empty to keep the current one.".into(),
                         action: "Save".into(),
+                        tag: editing.clone(),
+                        commit_on_blur: false,
                         ..Row::default()
                     });
                     nearby.rows.push(Row {
                         kind: "line".into(),
                         id: "sn-hidden".into(),
                         label: "Hidden network".into(),
-                        hint: "It doesn't announce its name.".into(),
+                        hint: "It doesn't announce its name, so BOS asks for it by name.".into(),
                         tag: "toggle".into(),
-                        checked: current.map(|network| network.hidden).unwrap_or(false),
+                        checked: current.hidden,
                         ..Row::default()
                     });
-                    if current.is_some() {
-                        nearby.rows.push(Row {
-                            kind: "line".into(),
-                            id: "sn-remove".into(),
-                            label: "Forget this network".into(),
-                            action: "Remove".into(),
-                            ..Row::default()
-                        });
-                    }
                     nearby.rows.push(Row {
                         kind: "leftbutton".into(),
                         id: "sn-done".into(),
                         action: "Done".into(),
                         primary: true,
+                        tag: editing.clone(),
                         ..Row::default()
                     });
+                } else {
+                    nearby
+                        .rows
+                        .push(row("hint", "That network is no longer saved."));
                 }
             }
         }
@@ -4767,41 +5038,46 @@ fn network() -> Page {
     p = p.push(nearby);
 
     let mut vpn = group("VPN");
-    let vpn_result = crate::network::vpns();
-    let vpns = vpn_result.as_deref().unwrap_or_default();
-    if let Err(error) = &vpn_result {
-        vpn.rows
-            .push(row("hint", &format!("Couldn't read VPNs: {error}")));
-    } else if vpns.is_empty() {
-        vpn.rows.push(Row {
-            kind: "hint".into(),
-            id: "no-vpn".into(),
-            label: "No VPNs set up. Add a WireGuard .conf or OpenVPN .ovpn file.".into(),
-            ..Row::default()
-        });
-    }
-    for connection in vpns {
-        vpn.rows.push(Row {
-            kind: "line".into(),
-            id: format!("vpn:{}", connection.name),
-            label: connection.name.clone(),
-            hint: format!(
-                "{}{}",
-                match connection.kind.as_str() {
+    match &data.vpns {
+        Err(error) => {
+            vpn.rows.push(row(
+                "hint",
+                &format!("Couldn't list VPN connections: {error}"),
+            ));
+        }
+        Ok(vpns) if vpns.is_empty() => {
+            vpn.rows.push(row(
+                "hint",
+                "No VPN yet. Add a WireGuard (.conf) or OpenVPN (.ovpn) file from your provider. Tailscale is set per place, above.",
+            ));
+        }
+        Ok(vpns) => {
+            for connection in vpns {
+                let kind = match connection.kind.as_str() {
                     "wireguard" => "WireGuard",
                     "vpn" => "VPN",
+                    "openvpn" => "OpenVPN",
                     other => other,
-                },
-                if connection.autoconnect {
-                    " · connects by itself"
-                } else {
-                    ""
+                };
+                let mut hint = kind.to_string();
+                if connection.active {
+                    hint.push_str(" · connected");
                 }
-            ),
-            tag: "toggle".into(),
-            checked: connection.active,
-            ..Row::default()
-        });
+                if connection.autoconnect {
+                    hint.push_str(" · connects by itself");
+                }
+                vpn.rows.push(Row {
+                    kind: "item".into(),
+                    id: format!("vpn:{}", connection.name),
+                    icon: crate::icons::commands("shield-check").into(),
+                    label: connection.name.clone(),
+                    hint,
+                    tag: "toggle".into(),
+                    checked: connection.active,
+                    ..Row::default()
+                });
+            }
+        }
     }
     vpn.rows.push(Row {
         kind: "leftbutton".into(),
@@ -4812,132 +5088,129 @@ fn network() -> Page {
     });
     p = p.push(vpn);
 
-    let advanced = crate::network::advanced();
-    let service = crate::network::breadcrumbs_service();
     let mut advanced_rows = vec![disclosure_row(
         "network-advanced",
         "DNS, Tailscale and connection checks",
     )];
-    if !disclosure_open("network-advanced", false) {
+    if !view.advanced_open {
         return p.rows("Advanced network settings", advanced_rows);
     }
-    let custom = disclosure_open("dns-custom", false);
     let dns_index = DNS_PRESETS
         .iter()
-        .position(|(value, _)| *value == advanced.dns);
+        .position(|(value, _)| *value == data.advanced.dns);
     advanced_rows.push(Row {
-        kind: "choice".into(),
-        selected: if custom {
-            4
+        kind: "seg".into(),
+        id: "dns-preset".into(),
+        label: "DNS".into(),
+        hint: "Which servers look up website names on every network.".into(),
+        selected: if view.dns_custom {
+            DNS_PRESETS.len() as i32
         } else {
-            dns_index.unwrap_or(4) as i32
+            dns_index.unwrap_or(DNS_PRESETS.len()) as i32
         },
         options: DNS_PRESETS
             .iter()
             .map(|(_, label)| (*label).into())
             .chain(std::iter::once("Custom".into()))
             .collect(),
-        ..button("dns-preset", "DNS", "")
+        ..Row::default()
     });
-    if custom || dns_index.is_none() {
+    if view.dns_custom || dns_index.is_none() {
         advanced_rows.push(Row {
             kind: "input".into(),
-            value: advanced.dns.clone(),
+            id: "adv-dns".into(),
+            label: "DNS servers".into(),
             hint: "Separate several with commas.".into(),
-            ..button("adv-dns", "DNS servers", "Save")
+            value: data.advanced.dns.clone(),
+            action: "Save".into(),
+            ..Row::default()
         });
     }
-    advanced_rows.extend([
-        time_preset(
-            "wait-preset",
-            "Give up joining a network after",
-            WAIT_PRESETS,
-            advanced.connect_wait,
+    advanced_rows.push(Row {
+        kind: "input".into(),
+        id: "adv-exit-node".into(),
+        label: "Tailscale exit node".into(),
+        hint: "Used by places that send traffic through Tailscale, unless the place names its own."
+            .into(),
+        value: data.advanced.exit_node.clone(),
+        action: "Save".into(),
+        ..Row::default()
+    });
+    advanced_rows.push(Row {
+        kind: "input".into(),
+        id: "adv-connectivity".into(),
+        label: "Sign-in page check".into(),
+        hint: "An address that answers when the internet works, used to spot hotel and school sign-in pages."
+            .into(),
+        value: data.advanced.connectivity_url.clone(),
+        action: "Save".into(),
+        ..Row::default()
+    });
+    advanced_rows.push(Row {
+        kind: "input".into(),
+        id: "adv-ping".into(),
+        label: "Reachability check".into(),
+        hint: "An address BOS pings to confirm the connection is alive.".into(),
+        value: data.advanced.ping_host.clone(),
+        action: "Save".into(),
+        ..Row::default()
+    });
+    advanced_rows.push(time_choice(
+        "wait-preset",
+        "Give up joining a network after",
+        WAIT_PRESETS,
+        data.advanced.connect_wait,
+        false,
+    ));
+    advanced_rows.push(time_choice(
+        "watch-preset",
+        "Check the connection every",
+        WATCH_PRESETS,
+        data.advanced.watch_interval,
+        true,
+    ));
+    advanced_rows.push(Row {
+        kind: "line".into(),
+        id: "svc-toggle".into(),
+        label: "Automatic network switching".into(),
+        hint: format!(
+            "{} · {} · breadcrumbs",
+            if data.service.active {
+                "Running"
+            } else {
+                "Stopped"
+            },
+            if data.service.enabled {
+                "starts at login"
+            } else {
+                "doesn't start at login"
+            }
         ),
-        time_preset(
-            "watch-preset",
-            "Check the connection every",
-            WATCH_PRESETS,
-            advanced.watch_interval,
-        ),
-    ]);
-    advanced_rows.extend(vec![
-        Row {
-            kind: "input".into(),
-            id: "adv-exit-node".into(),
-            label: "Tailscale exit node".into(),
-            hint: "Used by places that send traffic through Tailscale.".into(),
-            value: advanced.exit_node,
-            action: "Save".into(),
-            ..Row::default()
+        action: if data.service.active {
+            "Stop".into()
+        } else {
+            "Start".into()
         },
-        Row {
-            kind: "input".into(),
-            id: "adv-connectivity".into(),
-            label: "Sign-in page check".into(),
-            hint: "An address that answers when the internet works.".into(),
-            value: advanced.connectivity_url,
-            action: "Save".into(),
-            ..Row::default()
-        },
-        Row {
-            kind: "input".into(),
-            id: "adv-ping".into(),
-            label: "Reachability check".into(),
-            hint: "An address BOS pings to confirm the connection is alive.".into(),
-            value: advanced.ping_host,
-            action: "Save".into(),
-            ..Row::default()
-        },
-        Row {
-            kind: "input".into(),
-            id: "adv-wait".into(),
-            label: "Give up joining after (seconds)".into(),
-            value: advanced.connect_wait.to_string(),
-            action: "Save".into(),
-            ..Row::default()
-        },
-        Row {
-            kind: "input".into(),
-            id: "adv-watch".into(),
-            label: "Check the connection every (seconds)".into(),
-            value: advanced.watch_interval.to_string(),
-            action: "Save".into(),
-            ..Row::default()
-        },
-        Row {
-            kind: "line".into(),
-            id: "svc-toggle".into(),
-            label: "Automatic network switching".into(),
-            hint: format!(
-                "{} · {}",
-                if service.active { "Running" } else { "Stopped" },
-                if service.enabled {
-                    "starts at login"
-                } else {
-                    "doesn't start at login"
-                }
-            ),
-            action: if service.active { "Stop" } else { "Start" }.into(),
-            ..Row::default()
-        },
-        Row {
+        value: "Logs".into(),
+        ..Row::default()
+    });
+    if data.service.active {
+        advanced_rows.push(Row {
             kind: "line".into(),
             id: "svc-restart".into(),
             label: "Restart automatic network switching".into(),
             action: "Restart".into(),
-            enabled: service.active,
             ..Row::default()
-        },
-        Row {
-            kind: "line".into(),
-            id: "advanced-editor".into(),
-            label: "More connection settings".into(),
-            hint: "IP addresses, proxies, wired and mobile connections.".into(),
-            action: "Open".into(),
-            ..Row::default()
-        },
-    ]);
+        });
+    }
+    advanced_rows.push(Row {
+        kind: "line".into(),
+        id: "advanced-editor".into(),
+        label: "More connection settings".into(),
+        hint: "IP addresses, proxies, wired and mobile connections.".into(),
+        action: "Open".into(),
+        ..Row::default()
+    });
     p.rows("Advanced network settings", advanced_rows)
 }
 
@@ -4946,8 +5219,37 @@ fn place_editor_rows(
     default_profile: &str,
     saved: &[crate::network::SavedNetwork],
     scans: &[crate::network::Wifi],
-    connected: Option<&str>,
+    hero_ssid: Option<&str>,
+    global_exit: &str,
 ) -> Vec<Row> {
+    let mut join_options = Vec::new();
+    for network in saved {
+        unique_push(&mut join_options, &network.ssid);
+    }
+    for ssid in &place.networks {
+        unique_push(&mut join_options, ssid);
+    }
+    let mut place_ssids = Vec::new();
+    if let Some(ssid) = hero_ssid {
+        unique_push(&mut place_ssids, ssid);
+    }
+    for net in scans {
+        unique_push(&mut place_ssids, &net.ssid);
+    }
+    let mut detect_options = Vec::new();
+    for ssid in join_options
+        .iter()
+        .filter(|ssid| saved.iter().any(|network| &network.ssid == *ssid))
+    {
+        unique_push(&mut detect_options, ssid);
+    }
+    for ssid in &place_ssids {
+        unique_push(&mut detect_options, ssid);
+    }
+    for ssid in &place.networks {
+        unique_push(&mut detect_options, ssid);
+    }
+
     let mut rows = vec![
         Row {
             kind: "input".into(),
@@ -4955,6 +5257,10 @@ fn place_editor_rows(
             label: "Name".into(),
             value: place.name.clone(),
             action: "Rename".into(),
+            tag: place.name.clone(),
+            // Name commits through EditorDraft + focus-lost/Done, not the
+            // Backup InputBox commit-on-blur path.
+            commit_on_blur: false,
             ..Row::default()
         },
         Row {
@@ -4964,63 +5270,16 @@ fn place_editor_rows(
             options: place.networks.clone(),
             ..Row::default()
         },
-        Row {
-            kind: "tags".into(),
-            id: "pe-detect".into(),
-            label: "Recognise this place when these are nearby".into(),
-            options: place.detect.clone(),
-            ..Row::default()
-        },
-        Row {
-            kind: "line".into(),
-            id: "pe-tailscale".into(),
-            label: "Send traffic through Tailscale".into(),
-            hint: "Waits for Tailscale before using the network.".into(),
-            tag: "toggle".into(),
-            checked: place.tailscale,
-            ..Row::default()
-        },
     ];
-    let mut nearby: Vec<_> = saved
+    for ssid in join_options
         .iter()
-        .map(|network| network.ssid.as_str())
-        .chain(scans.iter().map(|network| network.ssid.as_str()))
-        .chain(connected)
-        .chain(place.networks.iter().map(String::as_str))
-        .filter(|ssid| !place.detect.iter().any(|existing| existing == ssid))
-        .collect();
-    nearby.sort_unstable();
-    nearby.dedup();
-    for ssid in nearby {
-        rows.push(button(&format!("pe-detect-pick:{ssid}"), ssid, "Recognise"));
-    }
-    for network in saved {
-        if !place.networks.contains(&network.ssid) {
-            rows.push(button(
-                &format!("pe-network-pick:{}", network.ssid),
-                &network.ssid,
-                "Join at this place",
-            ));
-        }
-    }
-    if place.tailscale {
-        rows.push(Row {
-            kind: "input".into(),
-            id: "pe-exit".into(),
-            label: "Exit node".into(),
-            value: place.exit_node.clone(),
-            action: "Save".into(),
-            ..Row::default()
-        });
-        rows.push(Row {
-            kind: "input".into(),
-            id: "pe-bootstrap".into(),
-            label: "Sign in through first".into(),
-            hint: "A network BOS joins first so Tailscale can start.".into(),
-            value: place.bootstrap.clone(),
-            action: "Save".into(),
-            ..Row::default()
-        });
+        .filter(|ssid| !place.networks.iter().any(|existing| existing == *ssid))
+    {
+        rows.push(button(
+            &format!("pe-network-pick:{ssid}"),
+            ssid,
+            "Join at this place",
+        ));
     }
     rows.push(Row {
         kind: "line".into(),
@@ -5032,20 +5291,77 @@ fn place_editor_rows(
         ..Row::default()
     });
     rows.push(Row {
+        kind: "tags".into(),
+        id: "pe-detect".into(),
+        label: "Recognise this place when these are nearby".into(),
+        options: place.detect.clone(),
+        ..Row::default()
+    });
+    for ssid in detect_options
+        .iter()
+        .filter(|ssid| !place.detect.iter().any(|existing| existing == *ssid))
+    {
+        rows.push(button(&format!("pe-detect-pick:{ssid}"), ssid, "Recognise"));
+    }
+    rows.push(Row {
+        kind: "line".into(),
+        id: "pe-tailscale".into(),
+        label: "Send traffic through Tailscale".into(),
+        hint: "Waits for Tailscale before using the network, for example where sites are filtered."
+            .into(),
+        tag: "toggle".into(),
+        checked: place.tailscale,
+        ..Row::default()
+    });
+    if place.tailscale {
+        let exit_hint = if global_exit.is_empty() {
+            "Name of a Tailscale exit node".to_string()
+        } else {
+            format!("{global_exit} (the usual one)")
+        };
+        rows.push(Row {
+            kind: "input".into(),
+            id: "pe-exit".into(),
+            label: "Exit node".into(),
+            hint: exit_hint,
+            value: place.exit_node.clone(),
+            action: "Save".into(),
+            ..Row::default()
+        });
+        let values = bootstrap_values(saved, place);
+        let mut labels = vec!["Nothing, connect directly".to_string()];
+        labels.extend(values.iter().skip(1).cloned());
+        let selected = values
+            .iter()
+            .position(|value| *value == place.bootstrap)
+            .unwrap_or(0) as i32;
+        rows.push(Row {
+            kind: "choice".into(),
+            id: "pe-bootstrap".into(),
+            label: "Sign in through first".into(),
+            hint: "A network BOS joins first so Tailscale can start, before it moves to the networks above."
+                .into(),
+            options: labels,
+            selected,
+            ..Row::default()
+        });
+    }
+    rows.push(Row {
         kind: "line".into(),
         id: "pe-default".into(),
         label: "Use when no place is recognised".into(),
         hint: "The fallback place.".into(),
         tag: "toggle".into(),
         checked: place.name == default_profile,
+        enabled: place.name != default_profile,
         ..Row::default()
     });
     rows.push(Row {
         kind: "line".into(),
         id: "pe-remove".into(),
         label: "Remove place".into(),
-        hint: "Saved networks and other places are left alone.".into(),
         action: "Remove".into(),
+        enabled: place.name != default_profile,
         ..Row::default()
     });
     rows.push(Row {
@@ -5053,9 +5369,54 @@ fn place_editor_rows(
         id: "pe-done".into(),
         action: "Done".into(),
         primary: true,
+        tag: place.name.clone(),
         ..Row::default()
     });
     rows
+}
+
+fn network() -> Page {
+    let info = crate::network::info();
+    let (places, current_place) = crate::network::places();
+    let scans = if info.radio {
+        Some(crate::network::scan())
+    } else {
+        None
+    };
+    *last_scan_cell().lock().unwrap_or_else(|e| e.into_inner()) = scans.clone().unwrap_or_default();
+    let saved = crate::network::breadcrumbs_networks();
+    let vpns = crate::network::vpns();
+    let advanced = crate::network::advanced();
+    let service = crate::network::breadcrumbs_service();
+    let data = NetworkData {
+        info,
+        places,
+        current_place,
+        saved,
+        vpns,
+        advanced,
+        service,
+    };
+    let view = NetworkView {
+        scans,
+        scanning: false,
+        pending: network_pending(),
+        editing_place: network_editing(),
+        saved_edit: network_saved_edit(),
+        saved_query: SAVED_QUERY
+            .lock()
+            .map(|query| query.clone())
+            .unwrap_or_default(),
+        dns_custom: disclosure_open("dns-custom", false),
+        advanced_open: disclosure_open("network-advanced", false),
+        saved_open: disclosure_open("saved-networks", false),
+    };
+    network_page_from(data, view)
+}
+
+fn last_scan_cell() -> &'static Mutex<Vec<crate::network::Wifi>> {
+    static SCAN: OnceLock<Mutex<Vec<crate::network::Wifi>>> = OnceLock::new();
+    SCAN.get_or_init(|| Mutex::new(Vec::new()))
 }
 
 fn network_saved_edit_cell() -> &'static Mutex<Option<String>> {
@@ -5112,29 +5473,92 @@ fn time_choices(presets: [i64; 6], current: i64) -> Vec<i64> {
     choices
 }
 
-fn time_preset(id: &str, label: &str, presets: [i64; 6], current: i64) -> Row {
-    let choices = time_choices(presets, current);
-    Row {
-        kind: "choice".into(),
-        selected: choices
-            .iter()
-            .position(|time| *time == current)
-            .unwrap_or_default() as i32,
-        options: choices
-            .iter()
-            .map(|time| format!("{time} seconds"))
-            .collect(),
-        ..button(id, label, "")
+fn cached_network(ssid: &str) -> Option<crate::network::Wifi> {
+    let cached = last_scan_cell()
+        .lock()
+        .map(|list| list.clone())
+        .unwrap_or_default();
+    cached.into_iter().find(|net| net.ssid == ssid).or_else(|| {
+        crate::network::scan()
+            .into_iter()
+            .find(|net| net.ssid == ssid)
+    })
+}
+
+fn join_wifi(ssid: &str, password: Option<&str>) -> Result<(), String> {
+    crate::network::connect(ssid, password).map_err(|error| match password {
+        Some(_) => format!("Couldn't join {ssid}. Check the password and try again."),
+        None => format!("Couldn't join {ssid}: {error}"),
+    })
+}
+
+/// Commit the place editor's typed Name. Blank, invalid or duplicate names
+/// return an error before editing is cleared so the editor stays open and
+/// the page status can surface the validation. `close` is true for Done and
+/// false for Enter/Rename/blur commits.
+fn commit_place_edit_at(
+    path: &std::path::Path,
+    editing: &mut Option<String>,
+    draft: Option<&str>,
+    close: bool,
+) -> Result<(), String> {
+    let Some(old) = editing.clone() else {
+        return Ok(());
+    };
+    if let Some(raw) = draft {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return Err("Every place needs a name.".into());
+        }
+        if trimmed != old {
+            crate::network::rename_place_at(path, &old, trimmed)?;
+            *editing = Some(trimmed.to_string());
+        }
     }
+    if close {
+        *editing = None;
+    }
+    Ok(())
+}
+
+/// Commit the saved-network editor's typed New password. Empty text keeps
+/// the stored password; `close` is true for Done and false for Enter/Save or
+/// blur. Cancel paths never call this and clear the editor state directly.
+fn commit_saved_password_at(
+    path: &std::path::Path,
+    editing: &mut Option<String>,
+    draft: Option<&str>,
+    close: bool,
+) -> Result<(), String> {
+    let Some(ssid) = editing.clone() else {
+        return Ok(());
+    };
+    if let Some(text) = draft {
+        if !text.trim().is_empty() {
+            let networks = std::fs::read_to_string(path)
+                .map(|text| crate::network::parse_networks(&text))
+                .unwrap_or_default();
+            let Some(current) = networks.iter().find(|network| network.ssid == ssid) else {
+                return Err("That network is no longer saved.".into());
+            };
+            crate::network::save_network_at(path, &ssid, Some(text), current.hidden, Some(&ssid))?;
+        }
+    }
+    if close {
+        *editing = None;
+    }
+    Ok(())
 }
 
 fn network_action(id: &str, action: &str, checked: bool) -> Result<(), String> {
-    if matches!(id, "network-advanced" | "saved-networks") && action == "action" {
+    if matches!(id, "network-advanced" | "saved-networks")
+        && (action == "action" || action == "action2")
+    {
         let open = disclosure_open(id, false);
         disclosure_state().lock().unwrap().insert(id.into(), !open);
         return Ok(());
     }
-    if id == "places-tidy" && action == "confirmed" {
+    if id == "places-tidy" && (action == "action" || action == "confirmed") {
         return crate::network::tidy_places();
     }
     if let Some(query) = action
@@ -5142,6 +5566,38 @@ fn network_action(id: &str, action: &str, checked: bool) -> Result<(), String> {
         .filter(|_| id == "saved-query")
     {
         *SAVED_QUERY.lock().unwrap() = query.trim().into();
+        return Ok(());
+    }
+    if let Some(text) = action.strip_prefix("blur-place:") {
+        if id == "pe-name" {
+            let mut editing = network_editing();
+            let result = commit_place_edit_at(
+                &crate::network::breadcrumbs_path(),
+                &mut editing,
+                Some(text),
+                false,
+            );
+            *network_editing_cell()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = editing;
+            return result;
+        }
+        return Ok(());
+    }
+    if let Some(text) = action.strip_prefix("blur-password:") {
+        if id == "sn-password" {
+            let mut editing = network_saved_edit();
+            let result = commit_saved_password_at(
+                &crate::network::networks_path(),
+                &mut editing,
+                Some(text),
+                false,
+            );
+            *network_saved_edit_cell()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = editing;
+            return result;
+        }
         return Ok(());
     }
     if let Some(index) = action
@@ -5175,6 +5631,17 @@ fn network_action(id: &str, action: &str, checked: bool) -> Result<(), String> {
                 let seconds = choices.get(index).ok_or("Unknown timeout option")?;
                 return crate::network::save_setting(key, &seconds.to_string());
             }
+            "pe-bootstrap" => {
+                let editing = network_editing().ok_or("no place is open")?;
+                let place = crate::network::places()
+                    .0
+                    .into_iter()
+                    .find(|place| place.name == editing)
+                    .ok_or("That place is no longer saved")?;
+                let values = bootstrap_values(&crate::network::breadcrumbs_networks(), &place);
+                let value = values.get(index).ok_or("Unknown sign-in network")?;
+                return crate::network::set_place_string(&editing, "bootstrap", value);
+            }
             _ => {}
         }
     }
@@ -5186,16 +5653,14 @@ fn network_action(id: &str, action: &str, checked: bool) -> Result<(), String> {
     }
     if let Some(ssid) = id.strip_prefix("wifi:") {
         if action == "action" {
-            let net = crate::network::scan()
-                .into_iter()
-                .find(|net| net.ssid == ssid);
-            if net.is_some_and(|net| net.secured && !net.known) {
+            let net = cached_network(ssid);
+            if net.as_ref().is_some_and(|net| net.secured && !net.known) {
                 *network_pending_cell()
                     .lock()
                     .unwrap_or_else(|e| e.into_inner()) = Some(ssid.to_string());
                 return Ok(());
             }
-            return crate::network::connect(ssid, None);
+            return join_wifi(ssid, None);
         }
         return Ok(());
     }
@@ -5220,22 +5685,24 @@ fn network_action(id: &str, action: &str, checked: bool) -> Result<(), String> {
         return Ok(());
     }
     if id == "sn-done" {
+        let mut editing = network_saved_edit();
+        let draft = action.strip_prefix("done-password:");
+        let result =
+            commit_saved_password_at(&crate::network::networks_path(), &mut editing, draft, true);
         *network_saved_edit_cell()
             .lock()
-            .unwrap_or_else(|e| e.into_inner()) = None;
-        return Ok(());
+            .unwrap_or_else(|e| e.into_inner()) = editing;
+        return result;
     }
     if id == "sn-add" {
         if let Some(values) = action.strip_prefix("join:") {
             let mut values = values.splitn(3, '\n');
             let hidden = values.next() == Some("true");
             let name = values.next().ok_or("Enter a network name")?;
+            let name = name.trim();
             let password = values.next().unwrap_or_default();
-            if crate::network::breadcrumbs_networks()
-                .iter()
-                .any(|network| network.ssid == name.trim())
-            {
-                return Err("This network is already saved. Use Edit to change it.".into());
+            if name.is_empty() {
+                return Ok(());
             }
             crate::network::save_network(name, Some(password), hidden, None)?;
             *network_saved_edit_cell().lock().unwrap() = None;
@@ -5270,15 +5737,17 @@ fn network_action(id: &str, action: &str, checked: bool) -> Result<(), String> {
             }
             "sn-password" => {
                 if let Some(text) = action.strip_prefix("input:") {
-                    if text.trim().is_empty() {
-                        return Ok(());
-                    }
-                    return crate::network::save_network(
-                        &editing,
+                    let mut state = network_saved_edit();
+                    let result = commit_saved_password_at(
+                        &crate::network::networks_path(),
+                        &mut state,
                         Some(text),
-                        current.as_ref().is_some_and(|network| network.hidden),
-                        Some(&editing),
+                        false,
                     );
+                    *network_saved_edit_cell()
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner()) = state;
+                    return result;
                 }
                 return Ok(());
             }
@@ -5288,9 +5757,10 @@ fn network_action(id: &str, action: &str, checked: bool) -> Result<(), String> {
     if id == "password" && action.starts_with("input:") {
         let password = action.trim_start_matches("input:");
         let ssid = network_pending().ok_or("no network is waiting for a password")?;
-        crate::network::connect(&ssid, Some(password))?;
-        *network_pending_cell().lock().unwrap() = None;
-        return Ok(());
+        *network_pending_cell()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
+        return join_wifi(&ssid, Some(password));
     }
     if let Some(name) = id.strip_prefix("vpn:") {
         if action == "toggle" {
@@ -5299,7 +5769,11 @@ fn network_action(id: &str, action: &str, checked: bool) -> Result<(), String> {
         return Ok(());
     }
     if id == "add-vpn" && action == "action" {
-        return crate::network::import_vpn_dialog().map(|_| ());
+        return match crate::network::import_vpn_dialog() {
+            Ok(_) => Ok(()),
+            Err(error) if error == "cancelled" => Ok(()),
+            Err(error) => Err(error),
+        };
     }
     if let Some(name) = id.strip_prefix("place:") {
         if action == "action" {
@@ -5310,14 +5784,26 @@ fn network_action(id: &str, action: &str, checked: bool) -> Result<(), String> {
         return Ok(());
     }
     if id == "pe-done" {
+        let mut editing = network_editing();
+        let draft = action.strip_prefix("done-place:");
+        let result = commit_place_edit_at(
+            &crate::network::breadcrumbs_path(),
+            &mut editing,
+            draft,
+            true,
+        );
         *network_editing_cell()
             .lock()
-            .unwrap_or_else(|e| e.into_inner()) = None;
-        return Ok(());
+            .unwrap_or_else(|e| e.into_inner()) = editing;
+        return result;
     }
     if id == "pe-remove" && action == "action" {
         let name = network_editing();
         if let Some(name) = name {
+            let default = crate::network::advanced().default_profile;
+            if name == default {
+                return Err("Pick another fallback place first".into());
+            }
             crate::network::remove_place(&name)?;
             *network_editing_cell()
                 .lock()
@@ -5360,7 +5846,14 @@ fn network_action(id: &str, action: &str, checked: bool) -> Result<(), String> {
             }
         }
         if id == "pe-default" && action == "toggle" {
-            return crate::network::set_default_place(&place);
+            let default = crate::network::advanced().default_profile;
+            if place != default {
+                return crate::network::set_default_place(&place);
+            }
+            return Ok(());
+        }
+        if id == "pe-default" && action == "action" {
+            return Ok(());
         }
         if let Some(text) = action.strip_prefix("tag-add:") {
             let key = match id {
@@ -5384,11 +5877,17 @@ fn network_action(id: &str, action: &str, checked: bool) -> Result<(), String> {
         if let Some(text) = action.strip_prefix("input:") {
             return match id {
                 "pe-name" => {
-                    crate::network::rename_place(&place, text)?;
+                    let mut state = network_editing();
+                    let result = commit_place_edit_at(
+                        &crate::network::breadcrumbs_path(),
+                        &mut state,
+                        Some(text),
+                        false,
+                    );
                     *network_editing_cell()
                         .lock()
-                        .unwrap_or_else(|e| e.into_inner()) = Some(text.trim().to_string());
-                    Ok(())
+                        .unwrap_or_else(|e| e.into_inner()) = state;
+                    result
                 }
                 "pe-exit" => crate::network::set_place_string(&place, "exit_node", text),
                 "pe-bootstrap" => crate::network::set_place_string(&place, "bootstrap", text),
@@ -5398,7 +5897,13 @@ fn network_action(id: &str, action: &str, checked: bool) -> Result<(), String> {
     }
     if id == "add-place" && action == "action" {
         let name = crate::network::add_place()?;
-        return crate::network::switch_place(&name);
+        *network_editing_cell()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(name);
+        return Ok(());
+    }
+    if id == "svc-toggle" && action == "action2" {
+        return crate::service::open_logs("breadcrumbs.service");
     }
     if id == "svc-toggle" && action == "action" {
         let active = crate::network::breadcrumbs_service().active;
@@ -11481,7 +11986,8 @@ fn planned_row(page: &str, id: &str, checked: bool, action: &str) -> Option<Plan
         "bluetooth" => {
             let address = id.strip_prefix("bt:")?;
             let command = match action {
-                "action2" => "remove",
+                "confirmed" => "remove",
+                "action2" => return None,
                 _ if checked => "disconnect",
                 _ => "connect",
             };
@@ -11616,7 +12122,9 @@ fn dispatch_action(page: &str, block: usize, row: usize, action: &str, current: 
         let error = network_action(&id, action, checked).err();
         let mut reloaded = load(page);
         if let Some(message) = error {
-            reloaded.status = format!("Could not apply that setting: {message}");
+            // Network/Places actions already build the shipping message
+            // (join errors, place validation); show it verbatim in status.
+            reloaded.status = message;
         }
         return reloaded;
     }
@@ -12227,19 +12735,34 @@ pub fn apply_block_action(page: &str, block: usize, action: &str) -> Page {
     if page == "updates" && action == "again" {
         return current;
     }
-    if page == "bluetooth"
-        && action == "action"
-        && current
-            .blocks
-            .get(block)
-            .is_some_and(|hero| hero.kind == "hero" && hero.on)
-    {
-        let status = bluetooth_action("add-device", action, false);
-        let mut reloaded = load(page);
-        if let Err(error) = status {
-            reloaded.status = error;
+    if page == "bluetooth" {
+        let target = current.blocks.get(block);
+        let hero_add =
+            action == "action" && target.is_some_and(|hero| hero.kind == "hero" && hero.on);
+        let empty_action = target.is_some_and(|empty| empty.kind == "empty")
+            && matches!(action, "action" | "again");
+        if action == "toggle" && target.is_some_and(|hero| hero.kind == "hero") {
+            let status = crate::bluetooth::set_power(!target.unwrap().on).err();
+            let mut reloaded = load(page);
+            if let Some(error) = status {
+                reloaded.status = format!("Could not apply that setting: {error}");
+            }
+            return reloaded;
         }
-        return reloaded;
+        if hero_add || empty_action {
+            let status = if hero_add {
+                bluetooth_action("add-device", "action", false)
+            } else if action == "action" {
+                bluetooth_action("bt-start", "action", false)
+            } else {
+                bluetooth_action("bt-check", "action", false)
+            };
+            let mut reloaded = load(page);
+            if let Err(error) = status {
+                reloaded.status = error;
+            }
+            return reloaded;
+        }
     }
     if page == "updates" && action == "action" {
         return dispatch_action(page, block, usize::MAX, action, current);
@@ -12258,18 +12781,26 @@ pub fn apply_block_action(page: &str, block: usize, action: &str) -> Page {
 
 pub fn select_chip(page: &str, _block: usize, chip: usize) -> Page {
     if page == "network" {
-        let (places, _) = crate::network::places();
-        let error = if chip < places.len() {
-            crate::network::switch_place(&places[chip].name).err()
+        let (places, current) = crate::network::places();
+        let default = crate::network::advanced().default_profile;
+        let visible = crate::network::visible_places(&places, current.as_deref(), &default);
+        let error = if chip < visible.len() {
+            let name = visible[chip].name.as_str();
+            if current.as_deref() == Some(name) {
+                None
+            } else {
+                crate::network::switch_place(name).err()
+            }
         } else {
-            crate::network::add_place()
-                .and_then(|name| {
+            match crate::network::add_place() {
+                Ok(name) => {
                     *network_editing_cell()
                         .lock()
-                        .unwrap_or_else(|e| e.into_inner()) = Some(name.clone());
-                    crate::network::switch_place(&name)
-                })
-                .err()
+                        .unwrap_or_else(|e| e.into_inner()) = Some(name);
+                    None
+                }
+                Err(error) => Some(error),
+            }
         };
         let mut reloaded = load(page);
         if let Some(message) = error {
@@ -12325,6 +12856,11 @@ mod action_tests {
         );
         assert_eq!(
             plan("bluetooth", "bt:AC:80:0A:C9:E6", true, "action2"),
+            None,
+            "the Forget button only opens the confirmation"
+        );
+        assert_eq!(
+            plan("bluetooth", "bt:AC:80:0A:C9:E6", true, "confirmed"),
             Some(Planned {
                 program: "bluetoothctl",
                 args: vec!["remove".into(), "AC:80:0A:C9:E6".into()],
@@ -14150,6 +14686,1369 @@ mod link_tests {
             assert!(linked.contains(&id), "no link reaches {id}");
         }
         assert!(ids.contains("nightlight"), "nightlight is not a page");
+    }
+}
+
+#[cfg(test)]
+mod connect_parity_tests {
+    use super::*;
+    use crate::bluetooth::{Device as BtDevice, Kind, State as BtState};
+    use crate::network::{Advanced, Info, Place, SavedNetwork, Service, Vpn, Wifi};
+
+    fn wifi(ssid: &str, signal: i32, secured: bool, active: bool, known: bool) -> Wifi {
+        Wifi {
+            ssid: ssid.to_string(),
+            signal,
+            secured,
+            active,
+            known,
+        }
+    }
+
+    fn place(
+        name: &str,
+        networks: &[&str],
+        detect: &[&str],
+        include_all: bool,
+        tailscale: bool,
+    ) -> Place {
+        Place {
+            name: name.to_string(),
+            networks: networks.iter().map(|value| value.to_string()).collect(),
+            detect: detect.iter().map(|value| value.to_string()).collect(),
+            include_all,
+            tailscale,
+            ..Place::default()
+        }
+    }
+
+    fn saved(ssid: &str, hidden: bool) -> SavedNetwork {
+        SavedNetwork {
+            ssid: ssid.to_string(),
+            hidden,
+            has_password: false,
+        }
+    }
+
+    fn network_data() -> NetworkData {
+        NetworkData {
+            info: Info {
+                radio: true,
+                ethernet: Some("eno1: connected".into()),
+                ssid: Some("NCC".into()),
+            },
+            places: vec![
+                place("Away", &["Totally NCC"], &[], true, false),
+                place(
+                    "Home",
+                    &["Totally NCC", "NetComm 4887_5G", "NetComm 4887"],
+                    &["NetComm 4887", "NetComm 4887_5G"],
+                    false,
+                    false,
+                ),
+                place("School", &["NCC"], &["NCC"], false, false),
+                place("work", &[], &[], false, false),
+            ],
+            current_place: Some("School".into()),
+            saved: vec![saved("NCC", false), saved("Totally NCC", true)],
+            vpns: Ok(vec![Vpn {
+                name: "wg0".into(),
+                kind: "wireguard".into(),
+                active: true,
+                autoconnect: true,
+            }]),
+            advanced: Advanced {
+                default_profile: "Away".into(),
+                dns: "1.1.1.1".into(),
+                exit_node: "Home Exit".into(),
+                connectivity_url: "http://connectivitycheck.gstatic.com/generate_204".into(),
+                ping_host: "1.1.1.1".into(),
+                connect_wait: 8,
+                watch_interval: 12,
+            },
+            service: Service {
+                active: true,
+                enabled: true,
+            },
+        }
+    }
+
+    fn network_view(scans: Vec<Wifi>) -> NetworkView {
+        NetworkView {
+            scans: Some(scans),
+            ..NetworkView::default()
+        }
+    }
+
+    fn block<'a>(page: &'a Page, title: &str) -> &'a Block {
+        page.blocks
+            .iter()
+            .find(|block| block.title == title || block.kind == title)
+            .unwrap_or_else(|| {
+                panic!(
+                    "missing block {title} in {:?}",
+                    page.blocks
+                        .iter()
+                        .map(|b| (&b.kind, &b.title))
+                        .collect::<Vec<_>>()
+                )
+            })
+    }
+
+    #[test]
+    fn network_page_inventory_and_copy_match_svelte() {
+        let data = network_data();
+        let page = network_page_from(
+            data,
+            network_view(vec![
+                wifi("NCC", 70, true, true, true),
+                wifi("Cafe", 55, false, false, false),
+                wifi("NetComm 4887_5G", 54, true, false, true),
+            ]),
+        );
+        assert_eq!(page.id, "network");
+        assert_eq!(page.crumb, "Connect");
+        assert_eq!(page.title, "Wi-Fi & network");
+        assert_eq!(
+            page.lede,
+            "Connected networks, places that switch settings for you, and VPN."
+        );
+        assert_eq!(
+            page.blocks
+                .iter()
+                .map(|block| block.title.as_str())
+                .collect::<Vec<_>>(),
+            vec![
+                "NCC",
+                "Places",
+                "Nearby networks",
+                "VPN",
+                "Advanced network settings"
+            ]
+        );
+
+        let hero_block = &page.blocks[0];
+        assert_eq!(hero_block.kind, "hero");
+        assert_eq!(hero_block.icon, crate::icons::commands("wifi"));
+        assert_eq!(hero_block.title, "NCC");
+        assert_eq!(
+            hero_block.hint,
+            "Connected · good signal · secured · School"
+        );
+        assert_eq!(hero_block.tag, "toggle");
+        assert!(hero_block.on);
+
+        let places = block(&page, "Places");
+        assert_eq!(
+            places.hint,
+            "A place is a set of networks and rules. BOS picks the right one when it sees a familiar network nearby."
+        );
+        let chips = &places.rows[0];
+        assert_eq!(chips.kind, "chips");
+        assert_eq!(chips.options, vec!["Away", "Home", "School", "Add a place"]);
+        assert_eq!(
+            chips.chip_icons,
+            vec![
+                crate::icons::commands("globe").to_string(),
+                crate::icons::commands("home").to_string(),
+                crate::icons::commands("map-pin").to_string(),
+                crate::icons::commands("plus").to_string(),
+            ]
+        );
+        assert_eq!(chips.selected, 2);
+
+        let away = places
+            .rows
+            .iter()
+            .find(|row| row.id == "place:Away")
+            .unwrap();
+        assert_eq!(away.kind, "place");
+        assert_eq!(away.hint, "Join Totally NCC, or any other saved network.");
+        assert_eq!(away.badges, vec!["Fallback"]);
+        assert_eq!(away.action, "Edit");
+        let home = places
+            .rows
+            .iter()
+            .find(|row| row.id == "place:Home")
+            .unwrap();
+        assert_eq!(
+            home.hint,
+            "Join Totally NCC, NetComm 4887_5G or NetComm 4887. Recognised when NetComm 4887 or NetComm 4887_5G is nearby."
+        );
+        assert!(home.badges.is_empty());
+        let school = places
+            .rows
+            .iter()
+            .find(|row| row.id == "place:School")
+            .unwrap();
+        assert_eq!(school.hint, "Join NCC. Recognised when NCC is nearby.");
+        assert_eq!(school.badges, vec!["In use"]);
+        assert!(
+            !places.rows.iter().any(|row| row.id == "place:work"),
+            "leftover place rows are not shown above the notice"
+        );
+        let warn = places
+            .rows
+            .iter()
+            .find(|row| row.id == "places-tidy")
+            .unwrap();
+        assert_eq!(warn.kind, "warnbox");
+        assert_eq!(
+            warn.label,
+            "You also have empty work place left over from an older version."
+        );
+        assert_eq!(warn.action, "Tidy up");
+        assert_eq!(warn.icon, crate::icons::commands("info"));
+
+        let nearby = block(&page, "Nearby networks");
+        let password_free: Vec<_> = nearby
+            .rows
+            .iter()
+            .filter(|row| row.kind == "line" && row.id.starts_with("wifi:"))
+            .collect();
+        assert_eq!(password_free.len(), 2);
+        assert_eq!(password_free[0].label, "Cafe");
+        assert_eq!(password_free[0].id, "wifi:Cafe");
+        assert_eq!(password_free[0].hint, "Open");
+        assert_eq!(password_free[0].action, "Connect");
+        assert_eq!(password_free[0].tag, "signal");
+        assert_eq!(password_free[0].amount, 55.0);
+        assert!(
+            password_free[0].icon.is_empty(),
+            "open networks have no lock glyph"
+        );
+        assert_eq!(password_free[1].label, "NetComm 4887_5G");
+        assert_eq!(password_free[1].hint, "Saved · Secured");
+        assert_eq!(password_free[1].icon, crate::icons::commands("lock"));
+        assert!(
+            !nearby.rows.iter().any(|row| row.id == "wifi:NCC"),
+            "the connected SSID stays out of Nearby"
+        );
+        let scan = nearby.rows.iter().find(|row| row.id == "scan").unwrap();
+        assert_eq!(scan.kind, "leftbutton");
+        assert_eq!(scan.action, "Scan again");
+        assert!(scan.enabled);
+        let disclosure = nearby
+            .rows
+            .iter()
+            .find(|row| row.id == "saved-networks")
+            .unwrap();
+        assert_eq!(disclosure.kind, "disclosure");
+        assert_eq!(disclosure.label, "Saved networks (2)");
+
+        let vpn = block(&page, "VPN");
+        let wg = vpn.rows.iter().find(|row| row.id == "vpn:wg0").unwrap();
+        assert_eq!(wg.kind, "item");
+        assert_eq!(wg.icon, crate::icons::commands("shield-check"));
+        assert_eq!(wg.label, "wg0");
+        assert_eq!(wg.hint, "WireGuard · connected · connects by itself");
+        assert_eq!(wg.tag, "toggle");
+        assert!(wg.checked);
+        let add_vpn = vpn.rows.iter().find(|row| row.id == "add-vpn").unwrap();
+        assert_eq!(add_vpn.kind, "leftbutton");
+        assert_eq!(add_vpn.action, "Add VPN");
+        assert_eq!(add_vpn.icon, crate::icons::commands("plus"));
+
+        let advanced = block(&page, "Advanced network settings");
+        assert_eq!(advanced.rows.len(), 1);
+        assert_eq!(advanced.rows[0].kind, "disclosure");
+        assert_eq!(
+            advanced.rows[0].label,
+            "DNS, Tailscale and connection checks"
+        );
+    }
+
+    #[test]
+    fn network_hero_composition_covers_wired_wifi_place_and_loading() {
+        // Wired with Wi-Fi on: the shipping view never puts the place name
+        // on the wired sublabel.
+        let mut data = network_data();
+        data.info = Info {
+            radio: true,
+            ethernet: Some("eno1: connected".into()),
+            ssid: None,
+        };
+        data.current_place = Some("School".into());
+        let page = network_page_from(data, network_view(Vec::new()));
+        let hero_block = &page.blocks[0];
+        assert_eq!(hero_block.icon, crate::icons::commands("cable"));
+        assert_eq!(hero_block.title, "Wired connection");
+        assert_eq!(hero_block.hint, "Connected by cable · Wi-Fi is on");
+
+        // Wired with Wi-Fi off.
+        let mut data = network_data();
+        data.info = Info {
+            radio: false,
+            ethernet: Some("eno1: connected".into()),
+            ssid: None,
+        };
+        data.current_place = Some("School".into());
+        let page = network_page_from(
+            data,
+            NetworkView {
+                scans: None,
+                ..NetworkView::default()
+            },
+        );
+        assert_eq!(page.blocks[0].title, "Wired connection");
+        assert_eq!(page.blocks[0].hint, "Connected by cable");
+
+        // Virtual or disconnected ethernet is not a wired connection.
+        for ethernet in [
+            "docker0: connected",
+            "eno1: disconnected",
+            "veth9: connected",
+        ] {
+            let mut data = network_data();
+            data.info = Info {
+                radio: false,
+                ethernet: Some(ethernet.into()),
+                ssid: None,
+            };
+            let page = network_page_from(
+                data,
+                NetworkView {
+                    scans: None,
+                    ..NetworkView::default()
+                },
+            );
+            assert_eq!(page.blocks[0].title, "Not connected", "{ethernet}");
+            assert_eq!(page.blocks[0].hint, "Wi-Fi is off.", "{ethernet}");
+            assert_eq!(page.blocks[0].icon, crate::icons::commands("wifi-off"));
+        }
+
+        // Wi-Fi connected from the scan list when connectedSsid is absent.
+        let mut data = network_data();
+        data.info = Info {
+            radio: true,
+            ethernet: Some("eno1: connected".into()),
+            ssid: None,
+        };
+        data.current_place = Some("School".into());
+        let scans = vec![wifi("NCC", 80, true, true, true)];
+        let page = network_page_from(data, network_view(scans));
+        assert_eq!(page.blocks[0].icon, crate::icons::commands("wifi"));
+        assert_eq!(page.blocks[0].title, "NCC");
+        assert_eq!(
+            page.blocks[0].hint,
+            "Connected · strong signal · secured · School"
+        );
+
+        // Open network wording, no place suffix when none is current.
+        let mut data = network_data();
+        data.info.ssid = None;
+        data.current_place = None;
+        let page = network_page_from(
+            data,
+            network_view(vec![wifi("Cafe", 30, false, true, false)]),
+        );
+        assert_eq!(
+            page.blocks[0].hint,
+            "Connected · weak signal · open network"
+        );
+
+        // Initial wait before the first scan returns.
+        let mut data = network_data();
+        data.info = Info {
+            radio: true,
+            ethernet: None,
+            ssid: None,
+        };
+        let page = network_page_from(
+            data,
+            NetworkView {
+                scans: None,
+                ..NetworkView::default()
+            },
+        );
+        assert_eq!(page.blocks[0].icon, crate::icons::commands("wifi-off"));
+        assert_eq!(page.blocks[0].title, "Checking…");
+        assert_eq!(page.blocks[0].hint, "Looking at your connections.");
+        let nearby = block(&page, "Nearby networks");
+        assert_eq!(nearby.rows[0].kind, "hint");
+        assert_eq!(nearby.rows[0].label, "Looking for networks…");
+
+        // Radio enabled, scan returned no other networks.
+        let mut data = network_data();
+        data.info = Info {
+            radio: true,
+            ethernet: None,
+            ssid: Some("NCC".into()),
+        };
+        let page = network_page_from(data, network_view(vec![wifi("NCC", 70, true, true, true)]));
+        let nearby = block(&page, "Nearby networks");
+        assert_eq!(nearby.rows[0].label, "No other networks found.");
+    }
+
+    #[test]
+    fn nearby_rows_empty_states_and_password_prompt_match_svelte() {
+        let mut data = network_data();
+        data.info.ssid = None;
+        data.current_place = None;
+        data.places.clear();
+        let page = network_page_from(
+            data,
+            network_view(vec![
+                wifi("Bakery", 79, false, false, false),
+                wifi("Cafe", 55, false, false, false),
+                wifi("House", 24, true, false, true),
+            ]),
+        );
+        let nearby = block(&page, "Nearby networks");
+        let rows: Vec<_> = nearby
+            .rows
+            .iter()
+            .filter(|row| row.id.starts_with("wifi:"))
+            .collect();
+        assert_eq!(rows[0].label, "Bakery");
+        assert_eq!(rows[0].hint, "Open");
+        assert_eq!(rows[2].label, "House");
+        assert_eq!(rows[2].hint, "Saved · Secured");
+
+        // Radio off replaces the list with the shipping empty line.
+        let mut data = network_data();
+        data.info.radio = false;
+        data.info.ssid = None;
+        data.current_place = None;
+        data.places.clear();
+        let page = network_page_from(
+            data,
+            NetworkView {
+                scans: None,
+                ..NetworkView::default()
+            },
+        );
+        let nearby = block(&page, "Nearby networks");
+        assert_eq!(nearby.rows[0].label, "Turn on Wi-Fi to see networks.");
+        let scan = nearby.rows.iter().find(|row| row.id == "scan").unwrap();
+        assert_eq!(scan.kind, "leftbutton");
+        assert!(!scan.enabled);
+
+        // Password prompt follows its network row.
+        let mut data = network_data();
+        data.info.ssid = None;
+        data.current_place = None;
+        data.places.clear();
+        let page = network_page_from(
+            data,
+            NetworkView {
+                scans: Some(vec![
+                    wifi("Bakery", 79, false, false, false),
+                    wifi("Cafe", 55, true, false, false),
+                ]),
+                pending: Some("Cafe".into()),
+                ..NetworkView::default()
+            },
+        );
+        let nearby = block(&page, "Nearby networks");
+        let cafe = nearby
+            .rows
+            .iter()
+            .position(|row| row.id == "wifi:Cafe")
+            .unwrap();
+        assert_eq!(nearby.rows[cafe + 1].kind, "input");
+        assert_eq!(nearby.rows[cafe + 1].id, "password");
+        assert_eq!(nearby.rows[cafe + 1].label, "Password for Cafe");
+        assert_eq!(nearby.rows[cafe + 1].action, "Join");
+
+        // Scanning state title and button copy from Network.svelte.
+        let mut data = network_data();
+        data.info.ssid = None;
+        data.current_place = None;
+        data.places.clear();
+        let page = network_page_from(
+            data,
+            NetworkView {
+                scans: Some(Vec::new()),
+                scanning: true,
+                ..NetworkView::default()
+            },
+        );
+        let nearby = block(&page, "Nearby networks · scanning…");
+        let scan = nearby.rows.iter().find(|row| row.id == "scan").unwrap();
+        assert_eq!(scan.action, "Scanning…");
+        assert!(!scan.enabled);
+    }
+
+    #[test]
+    fn saved_networks_disclosure_search_and_rows_match_svelte() {
+        let mut data = network_data();
+        data.saved = (0..14)
+            .map(|index| saved(&format!("Network {:02}", index), index == 3))
+            .collect();
+        let page = network_page_from(
+            data.clone(),
+            network_view(vec![wifi("NCC", 70, true, true, true)]),
+        );
+        let nearby = block(&page, "Nearby networks");
+        let disclosure = nearby
+            .rows
+            .iter()
+            .find(|row| row.id == "saved-networks")
+            .unwrap();
+        assert_eq!(disclosure.label, "Saved networks (14)");
+        assert!(
+            !nearby.rows.iter().any(|row| row.id.starts_with("saved:")),
+            "saved rows stay closed until the disclosure opens"
+        );
+
+        let mut view = network_view(vec![wifi("NCC", 70, true, true, true)]);
+        view.saved_open = true;
+        let page = network_page_from(data.clone(), view);
+        let nearby = block(&page, "Nearby networks");
+        let search = nearby
+            .rows
+            .iter()
+            .find(|row| row.id == "saved-query")
+            .unwrap();
+        assert_eq!(search.kind, "input");
+        assert_eq!(search.label, "Search 14 saved networks");
+        let network_rows: Vec<_> = nearby
+            .rows
+            .iter()
+            .filter(|row| row.id.starts_with("saved:"))
+            .collect();
+        assert_eq!(network_rows.len(), 14);
+        let hidden = network_rows
+            .iter()
+            .find(|row| row.id == "saved:Network 03")
+            .unwrap();
+        assert_eq!(hidden.hint, "Hidden network");
+        assert_eq!(hidden.action, "Edit");
+        assert_eq!(hidden.value, "Forget");
+        let plain = network_rows
+            .iter()
+            .find(|row| row.id == "saved:Network 00")
+            .unwrap();
+        assert!(
+            plain.hint.is_empty(),
+            "no Saved/password suffix on plain rows"
+        );
+        let add = nearby
+            .rows
+            .iter()
+            .find(|row| row.id == "add-network")
+            .unwrap();
+        assert_eq!(add.kind, "leftbutton");
+        assert_eq!(add.action, "Add a network");
+        assert_eq!(add.icon, crate::icons::commands("plus"));
+
+        let mut view = network_view(vec![wifi("NCC", 70, true, true, true)]);
+        view.saved_open = true;
+        view.saved_query = "03".into();
+        let page = network_page_from(data.clone(), view);
+        let nearby = block(&page, "Nearby networks");
+        let filtered: Vec<_> = nearby
+            .rows
+            .iter()
+            .filter(|row| row.id.starts_with("saved:"))
+            .map(|row| row.label.as_str())
+            .collect();
+        assert_eq!(filtered, vec!["Network 03"]);
+
+        // Short lists hide the search box and keep all rows.
+        data.saved = vec![saved("Home", false), saved("Cafe", true)];
+        let mut view = network_view(vec![wifi("NCC", 70, true, true, true)]);
+        view.saved_open = true;
+        let page = network_page_from(data, view);
+        let nearby = block(&page, "Nearby networks");
+        assert!(!nearby.rows.iter().any(|row| row.id == "saved-query"));
+        assert_eq!(
+            nearby
+                .rows
+                .iter()
+                .filter(|row| row.id.starts_with("saved:"))
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn nearby_rows_from_a_parsed_scan_fixture_sort_and_wording_match_svelte() {
+        let known: std::collections::HashSet<String> = ["Cafe".to_string()].into_iter().collect();
+        let scans = crate::network::parse_wifi(
+            "*:44:WPA2:TCA\n :55::OpenNet\n :54:WPA2:Cafe\n :79:WPA2:Strong\n",
+            &known,
+        );
+        let mut data = network_data();
+        data.info.ssid = None;
+        data.current_place = None;
+        data.places.clear();
+        let page = network_page_from(data, network_view(scans));
+        // NetworkManager's active SSID becomes the hero, and stays out of Nearby.
+        assert_eq!(page.blocks[0].title, "TCA");
+        let nearby = block(&page, "Nearby networks");
+        let rows: Vec<&Row> = nearby
+            .rows
+            .iter()
+            .filter(|row| row.id.starts_with("wifi:"))
+            .collect();
+        assert_eq!(
+            rows.iter()
+                .map(|row| row.label.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Strong", "OpenNet", "Cafe"]
+        );
+        assert_eq!(rows[0].hint, "Secured");
+        assert_eq!(rows[1].hint, "Open");
+        assert_eq!(rows[2].hint, "Saved · Secured");
+        // Signal thresholds still drive the bar amount and hero wording.
+        assert_eq!(rows[0].amount, 79.0);
+        assert_eq!(rows[1].amount, 55.0);
+        assert_eq!(rows[2].amount, 54.0);
+        assert_eq!(rows[1].icon, "", "open networks do not draw the lock glyph");
+        assert_eq!(rows[0].icon, crate::icons::commands("lock"));
+    }
+
+    #[test]
+    fn vpn_error_empty_and_advanced_inventory_match_svelte() {
+        let mut data = network_data();
+        data.vpns = Err("Could not create NMClient object".into());
+        let page = network_page_from(
+            data.clone(),
+            network_view(vec![wifi("NCC", 70, true, true, true)]),
+        );
+        let vpn = block(&page, "VPN");
+        assert_eq!(vpn.rows[0].kind, "hint");
+        assert_eq!(
+            vpn.rows[0].label,
+            "Couldn't list VPN connections: Could not create NMClient object"
+        );
+
+        data.vpns = Ok(Vec::new());
+        let page = network_page_from(
+            data.clone(),
+            network_view(vec![wifi("NCC", 70, true, true, true)]),
+        );
+        let vpn = block(&page, "VPN");
+        assert_eq!(
+            vpn.rows[0].label,
+            "No VPN yet. Add a WireGuard (.conf) or OpenVPN (.ovpn) file from your provider. Tailscale is set per place, above."
+        );
+
+        let mut view = network_view(vec![wifi("NCC", 70, true, true, true)]);
+        view.advanced_open = true;
+        data.advanced = Advanced {
+            default_profile: "Home".into(),
+            dns: "1.0.0.1".into(),
+            exit_node: "Office".into(),
+            connectivity_url: "http://check.test".into(),
+            ping_host: "9.9.9.9".into(),
+            connect_wait: 12,
+            watch_interval: 60,
+        };
+        let page = network_page_from(data, view);
+        let advanced = block(&page, "Advanced network settings");
+        let ids: Vec<&str> = advanced.rows.iter().map(|row| row.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec![
+                "network-advanced",
+                "dns-preset",
+                "adv-dns",
+                "adv-exit-node",
+                "adv-connectivity",
+                "adv-ping",
+                "wait-preset",
+                "watch-preset",
+                "svc-toggle",
+                "svc-restart",
+                "advanced-editor",
+            ]
+        );
+        let dns = &advanced.rows[1];
+        assert_eq!(dns.kind, "seg");
+        assert_eq!(dns.label, "DNS");
+        assert_eq!(
+            dns.hint,
+            "Which servers look up website names on every network."
+        );
+        assert_eq!(
+            dns.options,
+            vec!["Automatic", "Cloudflare", "Quad9", "Google", "Custom"]
+        );
+        assert_eq!(dns.selected, 4);
+        assert_eq!(advanced.rows[2].label, "DNS servers");
+        assert_eq!(
+            advanced.rows[3].hint,
+            "Used by places that send traffic through Tailscale, unless the place names its own."
+        );
+        assert_eq!(
+            advanced.rows[4].hint,
+            "An address that answers when the internet works, used to spot hotel and school sign-in pages."
+        );
+        let wait = &advanced.rows[6];
+        assert_eq!(wait.label, "Give up joining a network after");
+        assert!(wait.options.contains(&"12 seconds".to_string()));
+        assert_eq!(wait.options[wait.selected as usize], "12 seconds");
+        let watch = &advanced.rows[7];
+        assert_eq!(watch.label, "Check the connection every");
+        assert_eq!(watch.options[watch.selected as usize], "1 minute");
+        let service = &advanced.rows[8];
+        assert_eq!(service.label, "Automatic network switching");
+        assert_eq!(service.hint, "Running · starts at login · breadcrumbs");
+        assert_eq!(service.action, "Stop");
+        assert_eq!(service.value, "Logs");
+        assert_eq!(advanced.rows[9].action, "Restart");
+        assert_eq!(advanced.rows[10].label, "More connection settings");
+        assert_eq!(
+            advanced.rows[10].hint,
+            "IP addresses, proxies, wired and mobile connections."
+        );
+    }
+
+    fn bt_device(
+        address: &str,
+        name: &str,
+        connected: bool,
+        battery: Option<u32>,
+        icon: &str,
+    ) -> BtDevice {
+        BtDevice {
+            address: address.to_string(),
+            name: name.to_string(),
+            connected,
+            battery,
+            paired: true,
+            icon: icon.to_string(),
+            named: true,
+        }
+    }
+
+    fn bt_list() -> Vec<BtDevice> {
+        vec![
+            bt_device(
+                "AC:80:0A:C9:E6:01",
+                "WH-1000XM4",
+                true,
+                Some(80),
+                "audio-headset",
+            ),
+            bt_device(
+                "AA:BB:CC:DD:EE:FF",
+                "DualSense",
+                false,
+                None,
+                "input-gaming",
+            ),
+            bt_device("11:22:33:44:55:66", "DualSense", true, None, "input-gaming"),
+            bt_device(
+                "22:33:44:55:66:77",
+                "Old Speaker",
+                false,
+                Some(35),
+                "audio-card",
+            ),
+        ]
+    }
+
+    #[test]
+    fn bluetooth_header_and_state_copy_match_svelte() {
+        let devices = bt_list();
+        let page = bluetooth_page_from(
+            &BtState::Ready { powered: true },
+            &devices,
+            &BluetoothView::default(),
+        );
+        assert_eq!(page.id, "bluetooth");
+        assert_eq!(page.crumb, "Connect");
+        assert_eq!(page.title, "Bluetooth");
+        assert_eq!(
+            page.lede,
+            "Your devices, with battery where they report it."
+        );
+        let hero_block = &page.blocks[0];
+        assert_eq!(hero_block.kind, "hero");
+        assert_eq!(hero_block.icon, crate::icons::commands("bluetooth"));
+        assert_eq!(hero_block.title, "Bluetooth is on");
+        assert_eq!(hero_block.hint, "2 connected · 4 paired");
+        assert_eq!(hero_block.action, "Add device");
+        assert_eq!(hero_block.action_icon, crate::icons::commands("plus"));
+        assert!(hero_block.primary);
+        assert_eq!(hero_block.tag, "toggle");
+        assert!(hero_block.on);
+        assert!(page.blocks.iter().any(|block| block.kind == "devgrid"));
+
+        let off = bluetooth_page_from(
+            &BtState::Ready { powered: false },
+            &devices,
+            &BluetoothView::default(),
+        );
+        assert_eq!(off.blocks.len(), 1);
+        assert_eq!(off.blocks[0].icon, crate::icons::commands("bt-off"));
+        assert_eq!(off.blocks[0].title, "Bluetooth is off");
+        assert_eq!(
+            off.blocks[0].hint,
+            "Turn it on to use your headphones, controllers and other devices."
+        );
+        assert!(off.blocks[0].action.is_empty());
+        assert_eq!(off.blocks[0].tag, "toggle");
+        assert!(!off.blocks[0].on);
+
+        let service_off = bluetooth_page_from(&BtState::ServiceOff, &[], &BluetoothView::default());
+        assert_eq!(service_off.blocks.len(), 1);
+        let empty = &service_off.blocks[0];
+        assert_eq!(empty.kind, "empty");
+        assert_eq!(empty.icon, crate::icons::commands("bt-off"));
+        assert_eq!(empty.title, "The Bluetooth service is off");
+        assert_eq!(
+            empty.hint,
+            "This computer has Bluetooth, but the service that runs it isn't started. Starting it asks for your password."
+        );
+        assert_eq!(empty.action, "Start Bluetooth");
+        assert_eq!(empty.value, "Check again");
+        assert!(empty.primary);
+        assert!(
+            !service_off
+                .blocks
+                .iter()
+                .any(|block| block.title == "Bluetooth service"),
+            "the centred EmptyState replaces the old service group"
+        );
+
+        let none = bluetooth_page_from(&BtState::NoAdapter, &[], &BluetoothView::default());
+        assert_eq!(none.blocks[0].icon, crate::icons::commands("bt-off"));
+        assert_eq!(none.blocks[0].title, "No Bluetooth adapter found");
+        assert_eq!(
+            none.blocks[0].hint,
+            "This computer doesn't have Bluetooth, or it is switched off in the firmware settings."
+        );
+        assert!(none.blocks[0].action.is_empty());
+
+        let empty_ready = bluetooth_page_from(
+            &BtState::Ready { powered: true },
+            &[],
+            &BluetoothView::default(),
+        );
+        let empty_block = empty_ready
+            .blocks
+            .iter()
+            .find(|block| block.kind == "empty")
+            .unwrap();
+        assert_eq!(empty_block.icon, crate::icons::commands("bluetooth"));
+        assert_eq!(empty_block.title, "No devices yet");
+        assert_eq!(
+            empty_block.hint,
+            "Press Add device and put your device in pairing mode."
+        );
+    }
+
+    #[test]
+    fn bluetooth_device_cards_icons_battery_and_duplicate_names_match_svelte() {
+        let devices = bt_list();
+        let page = bluetooth_page_from(
+            &BtState::Ready { powered: true },
+            &devices,
+            &BluetoothView::default(),
+        );
+        let grid = block(&page, "devgrid");
+        assert_eq!(grid.rows.len(), 4);
+        let rows: HashMap<&str, &Row> =
+            grid.rows.iter().map(|row| (row.id.as_str(), row)).collect();
+        let audio = rows["bt:AC:80:0A:C9:E6:01"];
+        assert_eq!(audio.kind, "dev");
+        assert_eq!(audio.label, "WH-1000XM4");
+        assert_eq!(audio.hint, "Connected · 80% battery");
+        assert_eq!(audio.icon, crate::icons::commands("headphones"));
+        assert_eq!(audio.action, "Disconnect");
+        assert!(!audio.primary);
+        assert_eq!(audio.value, "Forget");
+        assert!(audio.checked);
+
+        let controller = rows["bt:AA:BB:CC:DD:EE:FF"];
+        assert_eq!(controller.label, "DualSense");
+        assert_eq!(controller.hint, "Not connected · …EE:FF");
+        assert_eq!(controller.icon, crate::icons::commands("gamepad"));
+        assert_eq!(controller.action, "Connect");
+        assert!(controller.primary);
+        assert!(!controller.checked);
+        let connected_controller = rows["bt:11:22:33:44:55:66"];
+        assert_eq!(
+            connected_controller.hint, "Connected · …55:66",
+            "both duplicate names carry the short address"
+        );
+        assert_eq!(connected_controller.icon, crate::icons::commands("gamepad"));
+
+        let speaker = rows["bt:22:33:44:55:66:77"];
+        assert_eq!(speaker.hint, "Not connected · 35% battery");
+        assert_eq!(speaker.icon, crate::icons::commands("speaker"));
+
+        let mapping: [(&str, &str); 9] = [
+            ("audio-headset", "headphones"),
+            ("input-gaming", "gamepad"),
+            ("input-mouse", "mouse"),
+            ("input-tablet", "mouse"),
+            ("input-keyboard", "keyboard"),
+            ("phone", "phone"),
+            ("audio-card", "speaker"),
+            ("computer", "laptop"),
+            ("watch", "watch"),
+        ];
+        for (bluez_icon, command) in mapping {
+            let kind: Kind = crate::bluetooth::kind(bluez_icon);
+            assert_eq!(kind.icon, command, "{bluez_icon}");
+            let device = bt_device("00:11:22:33:44:55", "Thing", false, None, bluez_icon);
+            let page = bluetooth_page_from(
+                &BtState::Ready { powered: true },
+                &[device],
+                &BluetoothView::default(),
+            );
+            let row = &block(&page, "devgrid").rows[0];
+            assert_eq!(row.icon, crate::icons::commands(command), "{bluez_icon}");
+        }
+        let generic = bt_device("00:11:22:33:44:55", "Thing", false, None, "");
+        let page = bluetooth_page_from(
+            &BtState::Ready { powered: true },
+            &[generic],
+            &BluetoothView::default(),
+        );
+        assert_eq!(
+            block(&page, "devgrid").rows[0].icon,
+            crate::icons::commands("bluetooth")
+        );
+    }
+
+    #[test]
+    fn bluetooth_add_device_sheet_structure_matches_svelte() {
+        let mut view = BluetoothView {
+            adding: true,
+            found: Some(vec![
+                bt_device(
+                    "AC:80:0A:C9:E6:01",
+                    "WH-1000XM4",
+                    false,
+                    None,
+                    "audio-headset",
+                ),
+                BtDevice {
+                    address: "7D:70:3F:22:2D:62".into(),
+                    name: "7D-70-3F-22-2D-62".into(),
+                    connected: false,
+                    battery: None,
+                    paired: false,
+                    icon: String::new(),
+                    named: false,
+                },
+            ]),
+            ..BluetoothView::default()
+        };
+        let devices = vec![bt_device(
+            "11:22:33:44:55:66",
+            "DualSense",
+            false,
+            None,
+            "input-gaming",
+        )];
+        let page = bluetooth_page_from(&BtState::Ready { powered: true }, &devices, &view);
+        let add = block(&page, "Add a device");
+        assert_eq!(
+            add.hint,
+            "Put your device in pairing mode. It shows up here."
+        );
+        let named = add
+            .rows
+            .iter()
+            .find(|row| row.id == "pair:AC:80:0A:C9:E6:01")
+            .unwrap();
+        assert_eq!(named.kind, "item");
+        assert_eq!(named.label, "WH-1000XM4");
+        assert_eq!(named.hint, "Headphones");
+        assert_eq!(named.icon, crate::icons::commands("headphones"));
+        assert_eq!(named.action, "Pair");
+        assert!(named.primary);
+        let disclosure = add.rows.iter().find(|row| row.id == "bt-unnamed").unwrap();
+        assert_eq!(disclosure.kind, "disclosure");
+        assert_eq!(disclosure.label, "1 nearby device doesn't share a name");
+        assert!(
+            !add.rows.iter().any(|row| row.id.starts_with("pair:7D:70")),
+            "unnamed devices stay folded"
+        );
+        let scan = add.rows.iter().find(|row| row.id == "bt-scan").unwrap();
+        assert_eq!(scan.kind, "leftbutton");
+        assert_eq!(scan.action, "Scan again");
+        let done = add.rows.iter().find(|row| row.id == "bt-done").unwrap();
+        assert_eq!(done.action, "Done");
+        assert!(done.primary);
+
+        disclosure_state()
+            .lock()
+            .unwrap()
+            .insert("bt-unnamed".into(), true);
+        let page = bluetooth_page_from(&BtState::Ready { powered: true }, &devices, &view);
+        let add = block(&page, "Add a device");
+        let hint_index = add
+            .rows
+            .iter()
+            .position(|row| row.id == "bt-unnamed")
+            .unwrap()
+            + 1;
+        assert_eq!(add.rows[hint_index].kind, "hint");
+        assert_eq!(
+            add.rows[hint_index].label,
+            "Usually phones, trackers and beacons. Pair one only if you know which it is."
+        );
+        let unnamed = add
+            .rows
+            .iter()
+            .find(|row| row.id == "pair:7D:70:3F:22:2D:62")
+            .unwrap();
+        assert_eq!(unnamed.label, "Unnamed device");
+        assert_eq!(unnamed.hint, "7D:70:3F:22:2D:62");
+        assert!(unnamed.icon.is_empty());
+        assert_eq!(unnamed.action, "Pair");
+        assert!(!unnamed.primary, "unnamed Pair is a plain small button");
+        disclosure_state()
+            .lock()
+            .unwrap()
+            .insert("bt-unnamed".into(), false);
+
+        view.found = None;
+        let page = bluetooth_page_from(&BtState::Ready { powered: true }, &devices, &view);
+        assert_eq!(
+            block(&page, "Add a device").rows[0].label,
+            "Looking for devices…"
+        );
+
+        view.found = Some(Vec::new());
+        let page = bluetooth_page_from(&BtState::Ready { powered: true }, &devices, &view);
+        assert_eq!(
+            block(&page, "Add a device").rows[0].label,
+            "Nothing found yet. Check the device is in pairing mode, then scan again."
+        );
+
+        view.scanning = true;
+        view.busy = Some("AC:80:0A:C9:E6:01".into());
+        view.found = Some(vec![bt_device(
+            "AC:80:0A:C9:E6:01",
+            "WH-1000XM4",
+            false,
+            None,
+            "audio-headset",
+        )]);
+        view.pair_error = "Couldn't pair WH-1000XM4.".into();
+        let page = bluetooth_page_from(&BtState::Ready { powered: true }, &devices, &view);
+        let add = block(&page, "Add a device");
+        let pair = add
+            .rows
+            .iter()
+            .find(|row| row.id == "pair:AC:80:0A:C9:E6:01")
+            .unwrap();
+        assert_eq!(pair.action, "Pairing…");
+        assert!(!pair.enabled);
+        let error = add
+            .rows
+            .iter()
+            .find(|row| row.id == "bt-pair-error")
+            .unwrap();
+        assert_eq!(error.kind, "error");
+        assert_eq!(error.label, "Couldn't pair WH-1000XM4.");
+        let scan = add.rows.iter().find(|row| row.id == "bt-scan").unwrap();
+        assert_eq!(scan.action, "Scanning…");
+        assert!(!scan.enabled);
+    }
+
+    fn temp_config_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "bos-settings-connect-fixture-{}-{name}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn bluetooth_forget_requires_confirmation_before_removal() {
+        let page = bluetooth_page_from(
+            &BtState::Ready { powered: true },
+            &bt_list(),
+            &BluetoothView::default(),
+        );
+        let grid = block(&page, "devgrid");
+        let audio = grid
+            .rows
+            .iter()
+            .find(|row| row.id == "bt:AC:80:0A:C9:E6:01")
+            .unwrap();
+        assert_eq!(audio.value, "Forget");
+        assert_eq!(audio.tag, "confirm-explicit");
+        assert_eq!(audio.detail, "You'll need to pair it again to use it.");
+        assert_eq!(audio.label, "WH-1000XM4");
+
+        // The shipping confirmAction title/message and the Slint confirm
+        // pattern are wired in spec.slint: the card's Forget toggles local
+        // confirmation, Cancel clears it, and only confirmed emits removal.
+        let spec = include_str!("../ui/spec.slint");
+        assert!(spec.contains("\"Forget \" + data.label + \"?\""));
+        assert!(spec.contains("text: data.detail"));
+        assert!(spec.contains("text: \"Cancel\""));
+        assert!(spec.contains("root.row-action(\"confirmed\")"));
+        assert!(spec.contains("data.tag == \"confirm-explicit\""));
+
+        // action2 must not remove; only confirmed maps to bluetoothctl remove.
+        assert!(super::bluetooth_action("bt:AC:80:0A:C9:E6:01", "action2", true).is_ok());
+        assert_eq!(
+            planned_row("bluetooth", "bt:AC:80:0A:C9:E6:01", true, "action2"),
+            None
+        );
+        assert_eq!(
+            planned_row("bluetooth", "bt:AC:80:0A:C9:E6:01", true, "confirmed"),
+            Some(Planned {
+                program: "bluetoothctl",
+                args: vec!["remove".into(), "AC:80:0A:C9:E6:01".into()],
+            })
+        );
+    }
+
+    #[test]
+    fn place_editor_done_commits_name_and_validation_keeps_editor_open() {
+        let dir = temp_config_dir("place-done");
+        let path = dir.join("breadcrumbs.toml");
+        std::fs::write(
+            &path,
+            "[settings]\ndefault_profile = \"Old\"\n[profiles.Old]\nnetworks = []\ndetect_ssids = []\nbootstrap = \"\"\nexit_node = \"\"\ntailscale = false\ninclude_all_known = false\n[profiles.Other]\nnetworks = []\ndetect_ssids = []\nbootstrap = \"\"\nexit_node = \"\"\ntailscale = false\ninclude_all_known = false\n",
+        )
+        .unwrap();
+
+        // Done commits the typed name and closes the editor.
+        let mut editing = Some("Old".to_string());
+        commit_place_edit_at(&path, &mut editing, Some("Renamed"), true).unwrap();
+        assert_eq!(editing, None);
+        let renamed = crate::network::parse_places(&std::fs::read_to_string(&path).unwrap());
+        assert!(renamed.iter().any(|place| place.name == "Renamed"));
+        assert!(!renamed.iter().any(|place| place.name == "Old"));
+        assert!(std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("default_profile = \"Renamed\""));
+
+        // Blank rename is rejected, leaves the editor open and file intact.
+        let before = std::fs::read_to_string(&path).unwrap();
+        let mut editing = Some("Renamed".to_string());
+        let error = commit_place_edit_at(&path, &mut editing, Some("   "), true).unwrap_err();
+        assert_eq!(error, "Every place needs a name.");
+        assert_eq!(editing.as_deref(), Some("Renamed"));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+
+        // Duplicate rename is rejected, keeps editor open and file intact.
+        let error = commit_place_edit_at(&path, &mut editing, Some("Other"), true).unwrap_err();
+        assert_eq!(error, "There is already a place called Other.");
+        assert_eq!(editing.as_deref(), Some("Renamed"));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+
+        // Enter/blur commit (close = false) updates the name and keeps editor open.
+        let mut editing = Some("Renamed".to_string());
+        commit_place_edit_at(&path, &mut editing, Some("FocusNew"), false).unwrap();
+        assert_eq!(editing.as_deref(), Some("FocusNew"));
+        assert!(
+            crate::network::parse_places(&std::fs::read_to_string(&path).unwrap())
+                .iter()
+                .any(|place| place.name == "FocusNew")
+        );
+
+        // Plain Done with no edited draft closes without touching names.
+        let before = std::fs::read_to_string(&path).unwrap();
+        commit_place_edit_at(&path, &mut editing, None, true).unwrap();
+        assert_eq!(editing, None);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn saved_password_done_commits_and_cancel_discards() {
+        let dir = temp_config_dir("password-done");
+        let path = dir.join("networks.toml");
+        std::fs::write(
+            &path,
+            "[[networks]]\nssid = \"Home\"\nhidden = false\npassword = \"old\"\n",
+        )
+        .unwrap();
+
+        // Done commits the typed password and closes the editor.
+        let mut editing = Some("Home".to_string());
+        commit_saved_password_at(&path, &mut editing, Some("secret"), true).unwrap();
+        assert_eq!(editing, None);
+        let networks = crate::network::parse_networks(&std::fs::read_to_string(&path).unwrap());
+        assert_eq!(networks[0].ssid, "Home");
+        assert!(networks[0].has_password);
+        assert!(std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("password = \"secret\""));
+
+        // Enter/Save or blur commit (close = false) saves and keeps editor open.
+        let mut editing = Some("Home".to_string());
+        commit_saved_password_at(&path, &mut editing, Some("second"), false).unwrap();
+        assert_eq!(editing.as_deref(), Some("Home"));
+        assert!(std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("password = \"second\""));
+
+        // Empty Done closes and keeps the stored password.
+        let mut editing = Some("Home".to_string());
+        commit_saved_password_at(&path, &mut editing, Some(""), true).unwrap();
+        assert_eq!(editing, None);
+        assert!(std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("password = \"second\""));
+
+        // Add-network Cancel clears the editor and discards without writing.
+        let before = std::fs::read_to_string(&path).unwrap();
+        *super::network_saved_edit_cell()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(String::new());
+        super::network_action("sn-add", "cancel", false).unwrap();
+        assert_eq!(super::network_saved_edit(), None);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bluetooth_empty_state_hint_centers_at_40ch_and_actions_follow() {
+        let spec = include_str!("../ui/spec.slint");
+        assert!(
+            spec.contains("width: min(parent.width, 301px)"),
+            "empty-state hint has a ~40ch max width"
+        );
+        assert!(
+            spec.contains("height: 18px;") && spec.contains("padding-bottom: 8px;"),
+            "service actions sit after the EmptyState 14px gap + 4px margin"
+        );
+        // Computer/Tablet words reach named Pair rows as Bluetooth.svelte:32-44.
+        let view = BluetoothView {
+            adding: true,
+            found: Some(vec![
+                bt_device("00:00:00:00:00:01", "Desk", false, None, "computer"),
+                bt_device("00:00:00:00:00:02", "Pad", false, None, "input-tablet"),
+            ]),
+            ..BluetoothView::default()
+        };
+        let page = bluetooth_page_from(&BtState::Ready { powered: true }, &[], &view);
+        let add = block(&page, "Add a device");
+        let desk = add
+            .rows
+            .iter()
+            .find(|row| row.id == "pair:00:00:00:00:00:01")
+            .unwrap();
+        assert_eq!(desk.hint, "Computer");
+        assert_eq!(desk.icon, crate::icons::commands("laptop"));
+        assert!(desk.primary);
+        let pad = add
+            .rows
+            .iter()
+            .find(|row| row.id == "pair:00:00:00:00:00:02")
+            .unwrap();
+        assert_eq!(pad.hint, "Tablet");
+        assert_eq!(pad.icon, crate::icons::commands("mouse"));
+        assert!(pad.primary);
+    }
+
+    #[test]
+    fn input_box_blur_mechanisms_are_disjoint_and_dirty_guarded() {
+        let spec = include_str!("../ui/spec.slint");
+        // Backup commit-on-blur mechanism.
+        assert!(spec.contains("in property <bool> commit-on-blur: false;"));
+        assert!(spec.contains("out property <bool> has-focus: text-input.has-focus;"));
+        assert!(spec.contains("private property <bool> dirty: false;"));
+        assert!(spec.contains("if !self.has-focus && root.commit-on-blur && root.dirty"));
+        assert!(spec.contains("root.dirty = false;\n            root.accepted(root.text);"));
+        assert!(spec.contains("root.dirty = true;\n            root.edited(root.text);"));
+        // Connect focus-lost/EditorDraft mechanism is gated to place name and
+        // saved password, with commit-on-blur forced off for those rows.
+        assert!(spec.contains(
+            "commit-on-blur: data.commit-on-blur\n                            && data.id != \"pe-name\"\n                            && data.id != \"sn-password\";"
+        ));
+        assert!(spec.contains(
+            "if (data.id == \"pe-name\" || data.id == \"sn-password\")\n                                && !root.blur-sent"
+        ));
+        assert!(spec.contains("root.act(\"blur-place:\" + EditorDraft.text);"));
+        assert!(spec.contains("root.act(\"blur-password:\" + EditorDraft.text);"));
+        // Both SpecRowView local properties coexist.
+        assert!(spec.contains("private property <bool> blur-sent: false;"));
+        assert!(spec.contains("private property <bool> reveal: false;"));
+
+        // Connect editor rows explicitly opt out of commit-on-blur.
+        let mut data = network_data();
+        data.info.ssid = None;
+        data.current_place = None;
+        data.saved = vec![saved("Home", false)];
+        let mut view = network_view(vec![]);
+        view.editing_place = Some("Away".into());
+        view.saved_open = true;
+        view.saved_edit = Some("Home".into());
+        let page = network_page_from(data, view);
+        let pe_name = page
+            .blocks
+            .iter()
+            .flat_map(|block| &block.rows)
+            .find(|row| row.id == "pe-name")
+            .expect("place name row");
+        assert!(!pe_name.commit_on_blur);
+        let sn_password = page
+            .blocks
+            .iter()
+            .flat_map(|block| &block.rows)
+            .find(|row| row.id == "sn-password")
+            .expect("saved password row");
+        assert!(!sn_password.commit_on_blur);
+        assert_eq!(pe_name.tag, "Away");
+        assert_eq!(sn_password.tag, "Home");
+
+        // Backup rows retain commit_on_blur true and their password/filefield
+        // kinds still use the same InputBox component.
+        let fixture = BackupFixture {
+            restic_installed: true,
+            cfg: crate::backup::Config::fixture("", None),
+            home: Some("/home/breadway".into()),
+            schedule: "off".into(),
+            ssh: false,
+            repo: "".into(),
+            restore_open: false,
+            snapshots: None,
+            snapshot: None,
+            target: None,
+            message: String::new(),
+            failed: false,
+            output: String::new(),
+            details_open: false,
+        };
+        let page = file_backup_page_with(&fixture);
+        let blur_rows: Vec<&Row> = page
+            .blocks
+            .iter()
+            .flat_map(|block| &block.rows)
+            .filter(|row| row.commit_on_blur)
+            .collect();
+        assert!(
+            !blur_rows.is_empty(),
+            "Backup fields still carry commit_on_blur=true"
+        );
+        assert!(
+            blur_rows
+                .iter()
+                .all(|row| row.id != "pe-name" && row.id != "sn-password"),
+            "the two mechanisms address disjoint rows"
+        );
+    }
+
+    #[test]
+    fn buttons_in_hero_and_empty_blocks_keep_the_svelte_layout_contract() {
+        // Hero action and toggle share one HorizontalLayout row in spec.slint
+        // (bluetooth powered on), and empty service actions render as the
+        // primary Start button plus Check again.
+        let spec = include_str!("../ui/spec.slint");
+        assert!(spec.contains("if root.action != \"\": PillButton"));
+        assert!(spec.contains("if root.toggle-visible: Toggle"));
+        assert!(spec.contains("if block.action != \"\": PillButton"));
+        assert!(spec.contains("if block.value != \"\": PillButton"));
+        assert!(spec.contains("ghost: root.primary") || spec.contains("primary: block.primary"));
+        let page = bluetooth_page_from(
+            &BtState::Ready { powered: true },
+            &bt_list(),
+            &BluetoothView::default(),
+        );
+        let hero_block = &page.blocks[0];
+        assert_eq!(hero_block.action, "Add device");
+        assert_eq!(hero_block.tag, "toggle");
+        assert!(hero_block.on);
     }
 }
 

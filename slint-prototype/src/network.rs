@@ -2,7 +2,8 @@
 
 use std::collections::HashSet;
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Wifi {
@@ -118,7 +119,7 @@ fn saved_names() -> HashSet<String> {
         .unwrap_or_default()
 }
 
-fn networks_path() -> PathBuf {
+pub fn networks_path() -> PathBuf {
     config_dir().join("breadcrumbs/networks.toml")
 }
 
@@ -129,8 +130,17 @@ pub struct SavedNetwork {
     pub has_password: bool,
 }
 
+/// Saved networks. `networks.toml` wins when present; otherwise fall back to
+/// a leftover inline `[[networks]]` block in breadcrumbs.toml, the same
+/// source `get_breadcrumbs_config` reads before the next save migrates it.
 pub fn breadcrumbs_networks() -> Vec<SavedNetwork> {
-    let text = std::fs::read_to_string(networks_path()).unwrap_or_default();
+    let networks = networks_path();
+    let path = if networks.exists() {
+        networks
+    } else {
+        breadcrumbs_path()
+    };
+    let text = std::fs::read_to_string(path).unwrap_or_default();
     parse_networks(&text)
 }
 
@@ -237,11 +247,44 @@ pub fn save_network(
     hidden: bool,
     rename_from: Option<&str>,
 ) -> Result<(), String> {
+    save_network_with(
+        &networks_path(),
+        breadcrumbs_networks(),
+        ssid,
+        password,
+        hidden,
+        rename_from,
+    )
+}
+
+/// Update one saved network in a specific networks.toml path. Production
+/// uses `save_network`; tests point this at a fixture file so commit-on-Done
+/// can be checked without touching the user's config.
+pub fn save_network_at(
+    path: &std::path::Path,
+    ssid: &str,
+    password: Option<&str>,
+    hidden: bool,
+    rename_from: Option<&str>,
+) -> Result<(), String> {
+    let networks = std::fs::read_to_string(path)
+        .map(|text| parse_networks(&text))
+        .unwrap_or_default();
+    save_network_with(path, networks, ssid, password, hidden, rename_from)
+}
+
+fn save_network_with(
+    path: &std::path::Path,
+    mut networks: Vec<SavedNetwork>,
+    ssid: &str,
+    password: Option<&str>,
+    hidden: bool,
+    rename_from: Option<&str>,
+) -> Result<(), String> {
     let ssid = ssid.trim();
     if ssid.is_empty() || ssid.contains(['\n', '\0']) {
         return Err("enter a network name".into());
     }
-    let mut networks = breadcrumbs_networks();
     if let Some(old) = rename_from.filter(|old| *old != ssid) {
         networks.retain(|network| network.ssid != old);
     }
@@ -262,7 +305,7 @@ pub fn save_network(
             has_password: password.is_some_and(|value| !value.is_empty()),
         }),
     }
-    write_networks(&networks, &passwords)
+    write_networks_at(path, &networks, &passwords)
 }
 
 pub fn forget_network(ssid: &str) -> Result<(), String> {
@@ -310,26 +353,62 @@ fn rename_network_at(path: &std::path::Path, old: &str, new: &str) -> Result<(),
     crate::util::write_secure(path, &doc.to_string())
 }
 
+/// Run one command with a deadline so a stuck NetworkManager or bluetoothd
+/// cannot leave a page worker blocked forever. Returns the command output;
+/// a timeout kills the child and reports a normal failure.
+fn output_bounded(command: &mut Command, limit: Duration) -> Result<Output, String> {
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| error.to_string())?;
+    let start = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => return child.wait_with_output().map_err(|error| error.to_string()),
+            Ok(None) if start.elapsed() < limit => {
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("timed out".into());
+            }
+            Err(error) => {
+                let _ = child.kill();
+                return Err(error.to_string());
+            }
+        }
+    }
+}
+
+/// `nmcli dev wifi rescan` wait before listing. Mirrors scan_wifi's 2s.
+const SCAN_SETTLE: Duration = Duration::from_secs(2);
+const COMMAND_LIMIT: Duration = Duration::from_secs(5);
+
 pub fn scan() -> Vec<Wifi> {
-    let _ = Command::new("nmcli")
-        .args(["dev", "wifi", "rescan"])
-        .output();
-    std::thread::sleep(std::time::Duration::from_millis(1200));
+    let mut rescan = Command::new("nmcli");
+    rescan.args(["dev", "wifi", "rescan"]);
+    let _ = output_bounded(&mut rescan, COMMAND_LIMIT);
+    std::thread::sleep(SCAN_SETTLE);
     let known = saved_names();
-    let list = text(
-        "nmcli",
-        &[
-            "-t",
-            "--escape",
-            "no",
-            "-f",
-            "IN-USE,SIGNAL,SECURITY,SSID",
-            "dev",
-            "wifi",
-            "list",
-        ],
-    )
-    .unwrap_or_default();
+    let mut list_cmd = Command::new("nmcli");
+    list_cmd.args([
+        "-t",
+        "--escape",
+        "no",
+        "-f",
+        "IN-USE,SIGNAL,SECURITY,SSID",
+        "dev",
+        "wifi",
+        "list",
+    ]);
+    let list = output_bounded(&mut list_cmd, COMMAND_LIMIT)
+        .ok()
+        .filter(|out| out.status.success())
+        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
+        .unwrap_or_default();
     let mut networks = parse_wifi(&list, &known);
     if let Some(active) = info().ssid {
         for net in &mut networks {
@@ -339,6 +418,111 @@ pub fn scan() -> Vec<Wifi> {
         }
     }
     networks
+}
+
+/// Signal wording from the measured percentage, shared with the nearby rows.
+pub fn strength(signal: i32) -> &'static str {
+    if signal >= 75 {
+        "strong signal"
+    } else if signal >= 50 {
+        "good signal"
+    } else if signal >= 25 {
+        "weak signal"
+    } else {
+        "very weak signal"
+    }
+}
+
+/// Join a place's network list the way breadcrumbs.svelte.ts `list` does:
+/// one item as-is, two with " or ", three or more with commas and a final
+/// " or ".
+pub fn place_list(items: &[String]) -> String {
+    let items: Vec<&str> = items
+        .iter()
+        .map(String::as_str)
+        .filter(|item| !item.is_empty())
+        .collect();
+    match items.len() {
+        0 => String::new(),
+        1 => items[0].to_string(),
+        2 => format!("{} or {}", items[0], items[1]),
+        _ => {
+            let (last, rest) = items.split_last().unwrap();
+            format!("{} or {}", rest.join(", "), last)
+        }
+    }
+}
+
+/// One plain sentence describing what a place does, matching
+/// `placeSentence` in frontend/src/lib/breadcrumbs.svelte.ts.
+pub fn place_sentence(place: &Place, global_exit: &str) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if !place.networks.is_empty() {
+        parts.push(format!(
+            "Join {}{}",
+            place_list(&place.networks),
+            if place.include_all {
+                ", or any other saved network"
+            } else {
+                ""
+            }
+        ));
+    } else if place.include_all {
+        parts.push("Join any saved network".into());
+    } else {
+        parts.push("No networks chosen yet".into());
+    }
+    if place.tailscale && !place.bootstrap.is_empty() {
+        parts.push(format!("sign in through {} first", place.bootstrap));
+    }
+    if place.tailscale {
+        let node = if !place.exit_node.is_empty() {
+            place.exit_node.as_str()
+        } else {
+            global_exit
+        };
+        parts.push(if node.is_empty() {
+            "require Tailscale".into()
+        } else {
+            format!("send traffic through {node} with Tailscale")
+        });
+    }
+    let mut sentence = if parts.len() > 1 {
+        let (last, rest) = parts.split_last().unwrap();
+        format!("{} and {}.", rest.join(", "), last)
+    } else {
+        format!("{}.", parts[0])
+    };
+    if !place.detect.is_empty() {
+        sentence.push_str(&format!(
+            " Recognised when {} is nearby.",
+            place_list(&place.detect)
+        ));
+    }
+    sentence
+}
+
+/// Tailscale fields set while the place does not use Tailscale, matching
+/// `unusedTailscaleBits` in breadcrumbs.svelte.ts.
+pub fn unused_tailscale_bits(place: &Place) -> Option<String> {
+    if place.tailscale {
+        return None;
+    }
+    let mut bits = Vec::new();
+    if !place.bootstrap.is_empty() {
+        bits.push(format!("sign in through {}", place.bootstrap));
+    }
+    if !place.exit_node.is_empty() {
+        bits.push(format!("use {} as the exit node", place.exit_node));
+    }
+    if bits.is_empty() {
+        None
+    } else {
+        Some(format!(
+            "Set to {}, but Tailscale is off for this place, so that is skipped.",
+            bits.join(" and ")
+        ))
+    }
 }
 
 pub fn parse_wifi(text: &str, known: &HashSet<String>) -> Vec<Wifi> {
@@ -538,7 +722,7 @@ pub fn import_vpn(path: &str) -> Result<(), String> {
     }
 }
 
-fn breadcrumbs_path() -> PathBuf {
+pub fn breadcrumbs_path() -> PathBuf {
     config_dir().join("breadcrumbs/breadcrumbs.toml")
 }
 
@@ -746,18 +930,34 @@ pub fn leftover_places<'a>(
 ) -> Vec<&'a str> {
     places
         .iter()
-        .filter(|place| {
-            matches!(place.name.as_str(), "home" | "work" | "away")
-                && place.networks.is_empty()
-                && place.detect.is_empty()
-                && place.bootstrap.is_empty()
-                && place.exit_node.is_empty()
-                && !place.tailscale
-                && !place.include_all
-                && Some(place.name.as_str()) != current
-                && place.name != default
-        })
+        .filter(|place| is_leftover_place(place, current, default))
         .map(|place| place.name.as_str())
+        .collect()
+}
+
+/// Older breadcrumbs created lowercase home/work/away places even when the
+/// user had their own. An empty one that is neither in use nor the default
+/// is clutter the page offers to tidy up, matching `isLeftoverPlace`.
+pub fn is_leftover_place(place: &Place, current: Option<&str>, default: &str) -> bool {
+    matches!(place.name.as_str(), "home" | "work" | "away")
+        && place.networks.is_empty()
+        && place.detect.is_empty()
+        && place.bootstrap.is_empty()
+        && place.exit_node.is_empty()
+        && !place.tailscale
+        && Some(place.name.as_str()) != current
+        && place.name != default
+}
+
+/// Places the Places card shows above the leftover notice.
+pub fn visible_places<'a>(
+    places: &'a [Place],
+    current: Option<&str>,
+    default: &str,
+) -> Vec<&'a Place> {
+    places
+        .iter()
+        .filter(|place| !is_leftover_place(place, current, default))
         .collect()
 }
 
@@ -781,13 +981,21 @@ pub fn tidy_places() -> Result<(), String> {
     crate::config::atomic_write(&path, &doc.to_string()).map_err(|error| error.to_string())
 }
 
-pub fn rename_place(old: &str, new: &str) -> Result<(), String> {
+/// Rename one place in a specific breadcrumbs.toml path. A blank or invalid
+/// name is refused here so the editor stays open and the page can surface
+/// the validation instead of silently closing over an unchanged place.
+pub fn rename_place_at(path: &std::path::Path, old: &str, new: &str) -> Result<(), String> {
     let new = new.trim();
-    if !valid_id(new) || old == new {
+    if new.is_empty() {
+        return Err("Every place needs a name.".into());
+    }
+    if old == new {
         return Ok(());
     }
-    let path = breadcrumbs_path();
-    let mut doc = std::fs::read_to_string(&path)
+    if !valid_id(new) {
+        return Err("That name can't be used for a place.".into());
+    }
+    let mut doc = std::fs::read_to_string(path)
         .unwrap_or_default()
         .parse::<toml_edit::DocumentMut>()
         .map_err(|error| error.to_string())?;
@@ -796,7 +1004,7 @@ pub fn rename_place(old: &str, new: &str) -> Result<(), String> {
         .map(|place| place.name)
         .collect();
     if existing.iter().any(|name| name == new) {
-        return Err(format!("there is already a place called {new}"));
+        return Err(format!("There is already a place called {new}."));
     }
     {
         let profiles = doc
@@ -858,9 +1066,16 @@ pub fn advanced() -> Advanced {
 }
 
 pub fn parse_advanced(text: &str) -> Advanced {
+    // Mirrors get_breadcrumbs_config defaults: breadcrumbs' own default
+    // profile is "away", the DNS/ping fallbacks are 1.1.1.1 and the
+    // service watch runs every 12 seconds.
     let mut out = Advanced {
+        dns: "1.1.1.1".into(),
+        ping_host: "1.1.1.1".into(),
+        connectivity_url: "http://connectivitycheck.gstatic.com/generate_204".into(),
+        default_profile: "away".into(),
         connect_wait: 8,
-        watch_interval: 30,
+        watch_interval: 12,
         ..Advanced::default()
     };
     let Ok(doc) = text.parse::<toml_edit::DocumentMut>() else {
@@ -869,18 +1084,21 @@ pub fn parse_advanced(text: &str) -> Advanced {
     let Some(settings) = doc.get("settings").and_then(|item| item.as_table_like()) else {
         return out;
     };
-    let string = |key: &str| {
+    let string = |key: &str, fallback: &str| {
         settings
             .get(key)
             .and_then(|value| value.as_str())
-            .unwrap_or("")
+            .unwrap_or(fallback)
             .to_string()
     };
-    out.dns = string("dns");
-    out.exit_node = string("exit_node");
-    out.connectivity_url = string("connectivity_url");
-    out.ping_host = string("ping_host");
-    out.default_profile = string("default_profile");
+    out.dns = string("dns", "1.1.1.1");
+    out.exit_node = string("exit_node", "");
+    out.connectivity_url = string(
+        "connectivity_url",
+        "http://connectivitycheck.gstatic.com/generate_204",
+    );
+    out.ping_host = string("ping_host", "1.1.1.1");
+    out.default_profile = string("default_profile", "away");
     out.connect_wait = settings
         .get("connect_wait")
         .or_else(|| settings.get("nmcli_wait"))
@@ -889,7 +1107,7 @@ pub fn parse_advanced(text: &str) -> Advanced {
     out.watch_interval = settings
         .get("watch_interval")
         .and_then(|value| value.as_integer())
-        .unwrap_or(30);
+        .unwrap_or(12);
     out
 }
 
@@ -940,42 +1158,17 @@ pub struct Service {
 }
 
 pub fn breadcrumbs_service() -> Service {
-    let active = Command::new("systemctl")
-        .args(["is-active", "--quiet", "breadcrumbs.service"])
-        .status()
-        .is_ok_and(|status| status.success());
-    let enabled = Command::new("systemctl")
-        .args(["is-enabled", "--quiet", "breadcrumbs.service"])
-        .status()
-        .is_ok_and(|status| status.success());
-    Service { active, enabled }
+    match crate::service::status("breadcrumbs.service") {
+        Ok(status) => Service {
+            active: status.active,
+            enabled: status.enabled,
+        },
+        Err(_) => Service::default(),
+    }
 }
 
 pub fn service_action(action: &str) -> Result<(), String> {
-    let method = match action {
-        "start" => "StartUnit",
-        "stop" => "StopUnit",
-        "restart" => "RestartUnit",
-        _ => return Err("unknown service action".into()),
-    };
-    let out = Command::new("busctl")
-        .args([
-            "call",
-            "org.freedesktop.systemd1",
-            "/org/freedesktop/systemd1",
-            "org.freedesktop.systemd1.Manager",
-            method,
-            "ss",
-            "breadcrumbs.service",
-            "replace",
-        ])
-        .output()
-        .map_err(|error| error.to_string())?;
-    if out.status.success() {
-        Ok(())
-    } else {
-        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
-    }
+    crate::service::action("breadcrumbs.service", action)
 }
 
 pub fn open_editor() {
@@ -985,6 +1178,145 @@ pub fn open_editor() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn place_sentences_and_unused_bits_match_svelte() {
+        let away = Place {
+            name: "Away".into(),
+            networks: vec!["Totally NCC".into()],
+            include_all: true,
+            ..Place::default()
+        };
+        assert_eq!(
+            place_sentence(&away, ""),
+            "Join Totally NCC, or any other saved network."
+        );
+        let home = Place {
+            name: "Home".into(),
+            networks: vec![
+                "Totally NCC".into(),
+                "NetComm 4887_5G".into(),
+                "NetComm 4887".into(),
+            ],
+            detect: vec!["NetComm 4887".into(), "NetComm 4887_5G".into()],
+            ..Place::default()
+        };
+        assert_eq!(
+            place_sentence(&home, ""),
+            "Join Totally NCC, NetComm 4887_5G or NetComm 4887. Recognised when NetComm 4887 or NetComm 4887_5G is nearby."
+        );
+        let school = Place {
+            name: "School".into(),
+            networks: vec!["NCC".into()],
+            detect: vec!["NCC".into()],
+            ..Place::default()
+        };
+        assert_eq!(
+            place_sentence(&school, ""),
+            "Join NCC. Recognised when NCC is nearby."
+        );
+        let tail = Place {
+            name: "Travel".into(),
+            networks: vec!["Cafe".into()],
+            bootstrap: "Hotel".into(),
+            tailscale: true,
+            exit_node: "".into(),
+            ..Place::default()
+        };
+        assert_eq!(
+            place_sentence(&tail, "Home Exit"),
+            "Join Cafe, sign in through Hotel first and send traffic through Home Exit with Tailscale."
+        );
+        let skipped = Place {
+            name: "Home".into(),
+            bootstrap: "Cafe".into(),
+            exit_node: "Office".into(),
+            ..Place::default()
+        };
+        assert_eq!(
+            unused_tailscale_bits(&skipped).as_deref(),
+            Some("Set to sign in through Cafe and use Office as the exit node, but Tailscale is off for this place, so that is skipped.")
+        );
+        assert_eq!(unused_tailscale_bits(&tail), None);
+        assert_eq!(
+            place_sentence(&Place::default(), ""),
+            "No networks chosen yet."
+        );
+    }
+
+    #[test]
+    fn leftovers_skip_current_and_default_and_ignore_include_all() {
+        let places = vec![
+            Place {
+                name: "home".into(),
+                ..Place::default()
+            },
+            Place {
+                name: "work".into(),
+                include_all: true,
+                ..Place::default()
+            },
+            Place {
+                name: "away".into(),
+                networks: vec!["NCC".into()],
+                ..Place::default()
+            },
+        ];
+        let leftovers = leftover_places(&places, None, "away");
+        assert_eq!(leftovers, vec!["home", "work"]);
+        assert_eq!(
+            visible_places(&places, None, "away")
+                .iter()
+                .map(|place| place.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["away"]
+        );
+        assert_eq!(leftover_places(&places, Some("home"), "away"), vec!["work"]);
+    }
+
+    #[test]
+    fn advanced_defaults_match_get_breadcrumbs_config() {
+        let advanced = parse_advanced("");
+        assert_eq!(advanced.default_profile, "away");
+        assert_eq!(advanced.dns, "1.1.1.1");
+        assert_eq!(advanced.ping_host, "1.1.1.1");
+        assert_eq!(
+            advanced.connectivity_url,
+            "http://connectivitycheck.gstatic.com/generate_204"
+        );
+        assert_eq!(advanced.connect_wait, 8);
+        assert_eq!(advanced.watch_interval, 12);
+    }
+
+    #[test]
+    fn signal_strength_wording_uses_svelte_thresholds() {
+        assert_eq!(strength(75), "strong signal");
+        assert_eq!(strength(74), "good signal");
+        assert_eq!(strength(50), "good signal");
+        assert_eq!(strength(49), "weak signal");
+        assert_eq!(strength(25), "weak signal");
+        assert_eq!(strength(24), "very weak signal");
+        assert_eq!(strength(0), "very weak signal");
+    }
+
+    #[test]
+    fn wifi_rows_sort_by_signal_and_merge_duplicates() {
+        let known: HashSet<String> = ["Saved".to_string()].into_iter().collect();
+        let list = parse_wifi(
+            " :55:WPA2:Open-ish
+ :80::Open
+ :54:WPA2:Saved
+ :54:WPA2:Saved
+",
+            &known,
+        );
+        let ssids: Vec<&str> = list.iter().map(|net| net.ssid.as_str()).collect();
+        assert_eq!(ssids, vec!["Open", "Open-ish", "Saved"]);
+        assert!(!list[0].secured, "empty security is open");
+        assert!(list[1].secured);
+        assert!(list[2].known);
+        assert_eq!(list.len(), 3);
+    }
 
     #[test]
     fn wifi_rows_merge_bands_and_keep_the_active_ap() {
