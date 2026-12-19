@@ -10,6 +10,20 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::{Mutex, OnceLock};
 
+/// One monitor panel on the Arrangement canvas, matching the grouped shape
+/// Display.svelte draws (a source and any outputs mirroring it).
+#[derive(Clone, Default, serde::Serialize)]
+pub struct StageMonitor {
+    pub name: String,
+    pub label: String,
+    pub x: f32,
+    pub y: f32,
+    pub box_width: f32,
+    pub box_height: f32,
+    pub selected: bool,
+    pub mirrored: bool,
+}
+
 #[derive(Clone, serde::Serialize)]
 pub struct Row {
     pub kind: String,
@@ -19,6 +33,8 @@ pub struct Row {
     pub value: String,
     pub detail: String,
     pub icon: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub image_path: String,
     pub action: String,
     pub tag: String,
     pub avatar: String,
@@ -33,6 +49,21 @@ pub struct Row {
     pub options: Vec<String>,
     pub selected: i32,
     pub placeholder: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub no_submit: bool,
+    /// Get apps' search input is an unstyled browser input in Svelte
+    /// (GetAppsHub.svelte only sets flex/min-width), while Printers' address
+    /// field uses .ui-input.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub native_input: bool,
+    /// Arrangement canvas entries (only for row kind "monitor-stage").
+    pub stage: Vec<StageMonitor>,
+    pub stage_min_x: f32,
+    pub stage_min_y: f32,
+    pub stage_bw: f32,
+    pub stage_bh: f32,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub no_separator: bool,
 }
 
 impl Default for Row {
@@ -45,6 +76,7 @@ impl Default for Row {
             value: String::new(),
             detail: String::new(),
             icon: String::new(),
+            image_path: String::new(),
             action: String::new(),
             tag: String::new(),
             avatar: String::new(),
@@ -61,6 +93,14 @@ impl Default for Row {
             options: Vec::new(),
             selected: -1,
             placeholder: String::new(),
+            no_submit: false,
+            native_input: false,
+            stage: Vec::new(),
+            stage_min_x: 0.0,
+            stage_min_y: 0.0,
+            stage_bw: 1.0,
+            stage_bh: 1.0,
+            no_separator: false,
         }
     }
 }
@@ -85,6 +125,9 @@ pub struct Block {
     pub rows: Vec<Row>,
     pub chips: Vec<String>,
     pub chip: i32,
+    /// Monitor groups keep the compositor's casing (Display.svelte's
+    /// preserveTitleCase) instead of the uppercase section style.
+    pub preserve_title: bool,
 }
 
 #[derive(Clone, Default, serde::Serialize)]
@@ -492,47 +535,75 @@ fn policy_index(policy: &str) -> i32 {
 
 // -------------------------------------------------------------------- sharing
 
+#[derive(Clone, Debug)]
+struct SharingState {
+    hostname: String,
+    ssh_installed: bool,
+    ssh_running: bool,
+    localsend_installed: bool,
+    phone_link_installed: bool,
+}
+
+static SSH_ENABLE_PROMPT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn sharing_state() -> SharingState {
+    SharingState {
+        hostname: std::fs::read_to_string("/etc/hostname")
+            .map(|s| s.trim().to_string())
+            .unwrap_or_else(|_| "Unknown".into()),
+        ssh_installed: which("sshd"),
+        ssh_running: run("systemctl", &["is-active", "sshd.service"]).is_some(),
+        localsend_installed: which("localsend")
+            || run("flatpak", &["info", "org.localsend.localsend_app"]).is_some(),
+        phone_link_installed: which("kdeconnect-settings"),
+    }
+}
+
 fn sharing() -> Page {
+    let state = sharing_state();
+    let confirm = SSH_ENABLE_PROMPT.load(std::sync::atomic::Ordering::Relaxed);
+    sharing_with(&state, confirm)
+}
+
+fn sharing_with(state: &SharingState, ssh_confirm: bool) -> Page {
     let mut p = page(
         "sharing",
         "Connect",
         "Sharing",
         "Let nearby devices send you things, or reach this computer.",
     );
-    let hostname = std::fs::read_to_string("/etc/hostname")
-        .map(|s| s.trim().to_string())
-        .unwrap_or_else(|_| "Unknown".into());
-    let ssh_installed = which("sshd");
-    let ssh_running = run("systemctl", &["is-active", "sshd.service"]).is_some();
-    let localsend =
-        which("localsend") || run("flatpak", &["info", "org.localsend.localsend_app"]).is_some();
-    let phone_link = which("kdeconnect-settings");
 
     let mut nearby = Vec::new();
     nearby.push(Row {
         kind: "item".into(),
         id: "receive-files".into(),
+        icon: crate::icons::commands("share").into(),
         label: "Receive files".into(),
-        hint: if localsend {
+        hint: if state.localsend_installed {
             "Phones and laptops on this network can send you files with LocalSend.".into()
         } else {
             "LocalSend lets phones and laptops nearby send you files.".into()
         },
-        action: if localsend {
+        action: if state.localsend_installed {
             "Open".into()
         } else {
             "Get LocalSend".into()
         },
-        tag: if localsend { "" } else { "open:getapps" }.into(),
+        tag: if state.localsend_installed {
+            ""
+        } else {
+            "open:getapps"
+        }
+        .into(),
         ..Row::default()
     });
     let mut phone = item(
         "phone-link",
-        "",
+        crate::icons::commands("phone"),
         "Phone link",
         "Notifications, clipboard and files with your phone, through KDE Connect.",
     );
-    phone.action = if phone_link {
+    phone.action = if state.phone_link_installed {
         "Open".into()
     } else {
         "Install".into()
@@ -541,7 +612,7 @@ fn sharing() -> Page {
     p = p.rows("Nearby devices", nearby);
 
     let mut remote = Vec::new();
-    if !ssh_installed {
+    if !state.ssh_installed {
         remote.push(Row {
             kind: "hint".into(),
             id: "ssh-missing".into(),
@@ -550,20 +621,41 @@ fn sharing() -> Page {
             ..Row::default()
         });
     }
-    if ssh_installed {
-        remote.push(Row {
-            kind: "line".into(),
-            hint: "Open a terminal on this computer from another one. Asks for your password.".into(),
-            tag: if ssh_running { "" } else { "confirm-explicit" }.into(),
-            detail: "Enable remote login? Other computers can try to log in using SSH. Firewall rules still apply.".into(),
-            ..button(if ssh_running { "ssh-disable" } else { "ssh-enable" }, "Remote login (SSH)", if ssh_running { "Disable" } else { "Enable" })
-        });
+    if state.ssh_installed {
+        // Sharing.svelte line 50: SwitchField label/hint and `ssh_running` value.
+        remote.push(toggle(
+            "ssh",
+            "Remote login (SSH)",
+            "Lets you open a terminal on this computer from another one. Asks for your password.",
+            state.ssh_running,
+        ));
     }
-    let mut firewall = item("firewall", "", "Firewall", "Choose what can connect in.");
+    let mut firewall = item(
+        "firewall",
+        crate::icons::commands("shield"),
+        "Firewall",
+        "Choose what can connect in.",
+    );
     firewall.action = "open:privacy".into();
     firewall.tag = "open:privacy".into();
     remote.push(firewall);
     p = p.rows("Remote login", remote);
+
+    if ssh_confirm && state.ssh_installed && !state.ssh_running {
+        // Sharing.svelte line 32: confirmAction before enabling remote login.
+        p = p.rows(
+            "Enable remote login?",
+            vec![Row {
+                kind: "line".into(),
+                id: "ssh-confirm".into(),
+                label: "Other computers can try to log in to this computer using SSH. Firewall rules still apply."
+                    .into(),
+                action: "Enable".into(),
+                value: "Cancel".into(),
+                ..Row::default()
+            }],
+        );
+    }
 
     p = p.rows(
         "This computer",
@@ -571,9 +663,14 @@ fn sharing() -> Page {
             kind: "input".into(),
             id: "hostname".into(),
             label: "Name on the network".into(),
-            hint: format!("Others see it as {hostname}.local. Needs your password."),
-            value: hostname,
+            hint: format!(
+                "Others see it as {}.local. Needs your password.",
+                state.hostname
+            ),
+            value: state.hostname.clone(),
             action: "Rename".into(),
+            // Sharing.svelte line 62: `.name { width:150px; }`.
+            amount: 150.0,
             ..Row::default()
         }],
     );
@@ -1025,6 +1122,7 @@ fn printers_from(entries: Vec<PrinterEntry>, state: Option<(&str, bool)>) -> Pag
             value: String::new(),
             action: "Add".into(),
             tag: "require-input".into(),
+            no_submit: true,
             ..Row::default()
         });
         add_block.rows.push(Row {
@@ -1565,75 +1663,184 @@ fn hypr_option(name: &str) -> Option<f32> {
 
 // ----------------------------------------------------------------------- users
 
-fn users() -> Page {
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct AccountInfo {
+    username: String,
+    full_name: String,
+    admin: bool,
+}
+
+fn current_user() -> String {
+    ["USER", "LOGNAME"]
+        .iter()
+        .find_map(|key| {
+            std::env::var(key)
+                .ok()
+                .filter(|value| !value.trim().is_empty())
+        })
+        .unwrap_or_default()
+}
+
+/// Members of the groups that grant sudo (`wheel` on Arch, `sudo` on Debian),
+/// matching src/src/commands/users.rs `admin_members`.
+fn admin_members(group_text: &str) -> Vec<String> {
+    group_text
+        .lines()
+        .filter_map(|line| {
+            let fields: Vec<&str> = line.split(':').collect();
+            if fields.len() < 4 || !matches!(fields[0], "wheel" | "sudo") {
+                return None;
+            }
+            Some(
+                fields[3]
+                    .split(',')
+                    .filter(|member| !member.is_empty())
+                    .map(str::to_string)
+                    .collect::<Vec<_>>(),
+            )
+        })
+        .flatten()
+        .collect()
+}
+
+/// A shell a person can actually log in with, matching users.rs
+/// `is_login_shell`.
+fn is_login_shell(shell: &str) -> bool {
+    let shell = shell.trim();
+    !shell.is_empty()
+        && !shell.ends_with("nologin")
+        && !shell.ends_with("/false")
+        && shell != "/bin/sync"
+}
+
+/// A home directory rather than a service path, matching users.rs
+/// `has_real_home`.
+fn has_real_home(home: &str) -> bool {
+    let home = home.trim();
+    if home.is_empty() {
+        return false;
+    }
+    if home == "/" || home == "/nonexistent" || home.starts_with("/nonexistent/") {
+        return false;
+    }
+    !["/run", "/var", "/usr", "/proc", "/sys", "/dev"]
+        .iter()
+        .any(|root| home == *root || home.starts_with(&format!("{root}/")))
+}
+
+/// Human accounts are decided by shell and home, not only a UID window:
+/// BOS's live user is UID 60001 (BSET-99), above the old 1000..60000 filter.
+/// A UID floor still keeps system accounts out alongside the shell and home
+/// checks, and `nobody` (65534) never counts as a person. Mirrors users.rs
+/// `is_human_account`.
+fn is_human_account(uid: u32, shell: &str, home: &str) -> bool {
+    uid != 0 && (1000..65534).contains(&uid) && is_login_shell(shell) && has_real_home(home)
+}
+
+/// Mirrors src/src/commands/users.rs `list_accounts_from`: preserve passwd
+/// order, keep only login accounts, and always include the current account
+/// even when a UID, shell or home rule would drop it.
+fn list_accounts_from(passwd: &str, group: &str, current: &str) -> Vec<AccountInfo> {
+    let admins = admin_members(group);
+    let mut accounts: Vec<AccountInfo> = passwd
+        .lines()
+        .filter_map(|line| {
+            let fields: Vec<&str> = line.split(':').collect();
+            if fields.len() < 7 {
+                return None;
+            }
+            let uid: u32 = fields[2].parse().ok()?;
+            let username = fields[0];
+            if username != current && !is_human_account(uid, fields[6], fields[5]) {
+                return None;
+            }
+            Some(AccountInfo {
+                username: username.to_string(),
+                full_name: fields[4].split(',').next().unwrap_or("").to_string(),
+                admin: admins.iter().any(|admin| admin == username),
+            })
+        })
+        .collect();
+    if !current.is_empty() && !accounts.iter().any(|a| a.username == current) {
+        accounts.push(AccountInfo {
+            username: current.to_string(),
+            full_name: String::new(),
+            admin: admins.iter().any(|admin| admin == current),
+        });
+    }
+    accounts
+}
+
+fn users_from(passwd: &str, group: &str, current: &str) -> Page {
     let mut p = page(
         "users",
         "System",
         "Users",
         "People who can log in to this computer.",
     );
-    let current = std::env::var("USER").unwrap_or_default();
-    let passwd = std::fs::read_to_string("/etc/passwd").unwrap_or_default();
-    let mut rows = Vec::new();
-    for line in passwd.lines() {
-        let fields: Vec<&str> = line.split(':').collect();
-        if fields.len() < 7 {
-            continue;
-        }
-        let uid: u32 = fields[2].parse().unwrap_or(0);
-        if uid < 1000 || uid == 65534 {
-            continue;
-        }
-        let username = fields[0].to_string();
-        let full_name = fields[4].split(',').next().unwrap_or("").to_string();
-        let admin = run("id", &["-nG", &username])
-            .map(|g| g.split_whitespace().any(|x| x == "wheel"))
-            .unwrap_or(false);
-        let mut sub = vec![if admin {
+    let accounts = list_accounts_from(passwd, group, current);
+    let mut rows = Vec::with_capacity(accounts.len() + 1);
+    for account in accounts {
+        let mut parts = vec![if account.admin {
             "Administrator"
         } else {
             "Standard account"
         }
         .to_string()];
-        if !full_name.is_empty() && full_name != username {
-            sub.push(username.clone());
+        if !account.full_name.is_empty() && account.full_name != account.username {
+            parts.push(account.username.clone());
         }
-        if username == current {
-            sub.push("you".into());
+        if account.username == current {
+            parts.push("you".into());
         }
-        let mut row = Row {
+        let label = if account.full_name.is_empty() {
+            account.username.clone()
+        } else {
+            account.full_name.clone()
+        };
+        let shown = if account.full_name.is_empty() {
+            &account.username
+        } else {
+            &account.full_name
+        };
+        rows.push(Row {
             kind: "user".into(),
-            id: format!("user:{username}"),
-            label: if full_name.is_empty() {
-                username.clone()
-            } else {
-                full_name.clone()
-            },
-            hint: sub.join(" · "),
+            id: format!("user:{}", account.username),
+            label,
+            hint: parts.join(" · "),
+            detail: account.username.clone(),
             action: "Change password".into(),
+            tag: if account.username == current {
+                "".into()
+            } else {
+                "Remove".into()
+            },
+            avatar: shown
+                .chars()
+                .next()
+                .map(|c| c.to_uppercase().to_string())
+                .unwrap_or_default(),
             ..Row::default()
-        };
-        row.tag = if username == current {
-            "".into()
-        } else {
-            "Remove".into()
-        };
-        let shown = if full_name.is_empty() {
-            &username
-        } else {
-            &full_name
-        };
-        row.avatar = shown
-            .chars()
-            .next()
-            .map(|c| c.to_uppercase().to_string())
-            .unwrap_or_default();
-        rows.push(row);
+        });
     }
-    let mut add = row("user-add", "");
+    let mut add = row("user-add", "Add a person");
     add.id = "add-user".into();
+    add.action = "Add a person".into();
+    add.icon = crate::icons::commands("plus").into();
     rows.push(add);
-    p.rows("", rows)
+    p = p.push(Block {
+        kind: "usercard".into(),
+        rows,
+        ..Block::default()
+    });
+    p
+}
+
+fn users() -> Page {
+    let current = current_user();
+    let passwd = std::fs::read_to_string("/etc/passwd").unwrap_or_default();
+    let group = std::fs::read_to_string("/etc/group").unwrap_or_default();
+    users_from(&passwd, &group, &current)
 }
 
 fn users_action(id: &str, action: &str) -> Result<(), String> {
@@ -1800,27 +2007,43 @@ fn startup_add(command: &str) -> Result<(), String> {
     save_autostart_rows(&rows)
 }
 
-fn startup() -> Page {
+fn apply_startup_icon(row: &mut Row, icons: &crate::startup::IconResolver, command: &str) {
+    row.icon = crate::icons::commands(crate::startup::FALLBACK_GLYPH).into();
+    if let Some(path) = icons.resolve_command(command) {
+        row.image_path = path.to_string_lossy().into_owned();
+    }
+}
+
+/// Builds the Startup page from autostart rows with the Svelte layout.
+/// Anchors: frontend/src/lib/views/Autostart.svelte:61-96.
+fn build_startup(
+    rows: &[AutostartRow],
+    open: bool,
+    unlocked: bool,
+    icons: &crate::startup::IconResolver,
+) -> Page {
     let mut p = page(
         "startup",
         "Apps",
         "Startup",
         "Apps that open when you log in.",
     );
-    let rows = autostart_rows();
     let mut yours = group("Your apps");
+    // Autostart.svelte:62-70: each non-system entry is a ui-item with label,
+    // sublabel, Edit and Switch; the row's icon tile is populated below.
     for (index, entry) in rows.iter().enumerate() {
         if is_system_startup(&entry.command) {
             continue;
         }
-        yours.rows.push(Row {
+        let label = if entry.label.is_empty() {
+            startup_app_name(&entry.command)
+        } else {
+            entry.label.clone()
+        };
+        let mut row = Row {
             kind: "item".into(),
             id: format!("startup-json:{index}"),
-            label: if entry.label.is_empty() {
-                startup_app_name(&entry.command)
-            } else {
-                entry.label.clone()
-            },
+            label,
             hint: if entry.enabled {
                 "Opens at login".into()
             } else {
@@ -1830,69 +2053,100 @@ fn startup() -> Page {
             tag: "toggle".into(),
             checked: entry.enabled,
             ..Row::default()
-        });
+        };
+        apply_startup_icon(&mut row, icons, &entry.command);
+        yours.rows.push(row);
     }
+    // Autostart.svelte:71: p.empty when no user entries are present.
     if !rows.iter().any(|entry| !is_system_startup(&entry.command)) {
         yours.rows.push(Row {
-            kind: "text".into(),
+            kind: "empty-note".into(),
             id: "startup-empty".into(),
             label: "Nothing opens at login yet.".into(),
+            no_separator: true,
             ..Row::default()
         });
     }
-    let mut add_app = row("leftbutton", "Add an app");
-    add_app.id = "startup-add-app".into();
-    add_app.action = "Add an app".into();
-    add_app.icon = crate::icons::commands("plus").into();
-    let mut add_command = row("leftbutton", "Add a command");
-    add_command.id = "startup-add-command".into();
-    add_command.action = "Add a command".into();
-    yours.rows.extend([add_app, add_command]);
+    // Autostart.svelte:72-75: .foot holds Add an app (+ icon) then Add a
+    // command side by side after the list, before the card ends.
+    yours.rows.push(Row {
+        kind: "foot".into(),
+        id: "startup-add-app".into(),
+        label: "Add an app".into(),
+        value: "Add a command".into(),
+        tag: "startup-add-command".into(),
+        icon: crate::icons::commands("plus").into(),
+        no_separator: true,
+        ..Row::default()
+    });
     p = p.push(yours);
 
+    // Autostart.svelte:78-96: Desktop services card with a collapsed
+    // <details> summary, note, system rows and (when locked) Change these…
     let system: Vec<(usize, &AutostartRow)> = rows
         .iter()
         .enumerate()
         .filter(|(_, entry)| is_system_startup(&entry.command))
         .collect();
-    if !system.is_empty() {
-        let mut services = group("Desktop services");
-        let open = disclosure_open("startup-services", false);
+    let mut services = group("Desktop services");
+    services.rows.push(Row {
+        kind: "disclosure".into(),
+        id: "startup-services".into(),
+        label: format!("Started by BOS ({})", system.len()),
+        action: if open { "Hide" } else { "Show" }.into(),
+        ..Row::default()
+    });
+    if open {
         services.rows.push(Row {
-            kind: "disclosure".into(),
-            id: "startup-services".into(),
-            label: format!("Started by BOS ({})", system.len()),
-            action: if open { "Hide" } else { "Show" }.into(),
+            kind: "empty-note".into(),
+            id: "startup-services-note".into(),
+            label: "These run the bar, locking, screenshots and other parts of the desktop. Leave them on unless you are replacing one.".into(),
+            no_separator: true,
             ..Row::default()
         });
-        if open {
-            for (index, entry) in system {
-                services.rows.push(Row {
-                    kind: "item".into(),
-                    id: format!("startup-json:{index}"),
-                    label: entry.label.clone(),
-                    hint: if entry.enabled {
-                        "Runs at login".into()
-                    } else {
-                        "Turned off".into()
-                    },
-                    tag: "toggle".into(),
-                    checked: entry.enabled,
-                    enabled: startup_unlocked(),
-                    ..Row::default()
-                });
+        for (position, (index, entry)) in system.iter().enumerate() {
+            let mut row = Row {
+                kind: "item".into(),
+                id: format!("startup-json:{index}"),
+                label: if entry.label.is_empty() {
+                    entry.command.clone()
+                } else {
+                    entry.label.clone()
+                },
+                hint: if entry.enabled {
+                    "Runs at login".into()
+                } else {
+                    "Turned off".into()
+                },
+                checked: entry.enabled,
+                enabled: unlocked,
+                // The first system row follows the note paragraph, not an
+                // earlier ui-item, so it has no divider above it.
+                no_separator: position == 0,
+                ..Row::default()
+            };
+            if unlocked {
+                row.tag = "toggle".into();
             }
-            if !startup_unlocked() {
-                services.rows.push(Row {
-                    kind: "line".into(),
-                    tag: "confirm-explicit".into(),
-                    detail: "Turning one off can stop locking, screenshots, the wallpaper or other parts of the desktop.".into(),
-                    ..button("startup-unlock", "Change these…", "Change them")
-                });
-            }
+            apply_startup_icon(&mut row, icons, &entry.command);
+            services.rows.push(row);
         }
-        p = p.push(services);
+        if !unlocked {
+            services.rows.push(Row {
+                kind: "footbutton".into(),
+                id: "startup-unlock".into(),
+                label: "Change these…".into(),
+                // The inline confirmation uses `detail` as the prompt and
+                // `action` as the confirm button label.
+                action: "Change them".into(),
+                tag: "confirm-explicit".into(),
+                detail: "Turning one off can stop locking, screenshots, the wallpaper or other parts of the desktop.".into(),
+                no_separator: true,
+                ..Row::default()
+            });
+        }
     }
+    p = p.push(services);
 
     let form = *startup_form()
         .lock()
@@ -1938,6 +2192,17 @@ fn startup() -> Page {
         _ => {}
     }
     p
+}
+
+fn startup() -> Page {
+    let rows = autostart_rows();
+    let icons = crate::startup::IconResolver::system();
+    build_startup(
+        &rows,
+        disclosure_open("startup-services", false),
+        startup_unlocked(),
+        &icons,
+    )
 }
 
 // --------------------------------------------------------------------- storage
@@ -3209,222 +3474,503 @@ fn brightness_percent() -> u32 {
 
 // -------------------------------------------------------------------- displays
 
-fn display_draft_cell() -> &'static Mutex<Option<Vec<crate::displays::Monitor>>> {
-    static DRAFT: OnceLock<Mutex<Option<Vec<crate::displays::Monitor>>>> = OnceLock::new();
-    DRAFT.get_or_init(|| Mutex::new(None))
+fn display_selected_cell() -> &'static Mutex<Option<String>> {
+    static SELECTED: OnceLock<Mutex<Option<String>>> = OnceLock::new();
+    SELECTED.get_or_init(|| Mutex::new(None))
 }
 
-fn display_draft() -> Vec<crate::displays::Monitor> {
-    let mut draft = display_draft_cell()
+fn selected_monitor(layout: &[crate::displays::Monitor]) -> Option<String> {
+    let mut selected = display_selected_cell()
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    draft.get_or_insert_with(crate::displays::load).clone()
+    if let Some(name) = selected
+        .as_ref()
+        .filter(|name| layout.iter().any(|monitor| monitor.name == **name))
+    {
+        return Some(name.clone());
+    }
+    let first = layout.first().map(|monitor| monitor.name.clone());
+    *selected = first.clone();
+    first
 }
 
-fn set_display_draft(layout: Vec<crate::displays::Monitor>) {
-    *display_draft_cell()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner()) = Some(layout);
+fn box_w(monitor: &crate::displays::Monitor) -> u32 {
+    if monitor.transform % 2 == 1 {
+        monitor.height
+    } else {
+        monitor.width
+    }
 }
 
-fn reset_display_draft() {
-    *display_draft_cell()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner()) = None;
+fn box_h(monitor: &crate::displays::Monitor) -> u32 {
+    if monitor.transform % 2 == 1 {
+        monitor.width
+    } else {
+        monitor.height
+    }
 }
 
-fn parse_mode(mode: &str) -> Option<(u32, u32, f64)> {
-    let (size, refresh) = mode.split_once('@')?;
+struct MonitorGroup<'a> {
+    source: &'a crate::displays::Monitor,
+    mirrors: Vec<&'a crate::displays::Monitor>,
+}
+
+fn group_monitors(layout: &[crate::displays::Monitor]) -> Vec<MonitorGroup<'_>> {
+    let names: std::collections::HashSet<&str> =
+        layout.iter().map(|monitor| monitor.name.as_str()).collect();
+    let is_mirror = |monitor: &crate::displays::Monitor| {
+        !monitor.mirror_of.is_empty()
+            && monitor.mirror_of != monitor.name
+            && names.contains(monitor.mirror_of.as_str())
+    };
+    let mut groups: Vec<MonitorGroup> = layout
+        .iter()
+        .filter(|monitor| !is_mirror(monitor))
+        .map(|source| MonitorGroup {
+            source,
+            mirrors: Vec::new(),
+        })
+        .collect();
+    for monitor in layout.iter().filter(|monitor| is_mirror(monitor)) {
+        if let Some(group) = groups
+            .iter_mut()
+            .find(|group| group.source.name == monitor.mirror_of)
+        {
+            group.mirrors.push(monitor);
+        } else {
+            groups.push(MonitorGroup {
+                source: monitor,
+                mirrors: Vec::new(),
+            });
+        }
+    }
+    groups
+}
+
+fn mirror_choices(layout: &[crate::displays::Monitor], name: &str) -> Vec<String> {
+    if layout.iter().any(|monitor| monitor.mirror_of == name) {
+        return Vec::new();
+    }
+    layout
+        .iter()
+        .filter(|monitor| monitor.name != name && monitor.mirror_of.is_empty())
+        .map(|monitor| monitor.name.clone())
+        .collect()
+}
+
+fn with_mirror(layout: &mut [crate::displays::Monitor], name: &str, source: String) {
+    let Some(index) = layout.iter().position(|monitor| monitor.name == name) else {
+        return;
+    };
+    if source.is_empty() {
+        // Stopping a mirror places it beside the other screens, matching
+        // withMirror in frontend/src/lib/displayLayout.ts.
+        let others: Vec<(i32, i32, u32, u32, u32)> = layout
+            .iter()
+            .filter(|monitor| monitor.name != name && monitor.mirror_of.is_empty())
+            .map(|monitor| {
+                (
+                    monitor.x,
+                    monitor.y,
+                    monitor.width,
+                    monitor.height,
+                    monitor.transform,
+                )
+            })
+            .collect();
+        let x = others
+            .iter()
+            .map(|(x, _, width, height, transform)| {
+                x + if transform % 2 == 1 { *height } else { *width } as i32
+            })
+            .max()
+            .unwrap_or(0);
+        let y = others.iter().map(|(_, y, ..)| *y).min().unwrap_or(0);
+        let monitor = &mut layout[index];
+        monitor.mirror_of.clear();
+        monitor.x = x;
+        monitor.y = y;
+    } else {
+        layout[index].mirror_of = source;
+    }
+}
+
+fn mode_label(mode: &str) -> String {
+    let trimmed = if mode.len() >= 2 && mode[mode.len() - 2..].eq_ignore_ascii_case("hz") {
+        &mode[..mode.len() - 2]
+    } else {
+        mode
+    };
+    let Some((res, hz)) = trimmed.split_once('@') else {
+        return mode.to_string();
+    };
+    let Some((w, h)) = res.split_once('x') else {
+        return mode.to_string();
+    };
+    if w.is_empty() || h.is_empty() {
+        return mode.to_string();
+    }
+    let rate = hz.trim().parse::<f64>().unwrap_or(0.0);
+    if !rate.is_finite() || rate == 0.0 {
+        return format!("{w} × {h}");
+    }
+    let text = if rate.fract() == 0.0 {
+        format!("{rate:.0}")
+    } else {
+        let rounded = (rate * 100.0).round() / 100.0;
+        if rounded.fract() == 0.0 {
+            format!("{rounded:.0}")
+        } else {
+            format!("{rounded}")
+        }
+    };
+    format!("{w} × {h} · {text} Hz")
+}
+
+fn parse_mode_parts(mode: &str) -> Option<(u32, u32, f64)> {
+    let trimmed = if mode.len() >= 2 && mode[mode.len() - 2..].eq_ignore_ascii_case("hz") {
+        &mode[..mode.len() - 2]
+    } else {
+        mode
+    };
+    let (size, refresh) = trimmed.split_once('@')?;
     let (width, height) = size.split_once('x')?;
     Some((
         width.parse().ok()?,
         height.parse().ok()?,
-        refresh.trim_end_matches("Hz").parse().ok()?,
+        refresh.trim().parse().ok()?,
     ))
 }
 
+fn mode_selected_index(monitor: &crate::displays::Monitor) -> usize {
+    monitor
+        .available_modes
+        .iter()
+        .position(|mode| {
+            parse_mode_parts(mode).is_some_and(|(width, height, refresh)| {
+                width == monitor.width.max(1)
+                    && height == monitor.height.max(1)
+                    && (refresh - monitor.refresh).abs() < 0.005
+            })
+        })
+        .unwrap_or(0)
+}
+
+fn mode_fallback(monitor: &crate::displays::Monitor) -> String {
+    format!(
+        "{}x{} @ {:.0}Hz",
+        monitor.width.max(1),
+        monitor.height.max(1),
+        if monitor.refresh > 1.0 {
+            monitor.refresh
+        } else {
+            60.0
+        }
+    )
+}
+
+const DISPLAY_SCALES: [f64; 4] = [1.0, 1.25, 1.5, 2.0];
+const DISPLAY_SCALE_LABELS: [&str; 4] = ["100%", "125%", "150%", "200%"];
+const DISPLAY_TURNS: [&str; 4] = ["Landscape", "Right", "Upside down", "Left"];
+
+fn nearest_scale_index(scale: f64) -> usize {
+    let mut best = 0;
+    let mut best_diff = (DISPLAY_SCALES[0] - scale).abs();
+    for (index, candidate) in DISPLAY_SCALES.iter().enumerate().skip(1) {
+        let diff = (candidate - scale).abs();
+        if diff < best_diff {
+            best = index;
+            best_diff = diff;
+        }
+    }
+    best
+}
+
+fn stage_row(layout: &[crate::displays::Monitor], selected: &str) -> (Row, bool) {
+    let groups = group_monitors(layout);
+    let mut min_x = f32::INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    for group in &groups {
+        let monitor = group.source;
+        min_x = min_x.min(monitor.x as f32);
+        min_y = min_y.min(monitor.y as f32);
+        max_x = max_x.max((monitor.x + box_w(monitor) as i32) as f32);
+        max_y = max_y.max((monitor.y + box_h(monitor) as i32) as f32);
+    }
+    if groups.is_empty() {
+        min_x = 0.0;
+        min_y = 0.0;
+        max_x = 1.0;
+        max_y = 1.0;
+    }
+    let monitors: Vec<StageMonitor> = groups
+        .iter()
+        .map(|group| {
+            let source = group.source;
+            let mut label = source.name.clone();
+            for mirror in &group.mirrors {
+                label.push_str(" + ");
+                label.push_str(&mirror.name);
+            }
+            StageMonitor {
+                name: source.name.clone(),
+                label,
+                x: source.x as f32,
+                y: source.y as f32,
+                box_width: box_w(source) as f32,
+                box_height: box_h(source) as f32,
+                selected: source.name == selected
+                    || group.mirrors.iter().any(|mirror| mirror.name == selected),
+                mirrored: !group.mirrors.is_empty(),
+            }
+        })
+        .collect();
+    let has_mirrors = layout.len() > groups.len();
+    (
+        Row {
+            kind: "monitor-stage".into(),
+            id: "arrangement-stage".into(),
+            stage: monitors,
+            stage_min_x: min_x,
+            stage_min_y: min_y,
+            stage_bw: (max_x - min_x).max(1.0),
+            stage_bh: (max_y - min_y).max(1.0),
+            ..Row::default()
+        },
+        has_mirrors,
+    )
+}
+
 fn displays() -> Page {
+    let layout = crate::displays::load_live();
+    let selected = selected_monitor(&layout);
+    let pending = crate::displays::status();
+    let night = crate::nightlight::load().enabled;
+    displays_page(&layout, selected.as_deref(), pending, night)
+}
+
+fn displays_page(
+    layout: &[crate::displays::Monitor],
+    selected: Option<&str>,
+    pending: crate::displays::Pending,
+    night_enabled: bool,
+) -> Page {
     let mut p = page(
         "displays",
         "Devices",
         "Displays",
         "Drag to arrange. Every change can be kept or reverted.",
     );
-    let layout = display_draft();
-    let pending = crate::displays::status();
     if pending.id != 0 {
-        let mut block = group("Keep this layout?");
+        let mut block = group("Keep these display settings?");
         block.hint = format!(
-            "Reverting in about {} seconds puts the previous arrangement back.",
+            "If you do not choose, BOS goes back to the previous settings. Reverting in about {} seconds.",
             pending.seconds_left
         );
         block.rows = vec![
             Row {
-                kind: "line".into(),
-                id: format!("keep:{}", pending.id),
-                label: "Keep this layout".into(),
-                action: "Keep".into(),
-                primary: true,
+                kind: "leftbutton".into(),
+                id: format!("revert:{}", pending.id),
+                action: "Revert".into(),
                 ..Row::default()
             },
             Row {
-                kind: "line".into(),
-                id: format!("revert:{}", pending.id),
-                label: "Go back to how it was".into(),
-                action: "Revert".into(),
+                kind: "leftbutton".into(),
+                id: format!("keep:{}", pending.id),
+                action: "Keep changes".into(),
+                primary: true,
                 ..Row::default()
             },
         ];
         p = p.push(block);
     }
+    let mut arrangement = group("Arrangement");
     if layout.is_empty() {
-        p = p.rows(
-            "Arrangement",
-            vec![Row {
+        arrangement.rows = vec![Row {
+            kind: "hint".into(),
+            id: "no-monitors".into(),
+            label: "No monitors detected.".into(),
+            ..Row::default()
+        }];
+    } else {
+        let selected_name = selected
+            .filter(|name| layout.iter().any(|monitor| monitor.name == *name))
+            .map(str::to_string)
+            .unwrap_or_else(|| layout[0].name.clone());
+        let (stage, has_mirrors) = stage_row(layout, &selected_name);
+        arrangement.rows.push(stage);
+        if has_mirrors {
+            arrangement.rows.push(Row {
                 kind: "hint".into(),
-                id: "no-monitors".into(),
-                label: "No monitors detected.".into(),
-                ..Row::default()
-            }],
-        );
-    }
-    let names: Vec<String> = layout.iter().map(|m| m.name.clone()).collect();
-    for (index, monitor) in layout.iter().enumerate() {
-        let mut block = group(&monitor.name);
-        block.hint = format!(
-            "{}x{} at {},{}{}",
-            monitor.width,
-            monitor.height,
-            monitor.x,
-            monitor.y,
-            if monitor.disabled { " · off" } else { "" }
-        );
-        block.rows.push(toggle(
-            &format!("on:{}", monitor.name),
-            "Use this display",
-            "",
-            !monitor.disabled,
-        ));
-        if !monitor.disabled {
-            block.rows.push(Row {
-                kind: "select".into(),
-                id: format!("mode:{}", monitor.name),
-                label: "Resolution".into(),
-                value: crate::displays::current_mode(monitor),
-                ..Row::default()
-            });
-            let scales = [1.0, 1.25, 1.5, 2.0];
-            let scale = scales
-                .iter()
-                .copied()
-                .min_by(|a, b| {
-                    (a - monitor.scale)
-                        .abs()
-                        .partial_cmp(&(b - monitor.scale).abs())
-                        .unwrap_or(std::cmp::Ordering::Equal)
-                })
-                .unwrap_or(1.0);
-            block.rows.push(Row {
-                kind: "select".into(),
-                id: format!("scale:{}", monitor.name),
-                label: "Scale".into(),
-                value: format!("{}%", (scale * 100.0).round() as u32),
-                ..Row::default()
-            });
-            let turns = ["Landscape", "Right", "Upside down", "Left"];
-            block.rows.push(Row {
-                kind: "select".into(),
-                id: format!("turn:{}", monitor.name),
-                label: "Rotation".into(),
-                value: turns
-                    .get(monitor.transform as usize)
-                    .copied()
-                    .unwrap_or("Landscape")
+                id: "arrangement-mirrors-hint".into(),
+                label: "Mirrored displays show the same picture, so they are drawn as one screen."
                     .into(),
-                ..Row::default()
-            });
-            block.rows.push(toggle(
-                &format!("vrr:{}", monitor.name),
-                "Adaptive sync".into(),
-                "Matches the screen's refresh rate to the frame rate.",
-                monitor.vrr > 0,
-            ));
-            let mut mirrors = vec!["None".to_string()];
-            mirrors.extend(
-                names
-                    .iter()
-                    .filter(|name| {
-                        *name != &monitor.name
-                            && layout
-                                .iter()
-                                .find(|other| &other.name == *name)
-                                .map(|other| other.mirror_of.is_empty() && !other.disabled)
-                                .unwrap_or(false)
-                    })
-                    .cloned(),
-            );
-            block.rows.push(Row {
-                kind: "select".into(),
-                id: format!("mirror:{}", monitor.name),
-                label: "Mirror".into(),
-                value: if monitor.mirror_of.is_empty() {
-                    "None".into()
-                } else {
-                    monitor.mirror_of.clone()
-                },
-                ..Row::default()
-            });
-            block.rows.push(toggle(
-                &format!("sync:{}", monitor.name),
-                "Adaptive sync",
-                "",
-                monitor.vrr > 0,
-            ));
-            block.rows.push(Row {
-                kind: "input".into(),
-                id: format!("x:{}", monitor.name),
-                label: "Horizontal position".into(),
-                value: monitor.x.to_string(),
-                action: "Set".into(),
-                ..Row::default()
-            });
-            block.rows.push(Row {
-                kind: "input".into(),
-                id: format!("y:{}", monitor.name),
-                label: "Vertical position".into(),
-                value: monitor.y.to_string(),
-                action: "Set".into(),
+                tag: "plain".into(),
                 ..Row::default()
             });
         }
-        let _ = index;
+        arrangement.rows.push(Row {
+            kind: "hint".into(),
+            id: "arrangement-hint".into(),
+            label: "Drag a panel. You can keep or revert the change afterwards.".into(),
+            tag: "plain".into(),
+            ..Row::default()
+        });
+    }
+    p = p.push(arrangement);
+
+    if !layout.is_empty() {
+        let selected_name = selected
+            .filter(|name| layout.iter().any(|monitor| monitor.name == *name))
+            .map(str::to_string)
+            .unwrap_or_else(|| layout[0].name.clone());
+        let live = layout
+            .iter()
+            .find(|monitor| monitor.name == selected_name)
+            .unwrap_or(&layout[0]);
+        let mut block = group(&live.name);
+        block.preserve_title = true;
+        if layout.len() > 1 {
+            block.rows.push(Row {
+                kind: "seg".into(),
+                id: "display-select".into(),
+                label: "Display".into(),
+                options: layout.iter().map(|monitor| monitor.name.clone()).collect(),
+                selected: layout
+                    .iter()
+                    .position(|monitor| monitor.name == live.name)
+                    .unwrap_or(0) as i32,
+                ..Row::default()
+            });
+        }
+        if live.available_modes.is_empty() {
+            block.rows.push(Row {
+                kind: "text".into(),
+                id: format!("resolution:{}", live.name),
+                label: "Resolution".into(),
+                value: mode_fallback(live),
+                ..Row::default()
+            });
+        } else {
+            let options: Vec<String> = live
+                .available_modes
+                .iter()
+                .enumerate()
+                .map(|(index, mode)| {
+                    let label = mode_label(mode);
+                    if index == 0 {
+                        format!("{label} (recommended)")
+                    } else {
+                        label
+                    }
+                })
+                .collect();
+            let selected_index = mode_selected_index(live);
+            block.rows.push(Row {
+                kind: "choice".into(),
+                id: format!("resolution:{}", live.name),
+                label: "Resolution".into(),
+                value: options.get(selected_index).cloned().unwrap_or_default(),
+                options,
+                selected: selected_index as i32,
+                ..Row::default()
+            });
+        }
+        block.rows.push(Row {
+            kind: "seg".into(),
+            id: format!("scale:{}", live.name),
+            label: "Scale".into(),
+            options: DISPLAY_SCALE_LABELS
+                .iter()
+                .map(|label| label.to_string())
+                .collect(),
+            selected: nearest_scale_index(live.scale) as i32,
+            ..Row::default()
+        });
+        block.rows.push(Row {
+            kind: "seg".into(),
+            id: format!("turn:{}", live.name),
+            label: "Rotation".into(),
+            options: DISPLAY_TURNS
+                .iter()
+                .map(|label| label.to_string())
+                .collect(),
+            selected: (live.transform % 4) as i32,
+            ..Row::default()
+        });
+        block.rows.push(toggle(
+            &format!("vrr:{}", live.name),
+            "Adaptive sync",
+            "Smoother games and video on screens that support it.",
+            live.vrr > 0,
+        ));
+        if layout.len() > 1 {
+            let live_mirrors: Vec<&crate::displays::Monitor> = layout
+                .iter()
+                .filter(|monitor| monitor.mirror_of == live.name)
+                .collect();
+            if !live_mirrors.is_empty() {
+                block.rows.push(Row {
+                    kind: "seg".into(),
+                    id: format!("mirrored-by:{}", live.name),
+                    label: "Mirrored by".into(),
+                    hint: format!("These displays show the same picture as {}.", live.name),
+                    options: live_mirrors
+                        .iter()
+                        .map(|monitor| format!("Stop mirroring {}", monitor.name))
+                        .collect(),
+                    selected: -1,
+                    ..Row::default()
+                });
+            } else {
+                let choices = mirror_choices(layout, &live.name);
+                let mut options = vec!["Use as a separate display".to_string()];
+                options.extend(choices.iter().map(|name| format!("Mirror {name}")));
+                let selected_index = if live.mirror_of.is_empty() {
+                    0
+                } else {
+                    choices
+                        .iter()
+                        .position(|name| *name == live.mirror_of)
+                        .map(|index| index + 1)
+                        .unwrap_or(0)
+                };
+                block.rows.push(Row {
+                    kind: "choice".into(),
+                    id: format!("mirror:{}", live.name),
+                    label: if live.mirror_of.is_empty() {
+                        "Mirror another display".into()
+                    } else {
+                        "Mirroring".into()
+                    },
+                    hint: if live.mirror_of.is_empty() {
+                        String::new()
+                    } else {
+                        format!("Showing the same picture as {}.", live.mirror_of)
+                    },
+                    value: options.get(selected_index).cloned().unwrap_or_default(),
+                    options,
+                    selected: selected_index as i32,
+                    ..Row::default()
+                });
+            }
+        }
         p = p.push(block);
     }
-    if !layout.is_empty() {
-        p = p.rows(
-            "Layout",
-            vec![
-                Row {
-                    kind: "leftbutton".into(),
-                    id: "apply".into(),
-                    action: "Apply layout".into(),
-                    primary: true,
-                    ..Row::default()
-                },
-                Row {
-                    kind: "leftbutton".into(),
-                    id: "discard".into(),
-                    action: "Discard changes".into(),
-                    ..Row::default()
-                },
-            ],
-        );
-    }
-    let night = crate::nightlight::load().enabled;
+
     let mut night_block = group("NIGHT LIGHT");
     night_block.hint = "A warmer screen after dark helps you wind down.".into();
-    night_block.rows = vec![toggle("night-light", "Night light", "", night)];
+    night_block.rows = vec![toggle("night-light", "Night light", "", night_enabled)];
     p.push(night_block)
+}
+
+fn apply_display_change(layout: Vec<crate::displays::Monitor>) -> Result<(), String> {
+    if crate::displays::status().id != 0 {
+        return Ok(());
+    }
+    crate::displays::apply(layout, 15).map(|_| ())
 }
 
 fn displays_action(id: &str, action: &str) -> Result<(), String> {
@@ -3433,134 +3979,217 @@ fn displays_action(id: &str, action: &str) -> Result<(), String> {
         cfg.enabled = !cfg.enabled;
         return crate::nightlight::save(&cfg);
     }
-    if id == "discard" {
-        reset_display_draft();
-        return Ok(());
-    }
-    if let Some(name) = id.strip_prefix("vrr:") {
-        if action == "toggle" {
-            let mut layout = display_draft();
-            if let Some(monitor) = layout.iter_mut().find(|monitor| monitor.name == name) {
-                monitor.vrr = if monitor.vrr > 0 { 0 } else { 1 };
-            }
-            set_display_draft(layout);
+    if id == "arrangement-stage" {
+        if let Some(name) = action.strip_prefix("select:") {
+            *display_selected_cell()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = Some(name.to_string());
             return Ok(());
         }
+        if let Some(rest) = action.strip_prefix("move:") {
+            let mut parts = rest.splitn(3, ':');
+            let (Some(name), Some(x), Some(y)) = (parts.next(), parts.next(), parts.next()) else {
+                return Ok(());
+            };
+            let (Ok(x), Ok(y)) = (x.parse::<f64>(), y.parse::<f64>()) else {
+                return Ok(());
+            };
+            let (x, y) = (x.round() as i32, y.round() as i32);
+            *display_selected_cell()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = Some(name.to_string());
+            let mut layout = crate::displays::load_live();
+            let Some(monitor) = layout.iter_mut().find(|monitor| monitor.name == name) else {
+                return Ok(());
+            };
+            monitor.x = x;
+            monitor.y = y;
+            return apply_display_change(layout);
+        }
+        return Ok(());
     }
-    if id == "apply" && action == "action" {
-        let layout = display_draft();
-        crate::displays::apply(layout, 15)?;
+    if id == "display-select" && action.starts_with("seg:") {
+        let index = action
+            .trim_start_matches("seg:")
+            .parse::<usize>()
+            .unwrap_or(0);
+        let layout = crate::displays::load_live();
+        if let Some(monitor) = layout.get(index) {
+            *display_selected_cell()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = Some(monitor.name.clone());
+        }
         return Ok(());
     }
     if let Some(value) = id.strip_prefix("keep:") {
         let number: u64 = value.parse().map_err(|_| "bad change number".to_string())?;
         crate::displays::keep(number)?;
-        reset_display_draft();
         return Ok(());
     }
     if let Some(value) = id.strip_prefix("revert:") {
         let number: u64 = value.parse().map_err(|_| "bad change number".to_string())?;
-        let result = crate::displays::revert(number);
-        reset_display_draft();
-        return result;
+        return crate::displays::revert(number);
     }
-    let mut layout = display_draft();
     let Some((field, name)) = id.split_once(':') else {
         return Ok(());
     };
-    let active_count = layout.iter().filter(|monitor| !monitor.disabled).count();
-    let mirror_choices: Vec<String> = layout
-        .iter()
-        .filter(|other| other.name != name && other.mirror_of.is_empty() && !other.disabled)
-        .map(|other| other.name.clone())
-        .collect();
-    let Some(monitor) = layout.iter_mut().find(|monitor| monitor.name == name) else {
+    let name = name.to_string();
+    let mut layout = crate::displays::load_live();
+    let Some(index) = layout.iter().position(|monitor| monitor.name == name) else {
         return Ok(());
     };
     match field {
-        "on" if action == "toggle" => {
-            if monitor.disabled && active_count == 0 {
-                return Err("at least one display has to stay on".into());
+        "resolution" => {
+            let modes = layout[index].available_modes.clone();
+            if modes.is_empty() {
+                return Ok(());
             }
-            monitor.disabled = !monitor.disabled;
+            let selected = match action
+                .strip_prefix("seg:")
+                .and_then(|v| v.parse::<usize>().ok())
+            {
+                Some(index) => index % modes.len(),
+                None => (mode_selected_index(&layout[index]) + 1) % modes.len(),
+            };
+            if let Some((width, height, refresh)) =
+                modes.get(selected).and_then(|mode| parse_mode_parts(mode))
+            {
+                let monitor = &mut layout[index];
+                monitor.width = width;
+                monitor.height = height;
+                monitor.refresh = refresh;
+            } else {
+                return Ok(());
+            }
         }
-        "mode" if action == "select" => {
-            let current = crate::displays::current_mode(monitor);
-            let index = monitor
-                .available_modes
-                .iter()
-                .position(|mode| mode == &current)
-                .map(|index| (index + 1) % monitor.available_modes.len())
-                .unwrap_or(0);
-            if let Some(mode) = monitor.available_modes.get(index) {
-                if let Some((width, height, refresh)) = parse_mode(mode) {
-                    monitor.width = width;
-                    monitor.height = height;
-                    monitor.refresh = refresh;
+        "scale" => {
+            let selected = match action
+                .strip_prefix("seg:")
+                .and_then(|v| v.parse::<usize>().ok())
+            {
+                Some(index) => index.min(DISPLAY_SCALES.len() - 1),
+                None => (nearest_scale_index(layout[index].scale) + 1) % DISPLAY_SCALES.len(),
+            };
+            layout[index].scale = DISPLAY_SCALES[selected];
+        }
+        "turn" => {
+            let selected = match action
+                .strip_prefix("seg:")
+                .and_then(|v| v.parse::<usize>().ok())
+            {
+                Some(index) => index.min(DISPLAY_TURNS.len() - 1),
+                None => (layout[index].transform as usize + 1) % DISPLAY_TURNS.len(),
+            };
+            layout[index].transform = selected as u32;
+        }
+        "vrr" if action == "toggle" => {
+            layout[index].vrr = if layout[index].vrr > 0 { 0 } else { 1 };
+        }
+        "mirror" => {
+            let choices = mirror_choices(&layout, &name);
+            let selected = match action
+                .strip_prefix("seg:")
+                .and_then(|v| v.parse::<usize>().ok())
+            {
+                Some(index) => index.min(choices.len()),
+                None => {
+                    let current = if layout[index].mirror_of.is_empty() {
+                        0
+                    } else {
+                        choices
+                            .iter()
+                            .position(|choice| *choice == layout[index].mirror_of)
+                            .map(|index| index + 1)
+                            .unwrap_or(0)
+                    };
+                    (current + 1) % (choices.len() + 1)
                 }
-            }
+            };
+            let source = if selected == 0 {
+                String::new()
+            } else {
+                choices.get(selected - 1).cloned().unwrap_or_default()
+            };
+            with_mirror(&mut layout, &name, source);
         }
-        "scale" if action == "select" => {
-            let scales = [1.0, 1.25, 1.5, 2.0];
-            let index = scales
-                .iter()
-                .position(|scale| (scale - monitor.scale).abs() < 0.01)
-                .map(|index| (index + 1) % scales.len())
+        "mirrored-by" if action.starts_with("seg:") => {
+            let index = action
+                .trim_start_matches("seg:")
+                .parse::<usize>()
                 .unwrap_or(0);
-            monitor.scale = scales[index];
-        }
-        "turn" if action == "select" => monitor.transform = (monitor.transform + 1) % 4,
-        "mirror" if action == "select" => {
-            let mut choices = vec![String::new()];
-            choices.extend(mirror_choices.iter().cloned());
-            let index = choices
+            let live_mirrors: Vec<String> = layout
                 .iter()
-                .position(|choice| choice == &monitor.mirror_of)
-                .map(|index| (index + 1) % choices.len())
-                .unwrap_or(0);
-            monitor.mirror_of = choices[index].clone();
-        }
-        "sync" if action == "toggle" => monitor.vrr = if monitor.vrr > 0 { 0 } else { 1 },
-        "x" if action.starts_with("input:") => {
-            monitor.x = action
-                .trim_start_matches("input:")
-                .trim()
-                .parse()
-                .map_err(|_| "positions must be whole numbers".to_string())?;
-        }
-        "y" if action.starts_with("input:") => {
-            monitor.y = action
-                .trim_start_matches("input:")
-                .trim()
-                .parse()
-                .map_err(|_| "positions must be whole numbers".to_string())?;
+                .filter(|monitor| monitor.mirror_of == name)
+                .map(|monitor| monitor.name.clone())
+                .collect();
+            let Some(mirror_name) = live_mirrors.get(index).cloned() else {
+                return Ok(());
+            };
+            with_mirror(&mut layout, &mirror_name, String::new());
         }
         _ => return Ok(()),
     }
-    set_display_draft(layout);
-    Ok(())
-}
-
-fn monitor_count() -> usize {
-    let out = run("hyprctl", &["monitors", "-j"]).unwrap_or_default();
-    out.matches("\"name\"").count()
+    apply_display_change(layout)
 }
 
 // ------------------------------------------------------------------- bluetooth
 
-fn sharing_action(id: &str, action: &str, _checked: bool) -> Result<(), String> {
+#[derive(Debug, PartialEq)]
+enum SshStep {
+    Prompt,
+    CancelPrompt,
+    Run(Planned),
+    Ignore,
+}
+
+fn ssh_plan(enable: bool) -> Planned {
+    Planned {
+        program: "pkexec",
+        args: vec![
+            "systemctl".into(),
+            if enable { "enable" } else { "disable" }.into(),
+            "--now".into(),
+            "sshd.service".into(),
+        ],
+    }
+}
+
+/// Mirrors Sharing.svelte `ssh(enabled)` and `set_remote_login`: enabling
+/// asks first, disabling runs immediately; both go through
+/// `pkexec systemctl <enable|disable> --now sshd.service`.
+fn sharing_ssh_step(id: &str, action: &str, checked: bool) -> SshStep {
     match (id, action) {
-        ("ssh-enable", "confirmed") => {
-            return write("pkexec", &["systemctl", "enable", "--now", "sshd.service"])
+        ("ssh", "toggle") if !checked => SshStep::Prompt,
+        ("ssh", "toggle") => SshStep::Run(ssh_plan(false)),
+        ("ssh-confirm", "action") => SshStep::Run(ssh_plan(true)),
+        ("ssh-confirm", "action2") => SshStep::CancelPrompt,
+        _ => SshStep::Ignore,
+    }
+}
+
+fn sharing_action(id: &str, action: &str, checked: bool) -> Result<Option<String>, String> {
+    match sharing_ssh_step(id, action, checked) {
+        SshStep::Prompt => {
+            SSH_ENABLE_PROMPT.store(true, std::sync::atomic::Ordering::Relaxed);
+            return Ok(None);
         }
-        ("ssh-disable", "action") => {
-            return write("pkexec", &["systemctl", "disable", "--now", "sshd.service"])
+        SshStep::CancelPrompt => {
+            SSH_ENABLE_PROMPT.store(false, std::sync::atomic::Ordering::Relaxed);
+            return Ok(None);
         }
-        _ => {}
+        SshStep::Run(planned) => {
+            SSH_ENABLE_PROMPT.store(false, std::sync::atomic::Ordering::Relaxed);
+            return run_planned(Some(planned)).map(|_| None);
+        }
+        SshStep::Ignore => {}
     }
     if id == "hostname" && action.starts_with("input:") {
         let name = action.trim_start_matches("input:").trim();
-        return crate::data::set_hostname(name);
+        if name.is_empty() {
+            return Ok(None);
+        }
+        crate::data::set_hostname(name)?;
+        return Ok(Some(format!("This computer is now called {name}.")));
     }
     if id == "receive-files" && action == "action" {
         let flatpak = run("flatpak", &["info", "org.localsend.localsend_app"]).is_some();
@@ -3571,27 +4200,29 @@ fn sharing_action(id: &str, action: &str, _checked: bool) -> Result<(), String> 
             command.args(["run", "org.localsend.localsend_app"]);
             command
         } else {
-            return Err("install LocalSend first".into());
+            return Err("Install the sharing app first".into());
         };
         command
             .spawn()
             .map(|_| ())
             .map_err(|error| error.to_string())?;
-        return Ok(());
+        return Ok(None);
     }
     if id == "phone-link" && action == "action" {
         if !which("kdeconnect-settings") {
-            return crate::updates::pacman_install(&["kdeconnect".into()]);
+            return crate::updates::pacman_install(&["kdeconnect".into()])
+                .map(|()| None)
+                .map_err(|_| "KDE Connect couldn't be installed.".into());
         }
         return Command::new("kdeconnect-settings")
             .spawn()
-            .map(|_| ())
+            .map(|_| None)
             .map_err(|error| error.to_string());
     }
     if id == "firewall" && action == "action" {
-        return Ok(());
+        return Ok(None);
     }
-    Ok(())
+    Ok(None)
 }
 
 fn bluetooth() -> Page {
@@ -5034,10 +5665,14 @@ fn lock_from(cfg: &LockConf, custom: bool, has_example: bool) -> Page {
         id: "background".into(),
         label: "Background".into(),
         options: vec!["Picture".into(), "Colour".into()],
-        selected: if cfg.background_mode == "color" { 1 } else { 0 },
+        selected: match cfg.background_mode.as_str() {
+            "image" => 0,
+            "color" => 1,
+            _ => -1,
+        },
         ..Row::default()
     }];
-    if cfg.background_mode != "color" {
+    if cfg.background_mode == "image" {
         rows.push(Row {
             kind: "button".into(),
             id: "lock-browse".into(),
@@ -5114,8 +5749,10 @@ fn lock_from(cfg: &LockConf, custom: bool, has_example: bool) -> Page {
     p = p.bare(vec![Row {
         kind: "leftbutton".into(),
         id: "lock-now".into(),
+        label: "Lock now to preview".into(),
         action: "Lock now to preview".into(),
         icon: crate::icons::commands("lock").into(),
+        tag: "regular".into(),
         ..Row::default()
     }]);
     let mut advanced = vec![disclosure_row("lock-advanced", "Advanced")];
@@ -6449,10 +7086,11 @@ fn ime_blocks(status: &crate::ime::Status, packages: &[(&str, bool)]) -> Vec<Blo
         status.enabled,
     ));
     block.rows.push(Row {
-        kind: "line".into(),
+        kind: "leftbutton".into(),
         id: "ime-config".into(),
         label: "Open fcitx5 config".into(),
-        action: "Open".into(),
+        action: "Open fcitx5 config".into(),
+        tag: "solid".into(),
         ..Row::default()
     });
     let mut packages_block = group("Packages");
@@ -6471,15 +7109,21 @@ fn ime_blocks(status: &crate::ime::Status, packages: &[(&str, bool)]) -> Vec<Blo
             } else {
                 format!("{name} (missing)")
             },
+            tag: if *installed {
+                String::new()
+            } else {
+                "missing".into()
+            },
             ..Row::default()
         });
     }
     if missing {
         packages_block.rows.push(Row {
-            kind: "line".into(),
+            kind: "leftbutton".into(),
             id: "ime-install".into(),
             label: "Install missing".into(),
-            action: "Install".into(),
+            action: "Install missing".into(),
+            tag: "solid".into(),
             primary: true,
             ..Row::default()
         });
@@ -9096,14 +9740,22 @@ fn packages_action(id: &str, action: &str) -> Result<(), String> {
 }
 
 fn firmware() -> Page {
+    let result = crate::updates::firmware();
+    let devices = result.as_deref().unwrap_or_default();
+    let secure_boot = crate::secureboot::get_secure_boot_status();
+    firmware_page(devices, &secure_boot)
+}
+
+fn firmware_page(
+    devices: &[crate::updates::Firmware],
+    secure_boot: &crate::secureboot::SecureBootStatus,
+) -> Page {
     let mut p = page(
         "firmware",
         "System",
         "Firmware",
         "Updates for the computer itself: the BIOS, camera, dock and other parts that support it.",
     );
-    let result = crate::updates::firmware();
-    let devices = result.as_deref().unwrap_or_default();
     let regular: Vec<&crate::updates::Firmware> = devices
         .iter()
         .filter(|device| !device.security_database)
@@ -9171,7 +9823,56 @@ fn firmware() -> Page {
             ..Row::default()
         });
     }
-    p.push(block)
+    p = p.push(block);
+    p.push(secure_boot_block(secure_boot))
+}
+
+fn secure_boot_block(status: &crate::secureboot::SecureBootStatus) -> Block {
+    let mut block = group("Secure Boot");
+    block.rows.push(Row {
+        kind: "hint".into(),
+        id: "secureboot-state".into(),
+        label: crate::secureboot::plain_language(status),
+        ..Row::default()
+    });
+    if status.state == "off" {
+        for (index, step) in crate::secureboot::OFF_GUIDANCE_STEPS.iter().enumerate() {
+            block.rows.push(Row {
+                kind: "hint".into(),
+                id: format!("secureboot-step-{index}"),
+                label: (*step).to_string(),
+                ..Row::default()
+            });
+        }
+    }
+    let note = crate::secureboot::hint_note(status);
+    if !note.is_empty() {
+        block.rows.push(Row {
+            kind: "hint".into(),
+            id: "secureboot-hint".into(),
+            label: note,
+            ..Row::default()
+        });
+    }
+    if status.state == "unknown" && !status.error.is_empty() {
+        block.rows.push(Row {
+            kind: "hint".into(),
+            id: "secureboot-error".into(),
+            label: format!("Could not check Secure Boot: {}", status.error),
+            ..Row::default()
+        });
+    }
+    block.rows.push(Row {
+        kind: "button".into(),
+        id: "secureboot-enable".into(),
+        label: "Secure Boot".into(),
+        hint: crate::secureboot::enable_hint(&status.state).into(),
+        action: "Enable Secure Boot".into(),
+        enabled: status.can_enable,
+        primary: true,
+        ..Row::default()
+    });
+    block
 }
 
 fn channel() -> Page {
@@ -9241,8 +9942,8 @@ fn getapps_from(
         value: search.query.clone(),
         action: "Search".into(),
         primary: true,
-        enabled: !search.query.trim().is_empty(),
         tag: "require-input".into(),
+        native_input: true,
         ..Row::default()
     }]));
     p = p.bare(vec![Row {
@@ -9267,7 +9968,7 @@ fn getapps_from(
             .iter()
             .position(|(source, _)| *source == search.source)
             .unwrap_or(0) as i32,
-        tag: "primary".into(),
+        tag: "buttons primary".into(),
         ..Row::default()
     }]);
     if search.searched {
@@ -9329,13 +10030,18 @@ fn getapps_from(
             ..Row::default()
         }]);
     }
-    p = p.bare(vec![disclosure_row("recommended-apps", "Recommended apps")]);
     if recommended_open {
-        let mut recommended = group("Recommended");
+        let mut recommended = Block {
+            kind: "foldgroup".into(),
+            action: "Recommended apps".into(),
+            value: "recommended-apps".into(),
+            tag: "open".into(),
+            ..group("Recommended")
+        };
         recommended.hint = "Popular extras that aren't installed by default.".into();
         for item in optional {
             recommended.rows.push(Row {
-                kind: "line".into(),
+                kind: "optional".into(),
                 id: format!("optional:{}", item.id),
                 label: item.title.clone(),
                 hint: item.detail.clone(),
@@ -9346,15 +10052,22 @@ fn getapps_from(
                 },
                 primary: !item.installed,
                 enabled: !item.installed,
+                tag: "plain".into(),
                 ..Row::default()
             });
         }
         p = p.push(recommended);
+    } else {
+        let mut summary = disclosure_row("recommended-apps", "Recommended apps");
+        summary.tag = "summary-plain".into();
+        p = p.bare(vec![summary]);
     }
-    p = p.bare(vec![disclosure_row(
+    let mut packages_summary = disclosure_row(
         "link-packages",
         "Installed packages and advanced management",
-    )]);
+    );
+    packages_summary.tag = "summary-plain".into();
+    p = p.bare(vec![packages_summary]);
     if packages_open {
         for block in packages_content {
             p = p.push(block);
@@ -9382,6 +10095,12 @@ fn getapps() -> Page {
         packages_open,
         packages_content,
     )
+}
+
+/// Shared UI gate for require-input rows (spec.slint mirrors this with
+/// trimmed text): whitespace-only text does not count as input.
+pub(crate) fn require_input_ready(tag: &str, text: &str) -> bool {
+    tag != "require-input" || !text.trim().is_empty()
 }
 
 fn getapps_action(id: &str, action: &str) -> Result<(), String> {
@@ -9415,7 +10134,9 @@ fn getapps_action(id: &str, action: &str) -> Result<(), String> {
         None
     };
     if let Some(query) = query {
-        search_apps(query);
+        if require_input_ready("require-input", query) {
+            search_apps(query);
+        }
         return Ok(());
     }
     if id == "app-source" {
@@ -10322,7 +11043,7 @@ pub fn spec_blocks(blocks: Vec<Block>) -> Vec<crate::SpecBlock> {
     blocks
         .into_iter()
         .map(|block| {
-            let title: slint::SharedString = if block.kind == "group" {
+            let title: slint::SharedString = if block.kind == "group" && !block.preserve_title {
                 block.title.to_uppercase().into()
             } else {
                 block.title.into()
@@ -10330,6 +11051,7 @@ pub fn spec_blocks(blocks: Vec<Block>) -> Vec<crate::SpecBlock> {
             crate::SpecBlock {
                 kind: block.kind.into(),
                 title,
+                literal: block.preserve_title,
                 hint: block.hint.into(),
                 icon: block.icon.into(),
                 value: block.value.into(),
@@ -10353,43 +11075,78 @@ pub fn spec_blocks(blocks: Vec<Block>) -> Vec<crate::SpecBlock> {
                     block
                         .rows
                         .into_iter()
-                        .map(|r| crate::SpecRow {
-                            kind: r.kind.into(),
-                            id: r.id.into(),
-                            label: r.label.into(),
-                            hint: r.hint.into(),
-                            value: r.value.into(),
-                            detail: r.detail.into(),
-                            icon: r.icon.into(),
-                            action: r.action.into(),
-                            tag: r.tag.into(),
-                            avatar: r.avatar.into(),
-                            badges: slint::ModelRc::new(slint::VecModel::from(
-                                r.badges
-                                    .into_iter()
-                                    .map(slint::SharedString::from)
-                                    .collect::<Vec<_>>(),
-                            )),
-                            chip_icons: slint::ModelRc::new(slint::VecModel::from(
-                                r.chip_icons
-                                    .into_iter()
-                                    .map(slint::SharedString::from)
-                                    .collect::<Vec<_>>(),
-                            )),
-                            checked: r.checked,
-                            primary: r.primary,
-                            enabled: r.enabled,
-                            amount: r.amount,
-                            min: r.min,
-                            max: r.max,
-                            options: slint::ModelRc::new(slint::VecModel::from(
-                                r.options
-                                    .into_iter()
-                                    .map(slint::SharedString::from)
-                                    .collect::<Vec<_>>(),
-                            )),
-                            selected: r.selected,
-                            placeholder: r.placeholder.into(),
+                        .map(|r| {
+                            let app_icon = if r.image_path.is_empty() {
+                                None
+                            } else {
+                                crate::startup::load_icon_image(
+                                    std::path::Path::new(&r.image_path),
+                                    48,
+                                )
+                            };
+                            let has_app_icon = app_icon.is_some();
+                            crate::SpecRow {
+                                kind: r.kind.into(),
+                                id: r.id.into(),
+                                label: r.label.into(),
+                                hint: r.hint.into(),
+                                value: r.value.into(),
+                                detail: r.detail.into(),
+                                icon: r.icon.into(),
+                                app_icon: app_icon.unwrap_or_default(),
+                                has_app_icon,
+                                no_separator: r.no_separator,
+                                action: r.action.into(),
+                                tag: r.tag.into(),
+                                avatar: r.avatar.into(),
+                                badges: slint::ModelRc::new(slint::VecModel::from(
+                                    r.badges
+                                        .into_iter()
+                                        .map(slint::SharedString::from)
+                                        .collect::<Vec<_>>(),
+                                )),
+                                chip_icons: slint::ModelRc::new(slint::VecModel::from(
+                                    r.chip_icons
+                                        .into_iter()
+                                        .map(slint::SharedString::from)
+                                        .collect::<Vec<_>>(),
+                                )),
+                                checked: r.checked,
+                                primary: r.primary,
+                                enabled: r.enabled,
+                                amount: r.amount,
+                                min: r.min,
+                                max: r.max,
+                                options: slint::ModelRc::new(slint::VecModel::from(
+                                    r.options
+                                        .into_iter()
+                                        .map(slint::SharedString::from)
+                                        .collect::<Vec<_>>(),
+                                )),
+                                selected: r.selected,
+                                placeholder: r.placeholder.into(),
+                                no_submit: r.no_submit,
+                                native_input: r.native_input,
+                                stage: slint::ModelRc::new(slint::VecModel::from(
+                                    r.stage
+                                        .into_iter()
+                                        .map(|m| crate::StageMonitor {
+                                            name: m.name.into(),
+                                            label: m.label.into(),
+                                            x: m.x,
+                                            y: m.y,
+                                            box_width: m.box_width,
+                                            box_height: m.box_height,
+                                            selected: m.selected,
+                                            mirrored: m.mirrored,
+                                        })
+                                        .collect::<Vec<_>>(),
+                                )),
+                                stage_min_x: r.stage_min_x,
+                                stage_min_y: r.stage_min_y,
+                                stage_bw: r.stage_bw,
+                                stage_bh: r.stage_bh,
+                            }
                         })
                         .collect::<Vec<_>>(),
                 )),
@@ -10744,10 +11501,15 @@ fn dispatch_action(page: &str, block: usize, row: usize, action: &str, current: 
             .and_then(|b| b.rows.get(row))
             .map(|r| r.checked)
             .unwrap_or(false);
-        let error = sharing_action(&id, action, checked).err();
+        let outcome = sharing_action(&id, action, checked);
         let mut reloaded = load(page);
-        if let Some(message) = error {
-            reloaded.status = format!("Could not apply that setting: {message}");
+        match outcome {
+            Ok(Some(message)) => reloaded.status = message,
+            Ok(None) => {}
+            Err(message) if id == "hostname" => {
+                reloaded.status = format!("Couldn't rename it: {message}");
+            }
+            Err(message) => reloaded.status = message,
         }
         return reloaded;
     }
@@ -10865,6 +11627,8 @@ fn dispatch_action(page: &str, block: usize, row: usize, action: &str, current: 
                     crate::updates::firmware_refresh().err()
                 } else if id == "firmware-install" {
                     crate::updates::update("firmware", "").err()
+                } else if id == "secureboot-enable" && action == "action" {
+                    crate::secureboot::enable_secure_boot().err()
                 } else {
                     None
                 }
@@ -11083,13 +11847,21 @@ fn dispatch_action(page: &str, block: usize, row: usize, action: &str, current: 
         return reloaded;
     }
     if page == "startup" {
-        let id = current
-            .blocks
-            .get(block)
-            .and_then(|b| b.rows.get(row))
-            .map(|r| r.id.clone())
-            .unwrap_or_default();
-        let action_name = action.to_string();
+        let row_data = current.blocks.get(block).and_then(|b| b.rows.get(row));
+        // The side-by-side footer row holds two buttons: action is the first
+        // (row.id) and secondary is the second (row.tag, the old
+        // startup-add-command id).
+        let (id, action_name) = if action == "secondary" {
+            (
+                row_data.map(|r| r.tag.clone()).unwrap_or_default(),
+                "action".to_string(),
+            )
+        } else {
+            (
+                row_data.map(|r| r.id.clone()).unwrap_or_default(),
+                action.to_string(),
+            )
+        };
         let error = startup_action(&id, &action_name).err();
         let mut reloaded = load(page);
         if let Some(message) = error {
@@ -11161,6 +11933,21 @@ fn dispatch_action(page: &str, block: usize, row: usize, action: &str, current: 
 /// block's current value to decide which way to switch.
 pub fn apply_block_action(page: &str, block: usize, action: &str) -> Page {
     let current = load(page);
+    if page == "getapps" {
+        let id = current
+            .blocks
+            .get(block)
+            .filter(|block| block.kind == "foldgroup")
+            .map(|block| block.value.clone());
+        if let Some(id) = id {
+            let error = getapps_action(&id, action).err();
+            let mut reloaded = load(page);
+            if let Some(message) = error {
+                reloaded.status = format!("Could not install that: {message}");
+            }
+            return reloaded;
+        }
+    }
     if page == "updates" && action == "again" {
         return current;
     }
@@ -11554,10 +12341,386 @@ mod startup_tests {
         assert_eq!(again[1].enabled, false);
         assert!(super::parse_autostart("not json").is_empty());
     }
+
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static FIXTURE_NEXT: AtomicUsize = AtomicUsize::new(0);
+    const FIXTURE_SVG: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"48\" height=\"48\"><rect width=\"48\" height=\"48\" fill=\"#ff0000\"/></svg>";
+
+    fn fixture_root(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "bos-settings-startup-page-{name}-{}-{}",
+            std::process::id(),
+            FIXTURE_NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    fn write_fixture(root: &Path, relative: &str, content: &str) -> PathBuf {
+        let path = root.join(relative);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, content).unwrap();
+        path
+    }
+
+    fn fixture_resolver(
+        root: &Path,
+        with_generic: bool,
+    ) -> (crate::startup::IconResolver, PathBuf) {
+        let icons = root.join("icons");
+        write_fixture(
+            &icons,
+            "fixture-theme/index.theme",
+            "[Icon Theme]\nName=Fixture\nDirectories=48x48/apps,48x48/mimetypes\n",
+        );
+        let themed = write_fixture(
+            &icons,
+            "fixture-theme/48x48/apps/themed-app.svg",
+            FIXTURE_SVG,
+        );
+        if with_generic {
+            write_fixture(
+                &icons,
+                "fixture-theme/48x48/mimetypes/application-x-executable.svg",
+                FIXTURE_SVG,
+            );
+        }
+        let apps = root.join("applications");
+        write_fixture(
+            &apps,
+            "themed.desktop",
+            "[Desktop Entry]\nName=Themed\nExec=themed-bin\nIcon=themed-app\n",
+        );
+        let abs_icon = write_fixture(root, "abs-icon.png", "fixture path sentinel");
+        write_fixture(
+            &apps,
+            "abs.desktop",
+            &format!(
+                "[Desktop Entry]\nName=Absolute\nExec=abs-bin\nIcon={}\n",
+                abs_icon.display()
+            ),
+        );
+        write_fixture(
+            &apps,
+            "missing.desktop",
+            "[Desktop Entry]\nName=Missing\nExec=missing-bin\n",
+        );
+        write_fixture(
+            &apps,
+            "bogus.desktop",
+            "[Desktop Entry]\nName=Bogus\nExec=bogus-bin\nIcon=no-such-themed-icon\n",
+        );
+        let autostart = root.join("autostart");
+        write_fixture(
+            &autostart,
+            "xdg.desktop",
+            "[Desktop Entry]\nName=Xdg\nExec=xdg-tool --slow %U\nIcon=themed-app\n",
+        );
+        let sources = crate::startup::IconSources {
+            applications_dirs: vec![apps],
+            autostart_dirs: vec![autostart],
+            icon_roots: vec![icons.clone()],
+            pixmap_dirs: vec![root.join("pixmaps")],
+            theme: "fixture-theme".into(),
+        };
+        (crate::startup::IconResolver::new(sources), themed)
+    }
+
+    fn generic_fixture(root: &Path) -> PathBuf {
+        root.join("icons/fixture-theme/48x48/mimetypes/application-x-executable.svg")
+    }
+
+    #[test]
+    fn startup_rows_follow_the_svelte_inventory_and_footer_order() {
+        let root = fixture_root("inventory");
+        let (icons, themed) = fixture_resolver(&root, true);
+        let generic = generic_fixture(&root);
+        let rows = super::parse_autostart(
+            r#"{"extra": [
+                {"command": "breadbar", "label": "Bar (breadbar)", "enabled": true},
+                {"command": "gtk-launch themed.desktop", "label": "Files", "enabled": true},
+                {"command": "custom --flag", "label": "Sync notes", "enabled": false},
+                {"command": "breadhelp --autostart", "label": "BOS Help", "enabled": true}
+            ]}"#,
+        );
+        // Anchors: frontend/src/lib/views/Autostart.svelte:59 ViewScaffold;
+        // :61 Group "Your apps"; :62-70 ui-item (label, Opens at login/Off,
+        // Edit, Switch); :72-75 .foot (Add an app, Add a command);
+        // :78-80 Desktop services and Started by BOS count.
+        let page = super::build_startup(&rows, false, false, &icons);
+        assert_eq!(page.id, "startup");
+        assert_eq!(page.crumb, "Apps");
+        assert_eq!(page.title, "Startup");
+        assert_eq!(page.lede, "Apps that open when you log in.");
+        let titles: Vec<&str> = page.blocks.iter().map(|b| b.title.as_str()).collect();
+        assert_eq!(titles, ["Your apps", "Desktop services"]);
+
+        let yours = &page.blocks[0];
+        let inventory: Vec<(&str, &str, &str, &str)> = yours
+            .rows
+            .iter()
+            .map(|row| {
+                (
+                    row.kind.as_str(),
+                    row.label.as_str(),
+                    row.hint.as_str(),
+                    row.action.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            inventory,
+            vec![
+                ("item", "Files", "Opens at login", "Edit"),
+                ("item", "Sync notes", "Off", "Edit"),
+                ("foot", "Add an app", "", ""),
+            ]
+        );
+        assert_eq!(yours.rows[0].tag, "toggle");
+        assert!(yours.rows[0].checked);
+        assert_eq!(yours.rows[1].tag, "toggle");
+        assert!(!yours.rows[1].checked);
+        let foot = &yours.rows[2];
+        assert_eq!(foot.value, "Add a command");
+        assert_eq!(foot.id, "startup-add-app");
+        assert_eq!(foot.tag, "startup-add-command");
+        assert_eq!(foot.icon, crate::icons::commands("plus"));
+        assert!(foot.no_separator);
+        assert_eq!(yours.rows[0].image_path, themed.to_string_lossy());
+        assert_eq!(
+            yours.rows[0].icon,
+            crate::icons::commands(crate::startup::FALLBACK_GLYPH)
+        );
+        assert_eq!(yours.rows[1].image_path, generic.to_string_lossy());
+        assert_eq!(yours.rows[1].id, "startup-json:2");
+
+        let services = &page.blocks[1];
+        assert_eq!(services.rows.len(), 1);
+        assert_eq!(services.rows[0].kind, "disclosure");
+        assert_eq!(services.rows[0].id, "startup-services");
+        assert_eq!(services.rows[0].label, "Started by BOS (2)");
+        assert_eq!(services.rows[0].action, "Show");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn startup_empty_state_and_services_details_match_svelte() {
+        let root = fixture_root("empty-open");
+        let (icons, _themed) = fixture_resolver(&root, true);
+        let generic = generic_fixture(&root);
+        let rows = super::parse_autostart(
+            r#"{"extra": [
+                {"command": "breadbar", "label": "Bar (breadbar)", "enabled": true},
+                {"command": "breadhelp --autostart", "label": "BOS Help", "enabled": false}
+            ]}"#,
+        );
+        let note = "These run the bar, locking, screenshots and other parts of the desktop. Leave them on unless you are replacing one.";
+        let closed = super::build_startup(&rows, false, false, &icons);
+        let yours = &closed.blocks[0];
+        // Autostart.svelte:71 p.empty, then :72-75 .foot.
+        let empty_order: Vec<(&str, &str)> = yours
+            .rows
+            .iter()
+            .map(|row| (row.kind.as_str(), row.label.as_str()))
+            .collect();
+        assert_eq!(
+            empty_order,
+            vec![
+                ("empty-note", "Nothing opens at login yet."),
+                ("foot", "Add an app"),
+            ]
+        );
+        assert!(yours.rows[0].no_separator);
+        let closed_services = &closed.blocks[1];
+        assert_eq!(closed_services.rows.len(), 1);
+        assert_eq!(closed_services.rows[0].label, "Started by BOS (2)");
+        assert_eq!(closed_services.rows[0].action, "Show");
+
+        // Autostart.svelte:79-94 open <details>: summary, note, rows and
+        // (while editSystem is off) the Change these… foot button.
+        let locked = super::build_startup(&rows, true, false, &icons);
+        let services = &locked.blocks[1];
+        let kinds: Vec<&str> = services.rows.iter().map(|row| row.kind.as_str()).collect();
+        assert_eq!(
+            kinds,
+            ["disclosure", "empty-note", "item", "item", "footbutton"]
+        );
+        assert_eq!(services.rows[0].action, "Hide");
+        assert_eq!(services.rows[1].label, note);
+        assert_eq!(services.rows[2].label, "Bar (breadbar)");
+        assert_eq!(services.rows[2].hint, "Runs at login");
+        assert_eq!(services.rows[2].tag, "");
+        assert!(services.rows[2].no_separator);
+        assert_eq!(services.rows[3].label, "BOS Help");
+        assert_eq!(services.rows[3].hint, "Turned off");
+        assert!(!services.rows[3].no_separator);
+        assert_eq!(services.rows[2].image_path, generic.to_string_lossy());
+        assert_eq!(services.rows[3].image_path, generic.to_string_lossy());
+        let change = &services.rows[4];
+        assert_eq!(change.id, "startup-unlock");
+        assert_eq!(change.label, "Change these…");
+        assert_eq!(change.action, "Change them");
+        assert_eq!(change.tag, "confirm-explicit");
+        assert_eq!(
+            change.detail,
+            "Turning one off can stop locking, screenshots, the wallpaper or other parts of the desktop."
+        );
+        assert!(change.no_separator);
+
+        let unlocked = super::build_startup(&rows, true, true, &icons);
+        let services = &unlocked.blocks[1];
+        let kinds: Vec<&str> = services.rows.iter().map(|row| row.kind.as_str()).collect();
+        assert_eq!(kinds, ["disclosure", "empty-note", "item", "item"]);
+        assert_eq!(services.rows[2].tag, "toggle");
+        assert_eq!(services.rows[3].tag, "toggle");
+        assert!(services.rows[2].checked);
+        assert!(!services.rows[3].checked);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn startup_icon_resolution_keeps_every_desktop_entry_and_falls_back() {
+        let root = fixture_root("icons");
+        let (icons, themed) = fixture_resolver(&root, true);
+        let generic = generic_fixture(&root);
+        let rows = super::parse_autostart(
+            r#"{"extra": [
+                {"command": "gtk-launch themed.desktop", "label": "Themed", "enabled": true},
+                {"command": "gtk-launch abs.desktop", "label": "Absolute", "enabled": true},
+                {"command": "gtk-launch missing.desktop", "label": "Missing icon", "enabled": true},
+                {"command": "gtk-launch bogus.desktop", "label": "Bogus icon", "enabled": true},
+                {"command": "xdg-tool --slow", "label": "Xdg autostart", "enabled": true},
+                {"command": "unknown-cmd --x", "label": "Unknown", "enabled": true}
+            ]}"#,
+        );
+        let page = super::build_startup(&rows, false, false, &icons);
+        let items: Vec<&super::Row> = page.blocks[0]
+            .rows
+            .iter()
+            .filter(|row| row.kind == "item")
+            .collect();
+        assert_eq!(items.len(), 6, "every autostart entry stays enumerated");
+        let labels: Vec<&str> = items.iter().map(|row| row.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            [
+                "Themed",
+                "Absolute",
+                "Missing icon",
+                "Bogus icon",
+                "Xdg autostart",
+                "Unknown"
+            ]
+        );
+        let abs_icon = root.join("abs-icon.png");
+        let expected = [
+            themed.to_string_lossy().into_owned(),
+            abs_icon.to_string_lossy().into_owned(),
+            generic.to_string_lossy().into_owned(),
+            generic.to_string_lossy().into_owned(),
+            themed.to_string_lossy().into_owned(),
+            generic.to_string_lossy().into_owned(),
+        ];
+        for (row, path) in items.iter().zip(expected) {
+            assert_eq!(row.image_path, path, "unexpected icon for {}", row.label);
+            assert_eq!(
+                row.icon,
+                crate::icons::commands(crate::startup::FALLBACK_GLYPH),
+                "the built-in glyph must always be set for {}",
+                row.label
+            );
+            assert!(!row.icon.is_empty());
+        }
+        assert_eq!(page.blocks[0].rows.last().unwrap().kind, "foot");
+
+        // Without a themed generic icon, missing/bogus/unknown tiles fall back
+        // to the built-in glyph (empty image_path, non-empty icon commands).
+        std::fs::remove_file(&generic).unwrap();
+        let (icons, themed_without_generic) = fixture_resolver(&root, false);
+        assert_eq!(themed_without_generic, themed);
+        let page = super::build_startup(&rows, false, false, &icons);
+        let items: Vec<&super::Row> = page.blocks[0]
+            .rows
+            .iter()
+            .filter(|row| row.kind == "item")
+            .collect();
+        assert_eq!(items.len(), 6);
+        assert_eq!(items[0].image_path, themed.to_string_lossy());
+        assert_eq!(items[1].image_path, abs_icon.to_string_lossy());
+        for index in [2, 3, 5] {
+            assert!(items[index].image_path.is_empty(), "{}", items[index].label);
+            assert_eq!(
+                items[index].icon,
+                crate::icons::commands(crate::startup::FALLBACK_GLYPH)
+            );
+        }
+        assert_eq!(items[4].image_path, themed.to_string_lossy());
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
 
 #[cfg(test)]
 mod display_tests {
+    use super::*;
+    use crate::displays::{parse_monitors, Monitor, Pending};
+
+    // Ground truth read from the shipping Svelte source:
+    //   DisplaysHub.svelte: Layout (Display.svelte) then Night light.
+    //   Display.svelte: Arrangement canvas (300px stage, drag footer hint),
+    //   one monitor card per selected output titled with preserveTitleCase:
+    //     Display seg (only when monitors.length > 1)
+    //     Resolution select, options modeLabel(mode) with " (recommended)"
+    //       on the first, fallback span live.mode when modes are empty
+    //     Scale ui-seg 100% 125% 150% 200%
+    //     Rotation ui-seg Landscape Right Upside down Left
+    //     Adaptive sync SwitchField, hint "Smoother games and video on
+    //       screens that support it." (one toggle, not two)
+    //     when monitors.length > 1: Mirrored by seg (Stop mirroring ...) with
+    //       hint "These displays show the same picture as <name>." OR
+    //       Mirroring / Mirror another display select with hint "Showing the
+    //       same picture as <mirror_of>." and option "Use as a separate
+    //       display" plus "Mirror <name>"
+    //   NightLight.svelte: NIGHT LIGHT card with the Night light toggle.
+    // There is no "Use this display", Layout/Apply/Discard block, position
+    // fields or second Adaptive sync row in Display.svelte.
+    fn fixture(json: &str) -> Vec<Monitor> {
+        let value: serde_json::Value = serde_json::from_str(json).unwrap();
+        parse_monitors(&value)
+    }
+
+    fn single_monitor() -> Vec<Monitor> {
+        fixture(
+            r#"[{
+                "id": 0, "name": "eDP-1", "x": 0, "y": 0,
+                "width": 1920, "height": 1080, "refreshRate": 60.0,
+                "scale": 1.0, "transform": 0, "vrr": false, "mirrorOf": "none",
+                "disabled": false,
+                "availableModes": ["1920x1080@60.00Hz", "1280x720@60.00Hz", "1920x1080@60.00Hz"]
+            }]"#,
+        )
+    }
+
+    fn two_monitors() -> Vec<Monitor> {
+        fixture(
+            r#"[{
+                "id": 0, "name": "eDP-1", "x": 0, "y": 0,
+                "width": 1920, "height": 1080, "refreshRate": 60.0,
+                "scale": 1.0, "transform": 0, "vrr": false, "mirrorOf": "none",
+                "disabled": false,
+                "availableModes": ["1920x1080@60.00Hz", "1280x720@60.00Hz"]
+            }, {
+                "id": 1, "name": "HDMI-A-1", "x": 1920, "y": 0,
+                "width": 2560, "height": 1440, "refreshRate": 60.0,
+                "scale": 1.0, "transform": 0, "vrr": true, "mirrorOf": "none",
+                "disabled": false,
+                "availableModes": ["2560x1440@60.00Hz"]
+            }]"#,
+        )
+    }
+
     #[test]
     fn displays_page_matches_the_svelte_displays_tab_structure() {
         let page = super::displays();
@@ -11597,21 +12760,476 @@ mod display_tests {
         assert_eq!(night.rows.len(), 1);
         assert_eq!(night.rows[0].id, "night-light");
         assert_eq!(night.rows[0].label, "Night light");
-        if super::display_draft().is_empty() {
-            let arrangement = page
-                .blocks
-                .iter()
-                .find(|block| block.title == "Arrangement")
-                .expect("Arrangement card");
-            assert_eq!(arrangement.rows[0].label, "No monitors detected.");
-            let night_index = page.blocks.len() - 1;
-            let arrangement_index = page
-                .blocks
-                .iter()
-                .position(|block| block.title == "Arrangement")
-                .unwrap();
-            assert!(arrangement_index < night_index);
+    }
+
+    #[test]
+    fn displays_no_monitor_branch_stays_as_pr_162_left_it() {
+        let page = displays_page(&[], None, Pending::default(), false);
+        let titles: Vec<&str> = page.blocks.iter().map(|b| b.title.as_str()).collect();
+        assert_eq!(titles, ["Arrangement", "NIGHT LIGHT"]);
+        let arrangement = &page.blocks[0];
+        assert_eq!(arrangement.rows.len(), 1);
+        assert_eq!(arrangement.rows[0].kind, "hint");
+        assert_eq!(arrangement.rows[0].id, "no-monitors");
+        assert_eq!(arrangement.rows[0].label, "No monitors detected.");
+        let night = &page.blocks[1];
+        assert_eq!(
+            night.hint,
+            "A warmer screen after dark helps you wind down."
+        );
+        assert_eq!(night.rows[0].id, "night-light");
+        assert_eq!(night.rows[0].label, "Night light");
+        assert!(!night.rows[0].checked);
+
+        let spec = super::spec_blocks(page.blocks.clone());
+        assert_eq!(spec[0].title, "ARRANGEMENT");
+        assert_eq!(spec[1].title, "NIGHT LIGHT");
+    }
+
+    #[test]
+    fn displays_single_monitor_fixture_matches_svelte_inventory() {
+        let layout = single_monitor();
+        assert_eq!(layout.len(), 1);
+        // parse_monitors dedupes Hyprland's repeated mode entries like the
+        // Svelte get_live_monitors path.
+        assert_eq!(layout[0].available_modes.len(), 2);
+        let page = displays_page(&layout, Some("eDP-1"), Pending::default(), false);
+        let titles: Vec<&str> = page.blocks.iter().map(|b| b.title.as_str()).collect();
+        assert_eq!(titles, ["Arrangement", "eDP-1", "NIGHT LIGHT"]);
+
+        let arrangement = &page.blocks[0];
+        assert_eq!(arrangement.kind, "group");
+        assert_eq!(arrangement.rows.len(), 2);
+        let stage = &arrangement.rows[0];
+        assert_eq!(stage.kind, "monitor-stage");
+        assert_eq!(stage.id, "arrangement-stage");
+        assert_eq!(stage.stage.len(), 1);
+        let panel = &stage.stage[0];
+        assert_eq!(panel.name, "eDP-1");
+        assert_eq!(panel.label, "eDP-1");
+        assert_eq!((panel.x as i32, panel.y as i32), (0, 0));
+        assert_eq!(
+            (panel.box_width as u32, panel.box_height as u32),
+            (1920, 1080)
+        );
+        assert!(panel.selected);
+        assert!(!panel.mirrored);
+        assert_eq!((stage.stage_min_x as i32, stage.stage_min_y as i32), (0, 0));
+        assert_eq!((stage.stage_bw as u32, stage.stage_bh as u32), (1920, 1080));
+        let footer = &arrangement.rows[1];
+        assert_eq!(footer.kind, "hint");
+        assert_eq!(footer.id, "arrangement-hint");
+        assert_eq!(
+            footer.label,
+            "Drag a panel. You can keep or revert the change afterwards."
+        );
+        assert_eq!(footer.tag, "plain");
+
+        let display = &page.blocks[1];
+        assert_eq!(display.kind, "group");
+        assert_eq!(display.title, "eDP-1");
+        assert!(display.preserve_title);
+        assert_eq!(display.hint, "", "no monitor size subline in Svelte");
+        let rows = &display.rows;
+        assert_eq!(rows.len(), 4, "single-monitor card has four rows");
+        assert_eq!(
+            rows.iter()
+                .filter(|row| row.label == "Adaptive sync")
+                .count(),
+            1,
+            "Svelte has one Adaptive sync toggle, not the Slint duplicate"
+        );
+        assert_eq!(rows[0].kind, "choice");
+        assert_eq!(rows[0].id, "resolution:eDP-1");
+        assert_eq!(rows[0].label, "Resolution");
+        assert_eq!(rows[0].value, "1920 × 1080 · 60 Hz (recommended)");
+        assert_eq!(
+            rows[0].options,
+            ["1920 × 1080 · 60 Hz (recommended)", "1280 × 720 · 60 Hz"]
+        );
+        assert_eq!(rows[0].selected, 0);
+        assert_eq!(rows[1].kind, "seg");
+        assert_eq!(rows[1].id, "scale:eDP-1");
+        assert_eq!(rows[1].label, "Scale");
+        assert_eq!(rows[1].options, ["100%", "125%", "150%", "200%"]);
+        assert_eq!(rows[1].selected, 0);
+        assert_eq!(rows[2].kind, "seg");
+        assert_eq!(rows[2].id, "turn:eDP-1");
+        assert_eq!(rows[2].label, "Rotation");
+        assert_eq!(
+            rows[2].options,
+            ["Landscape", "Right", "Upside down", "Left"]
+        );
+        assert_eq!(rows[2].selected, 0);
+        assert_eq!(rows[3].kind, "toggle");
+        assert_eq!(rows[3].id, "vrr:eDP-1");
+        assert_eq!(rows[3].label, "Adaptive sync");
+        assert_eq!(
+            rows[3].hint,
+            "Smoother games and video on screens that support it."
+        );
+        assert!(!rows[3].checked);
+        for old in [
+            "on:eDP-1",
+            "sync:eDP-1",
+            "x:eDP-1",
+            "y:eDP-1",
+            "mirror:eDP-1",
+        ] {
+            assert!(
+                rows.iter().all(|row| row.id != old),
+                "unexpected Slint-only control {old}"
+            );
         }
+        assert!(rows.iter().all(|row| row.label != "Use this display"));
+        assert!(rows.iter().all(|row| row.action != "Apply layout"));
+        assert!(rows.iter().all(|row| row.action != "Discard changes"));
+        assert_eq!(page.blocks.len(), 3, "no Layout card in Svelte");
+
+        let night = &page.blocks[2];
+        assert_eq!(night.title, "NIGHT LIGHT");
+        assert_eq!(
+            night.hint,
+            "A warmer screen after dark helps you wind down."
+        );
+        assert_eq!(night.rows.len(), 1);
+        assert_eq!(night.rows[0].id, "night-light");
+        assert_eq!(night.rows[0].label, "Night light");
+
+        let spec = super::spec_blocks(page.blocks.clone());
+        use slint::Model;
+        assert_eq!(spec[0].title, "ARRANGEMENT");
+        assert_eq!(spec[1].title, "eDP-1", "preserveTitleCase keeps eDP-1");
+        assert!(spec[1].literal);
+        let stage = spec[0].rows.row_data(0).expect("stage row");
+        assert_eq!(stage.kind, "monitor-stage");
+        assert_eq!(stage.stage.row_count(), 1);
+        assert_eq!(stage.stage.row_data(0).expect("stage panel").label, "eDP-1");
+        assert_eq!(spec[2].title, "NIGHT LIGHT");
+    }
+
+    #[test]
+    fn displays_multiple_monitors_follow_svelte_selection_and_mirror_rows() {
+        let layout = two_monitors();
+        let page = displays_page(&layout, Some("eDP-1"), Pending::default(), false);
+        let display = &page.blocks[1];
+        assert_eq!(display.title, "eDP-1");
+        let labels: Vec<&str> = display.rows.iter().map(|r| r.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            [
+                "Display",
+                "Resolution",
+                "Scale",
+                "Rotation",
+                "Adaptive sync",
+                "Mirror another display"
+            ]
+        );
+        assert_eq!(display.rows[0].kind, "seg");
+        assert_eq!(display.rows[0].options, ["eDP-1", "HDMI-A-1"]);
+        assert_eq!(display.rows[0].selected, 0);
+        assert_eq!(display.rows[5].kind, "choice");
+        assert_eq!(
+            display.rows[5].options,
+            ["Use as a separate display", "Mirror HDMI-A-1"]
+        );
+        assert_eq!(display.rows[5].value, "Use as a separate display");
+        assert_eq!(display.rows[5].selected, 0);
+        assert_eq!(display.rows[5].hint, "");
+        assert_eq!(
+            display
+                .rows
+                .iter()
+                .filter(|r| r.label == "Adaptive sync")
+                .count(),
+            1
+        );
+        let stage = &page.blocks[0].rows[0];
+        assert_eq!(stage.stage.len(), 2);
+        assert!(stage.stage[0].selected);
+        assert!(!stage.stage[1].selected);
+        assert_eq!(stage.stage_bw as u32, 4480);
+
+        // A mirror shows Mirroring and the source shows Mirrored by.
+        let mut mirrored = layout.clone();
+        mirrored[1].name = "HDMI-A-1".into();
+        mirrored[1].mirror_of = "eDP-1".into();
+        let page = displays_page(&mirrored, Some("eDP-1"), Pending::default(), false);
+        let arrangement = &page.blocks[0];
+        let hint_ids: Vec<&str> = arrangement
+            .rows
+            .iter()
+            .filter(|r| r.kind == "hint")
+            .map(|r| r.id.as_str())
+            .collect();
+        assert_eq!(hint_ids, ["arrangement-mirrors-hint", "arrangement-hint"]);
+        let stage = &arrangement.rows[0];
+        assert_eq!(stage.stage.len(), 1);
+        assert_eq!(stage.stage[0].label, "eDP-1 + HDMI-A-1");
+        assert!(stage.stage[0].mirrored);
+        let source = &page.blocks[1];
+        let row = source.rows.last().expect("mirror row");
+        assert_eq!(row.label, "Mirrored by");
+        assert_eq!(row.hint, "These displays show the same picture as eDP-1.");
+        assert_eq!(row.options, ["Stop mirroring HDMI-A-1"]);
+        assert_eq!(row.selected, -1);
+
+        let page = displays_page(&mirrored, Some("HDMI-A-1"), Pending::default(), false);
+        let mirror = &page.blocks[1];
+        assert_eq!(mirror.title, "HDMI-A-1");
+        let row = mirror.rows.last().expect("mirror row");
+        assert_eq!(row.label, "Mirroring");
+        assert_eq!(row.hint, "Showing the same picture as eDP-1.");
+        assert_eq!(row.value, "Mirror eDP-1");
+        assert_eq!(row.selected, 1);
+    }
+}
+
+#[cfg(test)]
+mod users_tests {
+    use super::*;
+
+    // Mirrors frontend/src/lib/views/Users.svelte rows 112-126 and the
+    // account rules in src/src/commands/users.rs:
+    //   Users.svelte:38-42  subtitle parts: role, username, "you"
+    //   Users.svelte:115    avatar initial from full_name || username
+    //   Users.svelte:121-122 Change password, Remove only for non-current
+    //   Users.svelte:125    Add a person button with a 15px Plus icon
+    //   Users.svelte:157-172 card/row/avatar/button CSS
+    //   commands/users.rs:85-123 list_accounts_from
+    const PASSWD: &str = "root:x:0:0:root:/root:/bin/bash\n\
+systemd-network:x:990:990::/:/usr/bin/nologin\n\
+svc:x:1005:1005:Service:/home/svc:/usr/bin/nologin\n\
+ghost:x:1006:1006:Ghost:/:/bin/bash\n\
+alice:x:1000:1000:Alice Adams:/home/alice:/bin/zsh\n\
+bob:x:1001:1001:Bob Brown:/home/bob:/bin/bash\n\
+carol:x:1002:1002:Carol Clark:/home/carol:/bin/bash\n\
+dave:x:1003:1003::/home/dave:/bin/bash\n\
+nobody:x:65534:65534:nobody:/:/usr/bin/nologin\n";
+    const GROUP: &str = "root:x:0:\n\
+wheel:x:998:alice\n\
+sudo:x:27:bob\n\
+extra:x:1000:carol\n";
+
+    fn rows_for(current: &str) -> Vec<Row> {
+        let page = super::users_from(PASSWD, GROUP, current);
+        assert_eq!(page.id, "users");
+        assert_eq!(page.crumb, "System");
+        assert_eq!(page.title, "Users");
+        assert_eq!(page.lede, "People who can log in to this computer.");
+        assert_eq!(page.blocks.len(), 1);
+        assert_eq!(page.blocks[0].kind, "usercard");
+        page.blocks[0].rows.clone()
+    }
+
+    fn assert_user_row(row: &Row, id: &str, label: &str, hint: &str, avatar: &str, tag: &str) {
+        assert_eq!(row.kind, "user");
+        assert_eq!(row.id, id);
+        assert_eq!(row.label, label);
+        assert_eq!(row.hint, hint);
+        assert_eq!(row.avatar, avatar);
+        assert_eq!(row.tag, tag, "Remove only for non-current users");
+        assert_eq!(row.action, "Change password");
+        assert_eq!(row.detail, id.strip_prefix("user:").unwrap());
+    }
+
+    fn assert_add_row(row: &Row) {
+        assert_eq!(row.kind, "user-add");
+        assert_eq!(row.id, "add-user");
+        assert_eq!(row.label, "Add a person");
+        assert_eq!(row.action, "Add a person");
+        assert_eq!(row.icon.as_str(), crate::icons::commands("plus"));
+        assert_eq!(row.tag, "");
+    }
+
+    #[test]
+    fn current_admin_and_additional_users_match_the_svelte_inventory() {
+        let rows = rows_for("alice");
+        let labels: Vec<(&str, &str)> = rows
+            .iter()
+            .map(|row| (row.kind.as_str(), row.label.as_str()))
+            .collect();
+        assert_eq!(
+            labels,
+            vec![
+                ("user", "Alice Adams"),
+                ("user", "Bob Brown"),
+                ("user", "Carol Clark"),
+                ("user", "dave"),
+                ("user-add", "Add a person"),
+            ],
+            "passwd order, current user marked you, service accounts filtered"
+        );
+        assert_user_row(
+            &rows[0],
+            "user:alice",
+            "Alice Adams",
+            "Administrator · alice · you",
+            "A",
+            "",
+        );
+        assert_user_row(
+            &rows[1],
+            "user:bob",
+            "Bob Brown",
+            "Administrator · bob",
+            "B",
+            "Remove",
+        );
+        assert_user_row(
+            &rows[2],
+            "user:carol",
+            "Carol Clark",
+            "Standard account · carol",
+            "C",
+            "Remove",
+        );
+        assert_user_row(
+            &rows[3],
+            "user:dave",
+            "dave",
+            "Standard account",
+            "D",
+            "Remove",
+        );
+        assert_add_row(&rows[4]);
+    }
+
+    #[test]
+    fn current_standard_account_matches_the_svelte_inventory() {
+        let rows = rows_for("carol");
+        assert_eq!(rows.len(), 5);
+        assert_user_row(
+            &rows[0],
+            "user:alice",
+            "Alice Adams",
+            "Administrator · alice",
+            "A",
+            "Remove",
+        );
+        assert_user_row(
+            &rows[1],
+            "user:bob",
+            "Bob Brown",
+            "Administrator · bob",
+            "B",
+            "Remove",
+        );
+        assert_user_row(
+            &rows[2],
+            "user:carol",
+            "Carol Clark",
+            "Standard account · carol · you",
+            "C",
+            "",
+        );
+        assert_user_row(
+            &rows[3],
+            "user:dave",
+            "dave",
+            "Standard account",
+            "D",
+            "Remove",
+        );
+        assert_add_row(&rows[4]);
+    }
+
+    #[test]
+    fn current_user_missing_from_passwd_is_appended_like_svelte() {
+        let rows = rows_for("parity");
+        assert_eq!(
+            rows.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
+            vec![
+                "user:alice",
+                "user:bob",
+                "user:carol",
+                "user:dave",
+                "user:parity",
+                "add-user",
+            ]
+        );
+        assert_user_row(
+            &rows[4],
+            "user:parity",
+            "parity",
+            "Standard account · you",
+            "P",
+            "",
+        );
+        assert_add_row(&rows[5]);
+
+        let admin_group = "wheel:x:998:alice,parity\n";
+        let rows = super::users_from(PASSWD, admin_group, "parity").blocks[0]
+            .rows
+            .clone();
+        assert_user_row(
+            &rows[4],
+            "user:parity",
+            "parity",
+            "Administrator · you",
+            "P",
+            "",
+        );
+    }
+
+    #[test]
+    fn avatar_shape_and_row_tokens_match_the_svelte_css() {
+        let spec = include_str!("../ui/spec.slint");
+        let avatar = spec
+            .split("component AvatarTile inherits Rectangle {")
+            .nth(1)
+            .expect("AvatarTile component")
+            .split("\n}\n")
+            .next()
+            .unwrap();
+        for token in [
+            "width: 40px;",
+            "height: 40px;",
+            "border-radius: 20px;",
+            "source: Theme.avatar;",
+            "color: #ffffff;",
+            "font-size: 16px;",
+        ] {
+            assert!(
+                avatar.contains(token),
+                "AvatarTile missing {token}: {avatar}"
+            );
+        }
+        // Users.svelte:158 `.row { gap:12px; padding:11px 16px }`; add row
+        // uses the same .row padding instead of the old user-add 12px block.
+        let user_start = spec
+            .split("if data.kind == \"user\": HorizontalLayout {")
+            .nth(1)
+            .unwrap();
+        let user = user_start
+            .split("if data.kind == \"user-add\"")
+            .next()
+            .unwrap();
+        for token in [
+            "padding-top: 11px;",
+            "padding-bottom: 11px;",
+            "padding-left: 16px;",
+            "padding-right: 16px;",
+            "spacing: 12px;",
+        ] {
+            assert!(user.contains(token), "user row missing {token}");
+        }
+        let add_start = spec
+            .split("if data.kind == \"user-add\": HorizontalLayout {")
+            .nth(1)
+            .unwrap();
+        let add = add_start.split("if root.editing-account").next().unwrap();
+        for token in [
+            "padding-top: 11px;",
+            "padding-bottom: 11px;",
+            "padding-left: 16px;",
+            "padding-right: 16px;",
+        ] {
+            assert!(add.contains(token), "add row missing {token}");
+        }
+        assert!(add.contains("text: data.label;"));
+        assert!(add.contains("icon: data.icon;"));
     }
 }
 
@@ -11704,6 +13322,11 @@ system default destination: Canon-TS6360a\n";
         );
         assert_eq!(rows[2].action, "Add");
         assert_eq!(rows[2].tag, "require-input");
+        assert!(rows[2].no_submit);
+        assert!(!rows[2].native_input);
+        assert!(!require_input_ready(&rows[2].tag, ""));
+        assert!(!require_input_ready(&rows[2].tag, "   "));
+        assert!(require_input_ready(&rows[2].tag, "192.168.1.20"));
         assert_eq!(rows[3].kind, "hint");
         assert_eq!(
             rows[3].label,
@@ -11812,6 +13435,8 @@ system default destination: Canon-TS6360a\n";
         assert_eq!(page.blocks[1].rows[0].kind, "leftbutton");
         assert_eq!(page.blocks[1].rows[0].id, "lock-now");
         assert_eq!(page.blocks[1].rows[0].action, "Lock now to preview");
+        assert_eq!(page.blocks[1].rows[0].label, "Lock now to preview");
+        assert_eq!(page.blocks[1].rows[0].tag, "regular");
         assert_eq!(page.blocks[1].rows[0].icon, crate::icons::commands("lock"));
 
         assert_eq!(page.blocks[2].kind, "bare");
@@ -11855,6 +13480,15 @@ system default destination: Canon-TS6360a\n";
         assert_eq!(rows[1].selected, 1);
         assert!(rows[2].checked);
         assert_eq!(colour_page.blocks[2].rows.len(), 1);
+
+        // Unexpected background mode values follow Svelte's === "image"
+        // guard: no Picture row and neither segment selected.
+        let mut unknown = lock_config();
+        unknown.background_mode = "solid".into();
+        let unknown_page = lock_from(&unknown, false, false);
+        let rows = &unknown_page.blocks[0].rows;
+        assert_eq!(rows[0].selected, -1);
+        assert!(rows.iter().all(|row| row.id != "lock-browse"));
 
         // Custom clock branch: the Clock seg and Show seconds are replaced
         // by the bound format input and its Reset button.
@@ -11999,6 +13633,8 @@ system default destination: Canon-TS6360a\n";
         assert_eq!(search_row.action, "Search");
         assert!(search_row.primary);
         assert!(search_row.enabled);
+        assert!(!search_row.no_submit);
+        assert!(search_row.native_input);
 
         assert_eq!(page.blocks[1].kind, "bare");
         let categories = &page.blocks[1].rows[0];
@@ -12015,6 +13651,7 @@ system default destination: Canon-TS6360a\n";
             ]
         );
         assert_eq!(categories.selected, -1);
+        assert_eq!(categories.tag, "buttons");
 
         assert_eq!(page.blocks[2].kind, "bare");
         let sources = &page.blocks[2].rows[0];
@@ -12025,6 +13662,7 @@ system default destination: Canon-TS6360a\n";
             ["All", "BOS repositories", "Flathub", "AUR"]
         );
         assert_eq!(sources.selected, 0);
+        assert_eq!(sources.tag, "buttons primary");
 
         assert_eq!(page.blocks[3].title, "Results");
         let results = &page.blocks[3].rows;
@@ -12056,22 +13694,30 @@ system default destination: Canon-TS6360a\n";
         );
 
         // Open Recommended apps details: Optional.svelte's Recommended group
-        // with its own hint and Install (primary) / Installed rows.
+        // with its own hint and Install (primary) / Installed rows, headed by
+        // the details summary in the same block.
         let opened = getapps_from(&search, &optional, true, false, Vec::new());
-        assert_eq!(opened.blocks.len(), 7);
-        assert_eq!(opened.blocks[5].title, "Recommended");
+        assert_eq!(opened.blocks.len(), 6);
+        let fold = &opened.blocks[4];
+        assert_eq!(fold.kind, "foldgroup");
+        assert_eq!(fold.title, "Recommended");
+        assert_eq!(fold.action, "Recommended apps");
+        assert_eq!(fold.value, "recommended-apps");
+        assert_eq!(fold.tag, "open");
         assert_eq!(
-            opened.blocks[5].hint,
+            fold.hint,
             "Popular extras that aren't installed by default."
         );
-        let rec = &opened.blocks[5].rows;
+        let rec = &fold.rows;
         assert_eq!(rec.len(), 2);
+        assert_eq!(rec[0].kind, "optional");
         assert_eq!(rec[0].id, "optional:breadcast");
         assert_eq!(rec[0].label, "Breadcast");
         assert_eq!(rec[0].hint, "A bread app that isn't installed by default.");
         assert_eq!(rec[0].action, "Install");
         assert!(rec[0].primary);
         assert!(rec[0].enabled);
+        assert_eq!(rec[0].tag, "plain");
         assert_eq!(rec[1].action, "Installed");
         assert!(!rec[1].enabled);
 
@@ -12095,7 +13741,7 @@ system default destination: Canon-TS6360a\n";
             .map(|block| block.title.as_str())
             .collect();
         assert!(!titles.contains(&"Results"));
-        assert!(!initial_page.blocks[0].rows[0].enabled);
+        assert!(initial_page.blocks[0].rows[0].enabled);
         let error_row = initial_page
             .blocks
             .iter()
@@ -12118,6 +13764,22 @@ system default destination: Canon-TS6360a\n";
         assert_eq!(results[0].id, "install:flathub:org.mozilla.firefox");
         forget_disclosure("recommended-apps");
         forget_disclosure("link-packages");
+    }
+
+    #[test]
+    fn getapps_search_action_ready_tracks_trimmed_typed_text() {
+        let blank = getapps_from(&AppSearch::default(), &[], true, false, Vec::new());
+        let row = &blank.blocks[0].rows[0];
+        assert_eq!(row.tag, "require-input");
+        assert!(
+            row.enabled,
+            "row stays enabled so the spec binding can gate live"
+        );
+        assert!(!require_input_ready(&row.tag, ""));
+        assert!(!require_input_ready(&row.tag, "   "));
+        assert!(require_input_ready(&row.tag, "fire"));
+        assert!(require_input_ready(&row.tag, "firefox"));
+        assert!(!require_input_ready(&row.tag, ""));
     }
 
     // Keybinds.svelte + KeyboardLayout.svelte + InputMethod.svelte (via
@@ -12173,9 +13835,9 @@ system default destination: Canon-TS6360a\n";
         assert_eq!(bindings[2].label, "Open breadhelp");
         assert_eq!(bindings[2].options, ["Super", "/"]);
         assert_eq!(bindings[3].label, "Options");
-        assert_eq!(bindings[4].kind, "input");
+        assert_eq!(bindings[4].kind, "leftbutton");
         assert_eq!(bindings[4].label, "Add bind");
-        assert_eq!(bindings[4].action, "Add");
+        assert_eq!(bindings[4].action, "Add bind");
 
         // Query and group filters hide non-matching binds and show the
         // svelte empty line inside the group.
@@ -12197,7 +13859,7 @@ system default destination: Canon-TS6360a\n";
             .any(|row| row.kind == "hint" && row.label == "No matching shortcuts."));
         assert!(bindings
             .iter()
-            .any(|row| row.kind == "input" && row.label == "Add bind"));
+            .any(|row| row.kind == "leftbutton" && row.label == "Add bind"));
 
         // Options disclosure adds the editing rows under the option summary.
         let opened = crate::shortcuts::blocks_from(&root, "", "", &|_| true);
@@ -12233,8 +13895,13 @@ system default destination: Canon-TS6360a\n";
         );
         assert_eq!(multi_blocks[1].rows[0].id, "shortcut-active");
         assert_eq!(multi_blocks[1].rows[0].label, "Active layout");
+        let remove_layout = &multi_blocks[4].rows[0];
+        assert_eq!(remove_layout.kind, "dangerbutton");
+        assert_eq!(remove_layout.label, "Remove layout");
+        assert_eq!(remove_layout.action, "Remove layout");
+        assert_eq!(remove_layout.tag, "confirm-explicit");
         let add_layout = &multi_blocks[5].rows[0];
-        assert_eq!(add_layout.kind, "input");
+        assert_eq!(add_layout.kind, "inline-input");
         assert_eq!(add_layout.placeholder, "new layout name");
         assert_eq!(add_layout.action, "Add layout");
 
@@ -12276,14 +13943,20 @@ system default destination: Canon-TS6360a\n";
             "Enable fcitx5 for this session"
         );
         assert_eq!(page.blocks[4].rows[0].hint, "fcitx5 is not running.");
+        assert_eq!(page.blocks[4].rows[1].kind, "leftbutton");
         assert_eq!(page.blocks[4].rows[1].label, "Open fcitx5 config");
+        assert_eq!(page.blocks[4].rows[1].action, "Open fcitx5 config");
         assert_eq!(
             page.blocks[5].hint,
             "fcitx5-im (group) plus GTK/Qt modules and a CJK table (fcitx5-chinese-addons)."
         );
         assert_eq!(page.blocks[5].rows[0].label, "fcitx5-im");
+        assert_eq!(page.blocks[5].rows[0].tag, "");
         assert_eq!(page.blocks[5].rows[1].label, "fcitx5-gtk (missing)");
+        assert_eq!(page.blocks[5].rows[1].tag, "missing");
+        assert_eq!(page.blocks[5].rows[2].kind, "leftbutton");
         assert_eq!(page.blocks[5].rows[2].label, "Install missing");
+        assert_eq!(page.blocks[5].rows[2].action, "Install missing");
         assert!(page.blocks[5].rows[2].primary);
     }
 }
@@ -12352,5 +14025,597 @@ mod link_tests {
         }
         assert!(linked.contains(&"bread"), "no link reaches bread");
         assert!(ids.contains("nightlight"), "nightlight is not a page");
+    }
+}
+
+#[cfg(test)]
+mod secure_boot_page_tests {
+    use super::*;
+    use crate::secureboot::SecureBootStatus;
+
+    fn status(state: &str) -> SecureBootStatus {
+        SecureBootStatus {
+            state: state.into(),
+            setup_mode: "false".into(),
+            secure_boot: "false".into(),
+            keys_present: "false".into(),
+            signed: "unknown".into(),
+            source: "live".into(),
+            hint_message: String::new(),
+            hint_command: String::new(),
+            offered_at: String::new(),
+            error: String::new(),
+            can_enable: matches!(state, "setup-mode" | "signing-failed"),
+        }
+    }
+
+    fn card(status: &SecureBootStatus) -> Block {
+        let page = firmware_page(&[], status);
+        assert_eq!(page.id, "firmware");
+        assert_eq!(
+            page.blocks.first().map(|block| block.title.as_str()),
+            Some("Device firmware")
+        );
+        page.blocks
+            .into_iter()
+            .find(|block| block.title == "Secure Boot")
+            .expect("Secure Boot card")
+    }
+
+    #[test]
+    fn firmware_page_has_secure_boot_card_and_state_text() {
+        for (state, needle) in [
+            ("enrolled", "signed and protected"),
+            ("off", "Secure Boot is off"),
+            ("setup-mode", "can be enrolled now"),
+            ("bios", "does not apply"),
+            ("signing-failed", "did not finish"),
+            ("unknown", "unknown"),
+        ] {
+            let block = card(&status(state));
+            let state_row = block
+                .rows
+                .iter()
+                .find(|row| row.id == "secureboot-state")
+                .expect("state row");
+            assert!(
+                state_row.label.contains(needle),
+                "{state}: {}",
+                state_row.label
+            );
+        }
+    }
+
+    #[test]
+    fn enable_button_is_disabled_per_state() {
+        for (state, enabled) in [
+            ("enrolled", false),
+            ("off", false),
+            ("setup-mode", true),
+            ("bios", false),
+            ("signing-failed", true),
+            ("unknown", false),
+        ] {
+            let block = card(&status(state));
+            let button = block
+                .rows
+                .iter()
+                .find(|row| row.id == "secureboot-enable")
+                .expect("enable button");
+            assert_eq!(button.action, "Enable Secure Boot");
+            assert_eq!(button.enabled, enabled, "{state} enablement");
+            assert!(!button.hint.is_empty(), "{state} hint");
+        }
+    }
+
+    #[test]
+    fn off_state_surfaces_helper_guidance_steps() {
+        let block = card(&status("off"));
+        let steps: Vec<&str> = block
+            .rows
+            .iter()
+            .filter(|row| row.id.starts_with("secureboot-step-"))
+            .map(|row| row.label.as_str())
+            .collect();
+        assert_eq!(steps.len(), crate::secureboot::OFF_GUIDANCE_STEPS.len());
+        assert!(steps
+            .iter()
+            .any(|step| step.contains("clear/erase the Secure Boot keys")));
+        assert!(steps
+            .iter()
+            .any(|step| step.contains("bos-secureboot-enable")));
+        assert!(steps.iter().any(|step| step.contains("Enabled")));
+    }
+
+    #[test]
+    fn hint_off_from_skipped_install_shows_off_message_and_disabled_button() {
+        let mut hint = status("off");
+        hint.source = "hint".into();
+        hint.hint_message =
+            "BOS installed with Secure Boot off because the firmware still has factory keys."
+                .into();
+        let block = card(&hint);
+        let state_row = block
+            .rows
+            .iter()
+            .find(|row| row.id == "secureboot-state")
+            .expect("state row");
+        assert!(state_row.label.contains("Secure Boot is off"));
+        assert!(state_row.label.contains("Setup Mode"));
+        let note = block
+            .rows
+            .iter()
+            .find(|row| row.id == "secureboot-hint")
+            .expect("hint note");
+        assert!(note.label.contains("factory keys"));
+        let button = block
+            .rows
+            .iter()
+            .find(|row| row.id == "secureboot-enable")
+            .expect("enable button");
+        assert!(!button.enabled);
+        assert!(block
+            .rows
+            .iter()
+            .any(|row| row.id.starts_with("secureboot-step-")));
+    }
+
+    #[test]
+    fn unknown_state_shows_probe_error_for_troubleshooting() {
+        let mut unknown = status("unknown");
+        unknown.error = "pkexec: No such file or directory".into();
+        let block = card(&unknown);
+        let detail = block
+            .rows
+            .iter()
+            .find(|row| row.id == "secureboot-error")
+            .expect("probe error row");
+        assert!(detail.label.contains("No such file or directory"));
+    }
+}
+
+#[cfg(test)]
+mod sharing_tests {
+    use super::{
+        sharing_ssh_step, sharing_with, ssh_plan, Page, Planned, Row, SharingState, SshStep,
+    };
+
+    fn state(
+        localsend_installed: bool,
+        phone_link_installed: bool,
+        ssh_installed: bool,
+        ssh_running: bool,
+    ) -> SharingState {
+        SharingState {
+            hostname: "hermes".into(),
+            ssh_installed,
+            ssh_running,
+            localsend_installed,
+            phone_link_installed,
+        }
+    }
+
+    fn row<'a>(page: &'a Page, block: &str, id: &str) -> &'a Row {
+        page.blocks
+            .iter()
+            .find(|entry| entry.title == block)
+            .and_then(|entry| entry.rows.iter().find(|row| row.id == id))
+            .unwrap_or_else(|| panic!("missing row {id} in {block}"))
+    }
+
+    #[test]
+    fn sharing_fixture_states_cover_row_inventory_tiles_and_controls() {
+        for localsend in [false, true] {
+            for phone in [false, true] {
+                for (ssh_installed, ssh_running) in [(true, true), (true, false), (false, false)] {
+                    let page =
+                        sharing_with(&state(localsend, phone, ssh_installed, ssh_running), false);
+                    assert_eq!(page.id, "sharing");
+                    assert_eq!(page.crumb, "Connect");
+                    assert_eq!(page.title, "Sharing");
+                    assert_eq!(
+                        page.blocks
+                            .iter()
+                            .map(|block| block.title.as_str())
+                            .collect::<Vec<_>>(),
+                        ["Nearby devices", "Remote login", "This computer"]
+                    );
+
+                    let nearby = &page.blocks[0];
+                    assert_eq!(
+                        nearby
+                            .rows
+                            .iter()
+                            .map(|row| row.id.as_str())
+                            .collect::<Vec<_>>(),
+                        ["receive-files", "phone-link"]
+                    );
+                    let receive = &nearby.rows[0];
+                    assert_eq!(receive.kind, "item");
+                    assert_eq!(receive.label, "Receive files");
+                    assert_eq!(receive.icon, crate::icons::commands("share"));
+                    assert!(!receive.icon.is_empty());
+                    assert_eq!(
+                        receive.hint,
+                        if localsend {
+                            "Phones and laptops on this network can send you files with LocalSend."
+                        } else {
+                            "LocalSend lets phones and laptops nearby send you files."
+                        }
+                    );
+                    assert_eq!(
+                        receive.action,
+                        if localsend { "Open" } else { "Get LocalSend" }
+                    );
+                    assert_eq!(receive.tag, if localsend { "" } else { "open:getapps" });
+
+                    let phone_row = &nearby.rows[1];
+                    assert_eq!(phone_row.kind, "item");
+                    assert_eq!(phone_row.label, "Phone link");
+                    assert_eq!(
+                        phone_row.hint,
+                        "Notifications, clipboard and files with your phone, through KDE Connect."
+                    );
+                    assert_eq!(phone_row.icon, crate::icons::commands("phone"));
+                    assert!(!phone_row.icon.is_empty());
+                    assert_eq!(phone_row.action, if phone { "Open" } else { "Install" });
+                    assert_eq!(phone_row.tag, "");
+
+                    let remote = &page.blocks[1];
+                    let remote_ids: Vec<&str> =
+                        remote.rows.iter().map(|row| row.id.as_str()).collect();
+                    assert_eq!(
+                        remote_ids,
+                        if ssh_installed {
+                            vec!["ssh", "firewall"]
+                        } else {
+                            vec!["ssh-missing", "firewall"]
+                        }
+                    );
+                    if ssh_installed {
+                        let ssh = &remote.rows[0];
+                        assert_eq!(ssh.kind, "toggle");
+                        assert_eq!(ssh.label, "Remote login (SSH)");
+                        assert_eq!(
+                            ssh.hint,
+                            "Lets you open a terminal on this computer from another one. Asks for your password."
+                        );
+                        assert_eq!(ssh.checked, ssh_running);
+                        assert_eq!(ssh.icon, "");
+                        assert_eq!(ssh.action, "");
+                    } else {
+                        let missing = &remote.rows[0];
+                        assert_eq!(missing.kind, "hint");
+                        assert_eq!(
+                            missing.label,
+                            "The SSH server isn't installed, so this computer can't be reached remotely."
+                        );
+                        assert_eq!(missing.icon, "");
+                    }
+
+                    let firewall = row(&page, "Remote login", "firewall");
+                    assert_eq!(firewall.kind, "item");
+                    assert_eq!(firewall.label, "Firewall");
+                    assert_eq!(firewall.hint, "Choose what can connect in.");
+                    assert_eq!(firewall.icon, crate::icons::commands("shield"));
+                    assert!(!firewall.icon.is_empty());
+                    assert_eq!(firewall.action, "open:privacy");
+                    assert_eq!(firewall.tag, "open:privacy");
+
+                    let this = &page.blocks[2];
+                    assert_eq!(this.rows.len(), 1);
+                    let host = &this.rows[0];
+                    assert_eq!(host.kind, "input");
+                    assert_eq!(host.id, "hostname");
+                    assert_eq!(host.label, "Name on the network");
+                    assert_eq!(
+                        host.hint,
+                        "Others see it as hermes.local. Needs your password."
+                    );
+                    assert_eq!(host.value, "hermes");
+                    assert_eq!(host.action, "Rename");
+                    assert_eq!(host.amount, 150.0);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn sharing_tiles_use_three_distinct_real_glyphs_and_ssh_stays_tileless() {
+        let page = sharing_with(&state(true, true, true, true), false);
+        let receive = row(&page, "Nearby devices", "receive-files");
+        let phone = row(&page, "Nearby devices", "phone-link");
+        let firewall = row(&page, "Remote login", "firewall");
+        let ssh = row(&page, "Remote login", "ssh");
+        assert_eq!(receive.icon, crate::icons::SHARE);
+        assert_eq!(phone.icon, crate::extra_icons::PHONE);
+        assert_eq!(firewall.icon, crate::icons::SHIELD);
+        assert_ne!(receive.icon, phone.icon);
+        assert_ne!(phone.icon, firewall.icon);
+        assert_eq!(ssh.kind, "toggle");
+        assert_eq!(ssh.icon, "");
+    }
+
+    #[test]
+    fn ssh_state_machine_matches_svelte_confirmation_and_tauri_plans() {
+        // Sharing.svelte lines 30-35: enabling asks ConfirmHost first,
+        // disabling runs immediately; set_remote_login runs pkexec systemctl
+        // <enable|disable> --now sshd.service.
+        assert_eq!(sharing_ssh_step("ssh", "toggle", false), SshStep::Prompt);
+        assert_eq!(
+            sharing_ssh_step("ssh", "toggle", true),
+            SshStep::Run(Planned {
+                program: "pkexec",
+                args: vec![
+                    "systemctl".into(),
+                    "disable".into(),
+                    "--now".into(),
+                    "sshd.service".into(),
+                ],
+            })
+        );
+        assert_eq!(
+            sharing_ssh_step("ssh-confirm", "action", false),
+            SshStep::Run(Planned {
+                program: "pkexec",
+                args: vec![
+                    "systemctl".into(),
+                    "enable".into(),
+                    "--now".into(),
+                    "sshd.service".into(),
+                ],
+            })
+        );
+        assert_eq!(
+            sharing_ssh_step("ssh-confirm", "action2", false),
+            SshStep::CancelPrompt
+        );
+        assert_eq!(
+            sharing_ssh_step("firewall", "action", false),
+            SshStep::Ignore
+        );
+        assert_eq!(
+            ssh_plan(true),
+            Planned {
+                program: "pkexec",
+                args: vec![
+                    "systemctl".into(),
+                    "enable".into(),
+                    "--now".into(),
+                    "sshd.service".into(),
+                ],
+            }
+        );
+    }
+
+    #[test]
+    fn ssh_unknown_probe_is_off_and_missing_sshd_has_no_control() {
+        // get_sharing_status maps a failed is-active probe to false, so an
+        // unknown query renders the same unchecked toggle as stopped.
+        let off = sharing_with(&state(true, true, true, false), false);
+        let unknown = sharing_with(&state(true, true, true, false), false);
+        assert!(!row(&off, "Remote login", "ssh").checked);
+        assert!(!row(&unknown, "Remote login", "ssh").checked);
+        assert_eq!(row(&off, "Remote login", "ssh").kind, "toggle");
+        assert_eq!(row(&unknown, "Remote login", "ssh").kind, "toggle");
+        // sshd not found: hint row, no toggle at all.
+        let missing = sharing_with(&state(true, true, false, false), false);
+        assert_eq!(missing.blocks[1].rows[0].id, "ssh-missing");
+        assert_eq!(missing.blocks[1].rows[0].kind, "hint");
+    }
+
+    #[test]
+    fn ssh_confirmation_prompt_matches_confirm_action() {
+        let page = sharing_with(&state(false, false, true, false), true);
+        assert_eq!(
+            page.blocks
+                .iter()
+                .map(|block| block.title.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "Nearby devices",
+                "Remote login",
+                "Enable remote login?",
+                "This computer"
+            ]
+        );
+        let prompt = &page.blocks[2].rows[0];
+        assert_eq!(prompt.kind, "line");
+        assert_eq!(prompt.id, "ssh-confirm");
+        assert_eq!(
+            prompt.label,
+            "Other computers can try to log in to this computer using SSH. Firewall rules still apply."
+        );
+        assert_eq!(prompt.action, "Enable");
+        assert_eq!(prompt.value, "Cancel");
+        // No prompt when SSH is already running.
+        let running = sharing_with(&state(false, false, true, true), true);
+        assert_eq!(running.blocks.len(), 3);
+    }
+
+    #[test]
+    fn copy_matches_svelte_sharing_source_with_anchors() {
+        let svelte = include_str!("../../frontend/src/lib/views/Sharing.svelte");
+        let confirm_host = include_str!("../../frontend/src/lib/components/ConfirmHost.svelte");
+        let page = sharing_with(&state(false, false, true, true), false);
+        let receive = row(&page, "Nearby devices", "receive-files");
+        let phone = row(&page, "Nearby devices", "phone-link");
+        let ssh = row(&page, "Remote login", "ssh");
+        let firewall = row(&page, "Remote login", "firewall");
+        let host = row(&page, "This computer", "hostname");
+
+        // (anchor, expected copy, actual Slint value)
+        let table: Vec<(&str, &str, String)> = vec![
+            (
+                "Sharing.svelte:38 ViewScaffold title",
+                "Sharing",
+                page.title.clone(),
+            ),
+            (
+                "Sharing.svelte:38 ViewScaffold lede",
+                "Let nearby devices send you things, or reach this computer.",
+                page.lede.clone(),
+            ),
+            (
+                "Sharing.svelte:40 Group title",
+                "Nearby devices",
+                page.blocks[0].title.clone(),
+            ),
+            (
+                "Sharing.svelte:41 Row label",
+                "Receive files",
+                receive.label.clone(),
+            ),
+            (
+                "Sharing.svelte:41 hint (not installed)",
+                "LocalSend lets phones and laptops nearby send you files.",
+                receive.hint.clone(),
+            ),
+            (
+                "Sharing.svelte:42 button (not installed)",
+                "Get LocalSend",
+                receive.action.clone(),
+            ),
+            (
+                "Sharing.svelte:44 Row label",
+                "Phone link",
+                phone.label.clone(),
+            ),
+            (
+                "Sharing.svelte:44 Row hint",
+                "Notifications, clipboard and files with your phone, through KDE Connect.",
+                phone.hint.clone(),
+            ),
+            (
+                "Sharing.svelte:46 button (not installed)",
+                "Install",
+                phone.action.clone(),
+            ),
+            (
+                "Sharing.svelte:49 Group title",
+                "Remote login",
+                page.blocks[1].title.clone(),
+            ),
+            (
+                "Sharing.svelte:50 SwitchField label",
+                "Remote login (SSH)",
+                ssh.label.clone(),
+            ),
+            (
+                "Sharing.svelte:50 SwitchField hint",
+                "Lets you open a terminal on this computer from another one. Asks for your password.",
+                ssh.hint.clone(),
+            ),
+            (
+                "Sharing.svelte:50 missing SSH server text",
+                "The SSH server isn't installed, so this computer can't be reached remotely.",
+                "The SSH server isn't installed, so this computer can't be reached remotely."
+                    .to_string(),
+            ),
+            (
+                "Sharing.svelte:51 Row label",
+                "Firewall",
+                firewall.label.clone(),
+            ),
+            (
+                "Sharing.svelte:51 Row hint",
+                "Choose what can connect in.",
+                firewall.hint.clone(),
+            ),
+            (
+                "Sharing.svelte:51 button",
+                "Open",
+                "Open".to_string(),
+            ),
+            (
+                "Sharing.svelte:53 Group title",
+                "This computer",
+                page.blocks[2].title.clone(),
+            ),
+            (
+                "Sharing.svelte:54 Row label",
+                "Name on the network",
+                host.label.clone(),
+            ),
+            (
+                "Sharing.svelte:56 button",
+                "Rename",
+                host.action.clone(),
+            ),
+            (
+                "Sharing.svelte:32 confirm title",
+                "Enable remote login?",
+                "Enable remote login?".to_string(),
+            ),
+            (
+                "Sharing.svelte:32 confirm message",
+                "Other computers can try to log in to this computer using SSH. Firewall rules still apply.",
+                row(&sharing_with(&state(false, false, true, false), true), "Enable remote login?", "ssh-confirm")
+                    .label
+                    .clone(),
+            ),
+            (
+                "Sharing.svelte:32 confirm label",
+                "Enable",
+                row(&sharing_with(&state(false, false, true, false), true), "Enable remote login?", "ssh-confirm")
+                    .action
+                    .clone(),
+            ),
+        ];
+        for (anchor, expected, actual) in &table {
+            assert_eq!(actual, expected, "{anchor}");
+            assert!(
+                svelte.contains(expected) || confirm_host.contains(expected),
+                "{anchor}: expected copy is not present in Svelte source"
+            );
+        }
+
+        // Installed LocalSend branch copy.
+        let installed = sharing_with(&state(true, true, true, true), false);
+        let receive = row(&installed, "Nearby devices", "receive-files");
+        assert_eq!(
+            receive.hint,
+            "Phones and laptops on this network can send you files with LocalSend."
+        );
+        assert!(svelte
+            .contains("Phones and laptops on this network can send you files with LocalSend."));
+        assert_eq!(receive.action, "Open");
+        assert_eq!(
+            row(&installed, "Nearby devices", "phone-link").action,
+            "Open"
+        );
+
+        // Dynamic hostname hint template (`status.hostname` -> hermes).
+        assert!(svelte.contains("Others see it as ${status.hostname}.local. Needs your password."));
+        assert_eq!(
+            host.hint,
+            "Others see it as hermes.local. Needs your password."
+        );
+
+        // ConfirmHost default cancel label.
+        assert!(confirm_host.contains("Cancel"));
+
+        // Group titles render uppercase via spec_blocks, like Group.svelte CSS.
+        let rendered = super::spec_blocks(page.blocks.clone());
+        assert_eq!(rendered[0].title.as_str(), "NEARBY DEVICES");
+        assert_eq!(rendered[1].title.as_str(), "REMOTE LOGIN");
+        assert_eq!(rendered[2].title.as_str(), "THIS COMPUTER");
+    }
+
+    #[test]
+    fn hostname_validation_matches_tauri_set_hostname() {
+        // Mirrors src/src/commands/about.rs tests.
+        assert!(crate::data::valid_hostname("bos"));
+        assert!(crate::data::valid_hostname("bos.local"));
+        assert!(crate::data::valid_hostname("a1-b"));
+        assert!(crate::data::valid_hostname("1host"));
+        assert!(!crate::data::valid_hostname(""));
+        assert!(!crate::data::valid_hostname("-bos"));
+        assert!(!crate::data::valid_hostname("bos-"));
+        assert!(!crate::data::valid_hostname("-foo.bar"));
+        assert!(!crate::data::valid_hostname("foo_bar"));
+        assert!(!crate::data::valid_hostname("bos\n-set-hostname evil"));
+        assert!(!crate::data::valid_hostname("--help"));
+        assert!(!crate::data::valid_hostname(&"a".repeat(65)));
     }
 }

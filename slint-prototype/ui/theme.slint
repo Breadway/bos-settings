@@ -14,6 +14,10 @@ export global Theme {
     in-out property <color> faint: #5d636a;
     in-out property <color> accent: #ce9c65;
     in-out property <color> on-accent: #11111b;
+    // 40px gradient circle generated from the live accent in main.rs
+    // (Users.svelte:164 .av); the software renderer cannot round a
+    // linear-gradient Rectangle, so the circle mask is baked into an Image.
+    in-out property <image> avatar: @image-url("../../src/icons/128x128.png");
     in-out property <color> red: #e0736a;
     in-out property <color> line: #e9ecef14;
     in-out property <color> accent-soft: #ce9c652e;
@@ -68,6 +72,7 @@ export component Lede inherits Text {
 
 export component GroupBox inherits Rectangle {
     in property <string> title;
+    in property <bool> literal: false;
     in property <string> hint: "";
     // Set when settings search navigated to this section: the accent
     // border marks the destination the user asked for (BSET-137).
@@ -89,7 +94,7 @@ export component GroupBox inherits Rectangle {
             color: Theme.muted;
             font-size: 11px;
             font-weight: 500;
-            letter-spacing: 1.1px;
+            letter-spacing: root.literal ? 0px : 1.1px;
             horizontal-alignment: left;
         }
         if root.hint != "": Rectangle { height: 2px; }
@@ -101,7 +106,7 @@ export component GroupBox inherits Rectangle {
             wrap: word-wrap;
             horizontal-alignment: left;
         }
-        Rectangle { height: 5px; }
+        Rectangle { height: root.hint != "" ? 13px : 5px; }
         @children
     }
 }

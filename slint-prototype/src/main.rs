@@ -34,9 +34,11 @@ mod pagedata;
 mod power_settings;
 mod prefs;
 mod search;
+mod secureboot;
 mod service;
 mod shortcuts;
 mod sound;
+mod startup;
 mod theme;
 mod updates;
 mod users;
@@ -227,6 +229,7 @@ fn main() -> anyhow::Result<()> {
         let action = id.to_string();
         let weak = window.as_weak();
         std::thread::spawn(move || {
+            let mut navigate: Option<String> = None;
             let result = match action.as_str() {
                 "wifi" => {
                     let on = data::load_home().wifi_on;
@@ -241,18 +244,26 @@ fn main() -> anyhow::Result<()> {
                     cfg.enabled = !cfg.enabled;
                     crate::nightlight::save(&cfg)
                 }
-                "dnd" => crate::notifications::toggle("dnd"),
+                "dnd" => data::toggle_dnd(),
                 "power" => {
                     let home = data::load_home();
                     if home.automatic_power {
                         Err("Automatic power mode is on".into())
+                    } else if home.power_profiles.is_empty() {
+                        // Home.svelte opens Power when TLP profiles can be set
+                        // up instead of cycling an empty list.
+                        navigate = Some("power".into());
+                        Ok(())
                     } else {
-                        let profiles = ["power-saver", "balanced", "performance"];
-                        let index = profiles
+                        let index = home
+                            .power_profiles
                             .iter()
-                            .position(|profile| *profile == home.power_mode)
-                            .unwrap_or(1);
-                        data::set_power_mode(profiles[(index + 1) % profiles.len()])
+                            .position(|profile| profile == &home.power_mode);
+                        let next_index = match index {
+                            Some(index) => (index + 1) % home.power_profiles.len(),
+                            None => 0,
+                        };
+                        data::set_power_mode(&home.power_profiles[next_index])
                     }
                 }
                 "plane" => {
@@ -266,6 +277,10 @@ fn main() -> anyhow::Result<()> {
                 let Some(window) = weak.upgrade() else {
                     return;
                 };
+                if let Some(page) = navigate {
+                    window.set_page(page.into());
+                    return;
+                }
                 apply_home(&window, &home);
                 if let Err(error) = result {
                     window.set_home_status(format!("Could not apply that change: {error}").into());
@@ -866,6 +881,7 @@ fn operation_stage(page: &str, id: &str) -> Option<&'static str> {
                     | "update-without-snapshot"
                     | "firmware-check"
                     | "firmware-install"
+                    | "secureboot-enable"
                     | "channel"
                     | "channel-update"
             );
@@ -1084,6 +1100,7 @@ fn apply_palette(window: &AppWindow) {
     theme.set_accent(theme::solid(palette.accent));
     theme.set_on_accent(theme::solid(palette.on_accent));
     theme.set_red(theme::solid(palette.red));
+    theme.set_avatar(theme::avatar_image(palette.accent));
     theme.set_line(theme::with_alpha(palette.fg, 0.08));
     // app.css: color-mix(in oklab, accent 18%, transparent). Keep it
     // translucent so it picks up each surface it sits on (page, sidebar,
@@ -1353,79 +1370,30 @@ fn apply_home(window: &AppWindow, home: &data::Home) {
     window.set_account_host(home.hostname.clone().into());
     window.set_greeting(home.greeting.clone().into());
     window.set_lede(home.lede.clone().into());
-    let night_detail = if home.night_installed {
-        if home.night_on {
-            "On"
-        } else {
-            "Off"
-        }
-    } else {
-        "Not installed"
-    };
-    let power_detail = if home.automatic_power {
-        format!("{} · Auto", home.power_mode_detail)
-    } else {
-        home.power_mode_detail.clone()
-    };
-    let plane_detail = if home.airplane_available {
-        if home.airplane_on {
-            "Radios off"
-        } else {
-            "Off"
-        }
-    } else {
-        "No radios found"
-    };
-    let tiles = vec![
-        tile("wifi", "Wi-Fi", &home.wifi_detail, "wifi", home.wifi_on),
-        tile(
-            "bluetooth",
-            "Bluetooth",
-            &home.bluetooth_detail,
-            "bluetooth",
-            home.bluetooth_on,
-        ),
-        tile_enabled(
-            "night",
-            "Night light",
-            night_detail,
-            "moon",
-            home.night_on,
-            home.night_installed,
-        ),
-        tile(
-            "dnd",
-            "Do not disturb",
-            &home.dnd_detail,
-            "bell",
-            home.dnd_on,
-        ),
-        tile_enabled(
-            "power",
-            "Power mode",
-            &power_detail,
-            "zap",
-            false,
-            !home.power_mode.is_empty() && !home.automatic_power,
-        ),
-        tile_enabled(
-            "plane",
-            "Airplane mode",
-            plane_detail,
-            "plane",
-            home.airplane_on,
-            home.airplane_available,
-        ),
-    ];
+    let tiles: Vec<QuickTile> = home
+        .tiles
+        .iter()
+        .map(|tile| QuickTile {
+            id: tile.id.into(),
+            title: tile.title.clone().into(),
+            detail: tile.detail.clone().into(),
+            icon: icons::commands(tile.glyph).into(),
+            on: tile.on,
+            enabled: tile.enabled,
+        })
+        .collect();
     window.set_tiles(slint::ModelRc::new(slint::VecModel::from(tiles)));
     let attention = vec![
         AttentionRow {
             label: match home.cache_bytes {
-                Some(bytes) => format!("{:.1} GiB in caches and Trash", bytes as f64 / 1024_f64.powi(3)),
+                Some(bytes) => {
+                    format!("{:.1} GiB in caches and Trash", bytes as f64 / 1024_f64.powi(3))
+                }
                 None => "Review disk space".into(),
             }
             .into(),
-            hint: "Package cleanup keeps the newest versions. Review totals before deleting.".into(),
+            hint: "Package cleanup keeps the newest versions. Review totals before deleting."
+                .into(),
             action: "Manage".into(),
             destination: "storage".into(),
             primary: false,
@@ -1436,7 +1404,11 @@ fn apply_home(window: &AppWindow, home: &data::Home) {
             } else {
                 "No package updates found".into()
             },
-            hint: "System packages, bread apps and firmware.".into(),
+            hint: if home.update_error {
+                "Some update checks failed. Open Updates for details.".into()
+            } else {
+                "System packages, bread apps and firmware.".into()
+            },
             action: "Review".into(),
             destination: "updates".into(),
             primary: true,
@@ -1447,67 +1419,54 @@ fn apply_home(window: &AppWindow, home: &data::Home) {
             } else {
                 "Set up a file backup".into()
             },
-            hint: "System snapshots protect the system. A separate backup protects your personal files.".into(),
-            action: if home.backup_ready { "Review".into() } else { "Set up".into() },
+            hint: "System snapshots protect the system. A separate backup protects your personal files."
+                .into(),
+            action: if home.backup_ready {
+                "Review".into()
+            } else {
+                "Set up".into()
+            },
             destination: "restore".into(),
             primary: false,
         },
     ];
     window.set_attention(slint::ModelRc::new(slint::VecModel::from(attention)));
-    window.set_battery_label(home.battery_percent.clone().into());
-    window.set_battery_arc(battery_arc(home.battery_fraction).into());
-    window.set_battery_detail(home.battery_detail.clone().into());
-    window.set_storage_detail(home.storage_detail.clone().into());
-    window.set_storage_used(home.storage_used);
-    let mut status = home.notes.join(" ");
-    if !home.connected.is_empty() {
-        if !status.is_empty() {
-            status.push(' ');
-        }
-        status.push_str(&format!("Connected: {}.", home.connected));
-    }
-    window.set_home_status(status.into());
+    window.set_summaries(slint::ModelRc::new(slint::VecModel::from(summary_models(
+        &home.summaries,
+    ))));
+    window.set_home_status(home.notes.join(" ").into());
 }
 
-/// SVG arc for the battery ring: a path in a 48-unit box, starting at twelve
-/// o'clock and sweeping clockwise for `fraction` of a turn.
-fn battery_arc(fraction: f32) -> String {
-    let fraction = fraction.clamp(0.0, 1.0);
-    if fraction <= 0.0 {
-        return String::new();
-    }
-    if fraction >= 0.999 {
-        // A single arc with identical endpoints draws nothing, so a full ring
-        // is two half arcs.
-        return "M 24 0 A 24 24 0 1 1 24 48 A 24 24 0 1 1 24 0".into();
-    }
-    let angle = (-90.0 + 360.0 * fraction).to_radians();
-    let x = 24.0 + 24.0 * angle.cos();
-    let y = 24.0 + 24.0 * angle.sin();
-    let large = if fraction > 0.5 { 1 } else { 0 };
-    format!("M 24 0 A 24 24 0 {large} 1 {x:.3} {y:.3}")
-}
-
-fn tile(id: &str, title: &str, detail: &str, glyph: &str, on: bool) -> QuickTile {
-    tile_enabled(id, title, detail, glyph, on, true)
-}
-
-fn tile_enabled(
-    id: &str,
-    title: &str,
-    detail: &str,
-    glyph: &str,
-    on: bool,
-    enabled: bool,
-) -> QuickTile {
-    QuickTile {
-        id: id.into(),
-        title: title.into(),
-        detail: detail.into(),
-        icon: icons::commands(glyph).into(),
-        on,
-        enabled,
-    }
+fn summary_models(summaries: &[data::Summary]) -> Vec<HomeSummary> {
+    summaries
+        .iter()
+        .map(|summary| match summary {
+            data::Summary::Battery { label, detail } => HomeSummary {
+                kind: "battery".into(),
+                title: "Battery".into(),
+                detail: detail.clone().into(),
+                label: label.clone().into(),
+                fraction: 0.0,
+                icon: "".into(),
+            },
+            data::Summary::Device { name, detail } => HomeSummary {
+                kind: "device".into(),
+                title: name.clone().into(),
+                detail: detail.clone().into(),
+                label: "".into(),
+                fraction: 0.0,
+                icon: icons::commands("bluetooth").into(),
+            },
+            data::Summary::Storage { detail, fraction } => HomeSummary {
+                kind: "storage".into(),
+                title: "Storage".into(),
+                detail: detail.clone().into(),
+                label: "".into(),
+                fraction: *fraction,
+                icon: "".into(),
+            },
+        })
+        .collect()
 }
 
 fn apply_appearance(window: &AppWindow, appearance: &data::Appearance) {

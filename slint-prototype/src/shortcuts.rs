@@ -182,6 +182,10 @@ fn combo_labels(mods: &[String], key: &str) -> Vec<String> {
         .collect()
 }
 
+fn combo_text(mods: &[String], key: &str) -> String {
+    combo_labels(mods, key).join(" + ")
+}
+
 fn signature(bind: &Value, path: &str, position: usize) -> String {
     let mut hash = DefaultHasher::new();
     bind.to_string().hash(&mut hash);
@@ -353,11 +357,13 @@ pub fn action(id: &str, action: &str) -> Result<(), String> {
         }
         return Ok(());
     }
-    if id == "shortcut-cancel-conflict" && action == "action" {
+    if (id == "shortcut-cancel-conflict" && action == "action")
+        || (id == "shortcut-replace" && action == "action2")
+    {
         *CONFLICT.lock().unwrap() = None;
         return Ok(());
     }
-    if id == "shortcut-replace" && action == "confirmed" {
+    if id == "shortcut-replace" && matches!(action, "confirmed" | "action") {
         let conflict = CONFLICT
             .lock()
             .unwrap()
@@ -423,32 +429,44 @@ pub fn action(id: &str, action: &str) -> Result<(), String> {
             root["active_layout"] = json!(layouts(&root).first().cloned().unwrap_or_default());
         }
     } else if let Some(list) = id.strip_prefix("shortcut-add:") {
-        let text = action
-            .strip_prefix("input:")
-            .ok_or("Enter Label | KEY | command")?;
-        let mut fields = text.splitn(3, '|').map(str::trim);
-        let name = fields
-            .next()
-            .filter(|name| !name.is_empty())
-            .ok_or("Enter a label")?;
-        let keys = fields.next().ok_or("Enter a key or combination")?;
-        let command = fields
-            .next()
-            .filter(|command| !command.is_empty())
-            .ok_or("Enter a command")?;
-        let (key, mods) = parse_keys(keys)?;
         if !groups(&root).iter().any(|(path, _)| path == list) {
             return Err("Unknown shortcut list".into());
         }
-        let new_id = format!("{list}/new");
-        if let Some((_, label)) = combo(&root, &new_id, key, &mods) {
-            return Err(format!("That key combination is already used by {label}."));
+        if action == "action" {
+            if root.pointer(list).is_none() {
+                root[&list[1..]] = json!([]);
+            }
+            root.pointer_mut(list)
+                .and_then(Value::as_array_mut)
+                .ok_or("Invalid shortcut list")?
+                .push(json!({ "action": "exec" }));
+        } else {
+            let text = action
+                .strip_prefix("input:")
+                .ok_or("Enter Label | KEY | command")?;
+            let mut fields = text.splitn(3, '|').map(str::trim);
+            let name = fields
+                .next()
+                .filter(|name| !name.is_empty())
+                .ok_or("Enter a label")?;
+            let keys = fields.next().ok_or("Enter a key or combination")?;
+            let command = fields
+                .next()
+                .filter(|command| !command.is_empty())
+                .ok_or("Enter a command")?;
+            let (key, mods) = parse_keys(keys)?;
+            let new_id = format!("{list}/new");
+            if let Some((_, label)) = combo(&root, &new_id, key, &mods) {
+                return Err(format!("That key combination is already used by {label}."));
+            }
+            if root.pointer(list).is_none() {
+                root[&list[1..]] = json!([]);
+            }
+            root.pointer_mut(list)
+                .and_then(Value::as_array_mut)
+                .ok_or("Invalid shortcut list")?
+                .push(json!({ "action":"exec", "label":name, "key":key, "mods":mods, "category":"apps", "command":command }));
         }
-        if root.pointer(list).is_none() {
-            root[&list[1..]] = json!([]);
-        }
-        root.pointer_mut(list).and_then(Value::as_array_mut).ok_or("Invalid shortcut list")?
-            .push(json!({ "action":"exec", "label":name, "key":key, "mods":mods, "category":"apps", "command":command }));
     } else if let Some(signature) = id
         .strip_prefix("shortcut-key:")
         .filter(|_| action == "confirmed")
@@ -1052,29 +1070,30 @@ pub(crate) fn blocks_from(
             ..button("shortcut-category", "Group", "")
         },
     ]);
-    if let Some(conflict) = CONFLICT.lock().unwrap().as_ref() {
-        find.rows.extend([
-            Row {
-                kind: "line".into(),
-                tag: "confirm-explicit".into(),
-                detail: format!(
-                    "Replace the shortcut for {}? The existing binding will be removed.",
-                    conflict.label
-                ),
-                ..button(
-                    "shortcut-replace",
-                    &format!("{} is already used by {}", conflict.key, conflict.label),
-                    "Replace shortcut",
-                )
-            },
-            button(
-                "shortcut-cancel-conflict",
-                "Leave shortcuts unchanged",
-                "Cancel",
-            ),
-        ]);
-    }
+    let conflict_row = CONFLICT.lock().unwrap().as_ref().map(|conflict| Row {
+        kind: "conflict".into(),
+        id: "shortcut-replace".into(),
+        label: format!(
+            "{} is already used by {}. Replacing it removes that shortcut.",
+            combo_text(&conflict.mods, &conflict.key),
+            conflict.label
+        ),
+        action: "Replace".into(),
+        value: "Cancel".into(),
+        detail: format!(
+            "Replace the shortcut for {}? The existing binding will be removed.",
+            conflict.label
+        ),
+        ..Row::default()
+    });
     let mut result = vec![find];
+    if let Some(row) = conflict_row {
+        result.push(Block {
+            kind: "bare".into(),
+            rows: vec![row],
+            ..Block::default()
+        });
+    }
     let is_multi = multi(root);
     let mut defaults = group(if is_multi { "Layout" } else { "Defaults" });
     defaults.hint = "Click a shortcut, then press the keys you want.".into();
@@ -1110,14 +1129,14 @@ pub(crate) fn blocks_from(
         let mut group = group(&name);
         if let Some(layout) = name.strip_prefix("Layout: ") {
             group.rows.push(Row {
-                kind: "line".into(),
+                kind: "dangerbutton".into(),
+                id: format!("shortcut-layout-remove:{layout}"),
+                label: "Remove layout".into(),
+                action: "Remove layout".into(),
                 tag: "confirm-explicit".into(),
-                detail: format!("Remove layout {layout} and all its shortcuts?"),
-                ..button(
-                    &format!("shortcut-layout-remove:{layout}"),
-                    "Named layout",
-                    "Remove",
-                )
+                detail: "Deletes every bind defined under this layout. This can't be undone here."
+                    .into(),
+                ..Row::default()
             });
         }
         let mut matched = 0;
@@ -1187,21 +1206,60 @@ pub(crate) fn blocks_from(
             group.rows.push(row("hint", "No matching shortcuts."));
         }
         group.rows.push(Row {
-            kind: "input".into(),
-            placeholder: "Label | SUPER E | command".into(),
-            hint: "Label | SUPER E | command".into(),
-            ..button(&format!("shortcut-add:{list}"), "Add bind", "Add")
+            kind: "leftbutton".into(),
+            id: format!("shortcut-add:{list}"),
+            label: "Add bind".into(),
+            action: "Add bind".into(),
+            tag: "solid".into(),
+            ..Row::default()
         });
         result.push(group);
     }
     if is_multi {
         let mut add_layout = group("Add layout");
         add_layout.rows.push(Row {
-            kind: "input".into(),
+            kind: "inline-input".into(),
+            id: "shortcut-layout-add".into(),
+            label: "Add layout".into(),
             placeholder: "new layout name".into(),
-            ..button("shortcut-layout-add", "New layout name", "Add layout")
+            action: "Add layout".into(),
+            primary: true,
+            ..Row::default()
         });
         result.push(add_layout);
     }
     result
+}
+
+#[cfg(test)]
+#[test]
+fn conflict_banner_matches_the_svelte_copy_and_buttons() {
+    *CONFLICT.lock().unwrap() = Some(Conflict {
+        target: "/bindings/1".into(),
+        other: "/bindings/0".into(),
+        key: "B".into(),
+        mods: vec!["SUPER".into(), "SHIFT".into()],
+        label: "Open breadbug".into(),
+    });
+    let root = json!({
+        "default_mods": ["SUPER"],
+        "bindings": [
+            {"label": "Open breadbug", "action": "exec", "command": "breadbug", "key": "B", "mods": ["SUPER", "SHIFT"]},
+            {"label": "Other", "action": "exec", "command": "other", "key": "B", "mods": ["SUPER", "SHIFT"]}
+        ]
+    });
+    let blocks = blocks_from(&root, "", "", &|_| false);
+    *CONFLICT.lock().unwrap() = None;
+    assert_eq!(blocks[0].title, "Find a shortcut");
+    assert_eq!(blocks[1].kind, "bare");
+    let row = &blocks[1].rows[0];
+    assert_eq!(row.kind, "conflict");
+    assert_eq!(row.id, "shortcut-replace");
+    assert_eq!(
+        row.label,
+        "Super + Shift + B is already used by Open breadbug. Replacing it removes that shortcut."
+    );
+    assert_eq!(row.action, "Replace");
+    assert_eq!(row.value, "Cancel");
+    assert_eq!(blocks[2].title, "Defaults");
 }
