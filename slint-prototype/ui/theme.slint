@@ -172,7 +172,15 @@ export component PillButton inherits Rectangle {
     opacity: enabled ? 1 : 0.5;
     height: root.multiline ? 50px : (small ? 28px : 34px);
     border-radius: small ? 8px : Theme.radius-sm;
-    background: primary ? Theme.accent : (ghost ? transparent : Theme.surface-2);
+    // Hover fills from app.css: .btn:hover mixes surface-2 80% with fg
+    // (color-mix in oklab; Slint mix is srgb, close enough at 20%) and
+    // .btn.primary:hover is filter brightness(1.06), approximated as a 6%
+    // mix toward white. .btn.ghost (app.css:177) comes after .btn:hover at
+    // equal specificity, so ghost keeps its transparent fill on hover.
+    // A disabled button shows no hover fill, matching .btn:disabled.
+    background: primary
+        ? (root.enabled && touch.has-hover ? Theme.accent.mix(#ffffff, 0.06) : Theme.accent)
+        : (ghost ? transparent : (root.enabled && touch.has-hover ? Theme.surface-2.mix(Theme.fg, 0.2) : Theme.surface-2));
     border-width: primary ? 0px : 1px;
     border-color: Theme.line;
     HorizontalLayout {
@@ -180,10 +188,20 @@ export component PillButton inherits Rectangle {
         padding-right: small ? 10px : 14px;
         spacing: 6px;
         alignment: center;
-        if root.icon != "": VectorIcon {
-            icon-size: small ? 13px : 15px;
-            commands: root.icon;
-            tint: root.primary ? Theme.on-accent : Theme.fg;
+        // A bare fixed-size VectorIcon stays at the layout's top while the
+        // Text stretches and centres, so the glyph floated to the button's
+        // top corner. The centring wrapper (same pattern as the sidebar
+        // nav icons) puts the icon on the text line, like the shipping
+        // flex align-items:center rows.
+        if root.icon != "": VerticalLayout {
+            horizontal-stretch: 0;
+            vertical-stretch: 1;
+            alignment: center;
+            VectorIcon {
+                icon-size: small ? 13px : 15px;
+                commands: root.icon;
+                tint: root.primary ? Theme.on-accent : Theme.fg;
+            }
         }
         Text {
             text: root.text;
@@ -195,7 +213,7 @@ export component PillButton inherits Rectangle {
             vertical-alignment: center;
         }
     }
-    TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
+    touch := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
 }
 
 export component Toggle inherits Rectangle {
@@ -345,11 +363,12 @@ export component Segment inherits Rectangle {
                     text: option;
                     font-family: Theme.body;
                     font-size: 12.5px;
-                    color: index == root.current ? Theme.fg : Theme.muted;
+                    // .ui-seg button:hover only lifts the text colour.
+                    color: index == root.current || seg-touch.has-hover ? Theme.fg : Theme.muted;
                     vertical-alignment: center;
                 }
             }
-            TouchArea { clicked => { root.current = index; root.changed(index); } }
+            seg-touch := TouchArea { clicked => { root.current = index; root.changed(index); } }
         }
     }
 }

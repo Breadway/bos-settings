@@ -59,7 +59,7 @@ pub const WINDOW: &str = "M 4.0 4.0 H 20.0 A 2.0 2.0 0 0 1 22.0 6.0 V 18.0 A 2.0
 pub const LOCK: &str = "M 5.0 11.0 H 19.0 A 2.0 2.0 0 0 1 21.0 13.0 V 20.0 A 2.0 2.0 0 0 1 19.0 22.0 H 5.0 A 2.0 2.0 0 0 1 3.0 20.0 V 13.0 A 2.0 2.0 0 0 1 5.0 11.0 Z M7 11V7a5 5 0 0 1 10 0v4";
 pub const BELL: &str = "M10.268 21a2 2 0 0 0 3.464 0 M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326";
 pub const GRID: &str = "M 4.0 3.0 H 9.0 A 1 1 0 0 1 10.0 4.0 V 9.0 A 1 1 0 0 1 9.0 10.0 H 4.0 A 1 1 0 0 1 3.0 9.0 V 4.0 A 1 1 0 0 1 4.0 3.0 Z M 15.0 3.0 H 20.0 A 1 1 0 0 1 21.0 4.0 V 9.0 A 1 1 0 0 1 20.0 10.0 H 15.0 A 1 1 0 0 1 14.0 9.0 V 4.0 A 1 1 0 0 1 15.0 3.0 Z M 15.0 14.0 H 20.0 A 1 1 0 0 1 21.0 15.0 V 20.0 A 1 1 0 0 1 20.0 21.0 H 15.0 A 1 1 0 0 1 14.0 20.0 V 15.0 A 1 1 0 0 1 15.0 14.0 Z M 4.0 14.0 H 9.0 A 1 1 0 0 1 10.0 15.0 V 20.0 A 1 1 0 0 1 9.0 21.0 H 4.0 A 1 1 0 0 1 3.0 20.0 V 15.0 A 1 1 0 0 1 4.0 14.0 Z";
-pub const PACKAGE: &str = "M11 21.73a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73z M12 22V12 M 3.29 7 L 12 12 L 20.71 7 M7.5 4.27 9 5.15";
+pub const PACKAGE: &str = "M11 21.73a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73z M12 22V12 M 3.29 7 L 12 12 L 20.71 7 M7.5 4.27 L16.5 9.42";
 pub const POWER: &str = "M12 2v10 M18.4 6.6a9 9 0 1 1-12.77.04";
 pub const DOWNLOAD: &str = "M12 15V3 M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4 M7 10l5 5 5-5";
 pub const HISTORY: &str = "M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8 M3 3v5h5 M12 7v5l4 2";
@@ -68,7 +68,10 @@ pub const MEMORY: &str = "M12 12v-2 M12 18v-2 M16 12v-2 M16 18v-2 M2 11h1.5 M20 
 pub const SHIELD: &str = "M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z";
 pub const USERS: &str = "M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2 M16 3.128a4 4 0 0 1 0 7.744 M22 21v-2a4 4 0 0 0-3-3.87 M 5.0 7.0 A 4.0 4.0 0 1 1 13.0 7.0 A 4.0 4.0 0 1 1 5.0 7.0 Z";
 pub const GLOBE: &str = "M 2.0 12.0 A 10.0 10.0 0 1 1 22.0 12.0 A 10.0 10.0 0 1 1 2.0 12.0 Z M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20 M2 12h20";
-pub const A11Y: &str = "M 15.0 4.0 A 1 1 0 1 1 17.0 4.0 A 1 1 0 1 1 15.0 4.0 Z M18 19 1-7-6 1 M5 8 3-3 5.5 3-2.36 3.5 M4.24 14.5a5 5 0 0 0 6.88 6 M13.76 17.5a5 5 0 0 0-6.88-6";
+// The two relative-moveto lucide nodes are absolutised including their
+// implicit relative linetos (m18 19 1-7-6 1, m5 8 3-3 5.5 3-2.36 3.5):
+// swapping m for M alone threw those strokes off the viewbox.
+pub const A11Y: &str = "M 15.0 4.0 A 1 1 0 1 1 17.0 4.0 A 1 1 0 1 1 15.0 4.0 Z M18 19 L19 12 L13 13 M5 8 L8 5 L13.5 8 L11.14 11.5 M4.24 14.5a5 5 0 0 0 6.88 6 M13.76 17.5a5 5 0 0 0-6.88-6";
 pub const INFO: &str =
     "M 2.0 12.0 A 10.0 10.0 0 1 1 22.0 12.0 A 10.0 10.0 0 1 1 2.0 12.0 Z M12 16v-4 M12 8h0.1";
 pub const SEARCH: &str =
@@ -95,9 +98,24 @@ mod tests {
             super::commands("a11y")
         );
         assert!(
-            super::commands("package").contains("M7.5 4.27"),
+            super::commands("package").contains("M7.5 4.27 L16.5 9.42"),
             "{}",
             super::commands("package")
         );
+    }
+
+    #[test]
+    fn relative_moveto_nodes_are_absolutised() {
+        // accessibility nodes m18 19 1-7-6 1 and m5 8 3-3 5.5 3-2.36 3.5: the
+        // implicit linetos after the moveto are relative there, so they must
+        // become absolute points, not the raw small offsets.
+        let a11y = super::commands("a11y");
+        assert!(a11y.contains("M18 19 L19 12 L13 13"), "{a11y}");
+        assert!(a11y.contains("M5 8 L8 5 L13.5 8 L11.14 11.5"), "{a11y}");
+        assert!(!a11y.contains("M18 19 1-7"), "{a11y}");
+        assert!(!a11y.contains("M5 8 3-3"), "{a11y}");
+        // package node m7.5 4.27 9 5.15 ends at 16.5 9.42, not 9 5.15.
+        let package = super::commands("package");
+        assert!(!package.contains("M7.5 4.27 9 5.15"), "{package}");
     }
 }

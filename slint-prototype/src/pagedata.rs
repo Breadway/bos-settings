@@ -349,6 +349,80 @@ pub fn load(id: &str) -> Page {
     }
 }
 
+/// The page shell shown the instant a page is selected, before its data
+/// loads in the worker, so navigation never lands on a blank pane. The
+/// crumb, title and lede are the page builder's own static values; the
+/// blocks mirror the shipping view's pre-data state where it has one
+/// (Network's checking hero and scanning group, Bluetooth's and
+/// Firmware's and Channel's "Loading…", Updates' checking hero,
+/// Storage's "Measuring storage…") and a plain "Loading…" note
+/// elsewhere, the same muted placeholder those views use. Function ids
+/// the builders reach only through hub tabs fall back to the id as the
+/// title, matching `load`'s own fallback, and swap out as soon as the
+/// real page lands.
+pub fn shell(id: &str) -> Page {
+    let mut p = match id {
+        "notifications" => page(id, "Personalise", "Notifications", "Choose what can interrupt you, and when."),
+        "sharing" => page(id, "Connect", "Sharing", "Let nearby devices send you things, or reach this computer."),
+        "defaults" => page(id, "Apps", "Default apps", ""),
+        "printers" => page(id, "Devices", "Printers", "Printers on your network usually show up on their own."),
+        "datetime" => page(id, "System", "Date & language", "Time, region and language."),
+        "a11y" => page(id, "System", "Accessibility", "Make BOS easier to see, hear and use."),
+        "users" => page(id, "System", "Users", "People who can log in to this computer."),
+        "startup" => page(id, "Apps", "Startup", "Apps that open when you log in."),
+        "storage" => page(id, "System", "Storage", "See what is using space, and clear what you don't need."),
+        "sound" => page(id, "Devices", "Sound", "Where sound goes, what it picks up, and how loud each app is."),
+        "power" => page(id, "Devices", "Power & battery", "Battery, performance, and what happens when you step away."),
+        "displays" => page(id, "Devices", "Displays", "Drag to arrange. Every change can be kept or reverted."),
+        "bluetooth" => page(id, "Connect", "Bluetooth", "Your devices, with battery where they report it."),
+        "network" => page(id, "Connect", "Wi-Fi & network", "Connected networks, places that switch settings for you, and VPN."),
+        "mouse" => page(id, "Devices", "Mouse & touchpad", "Pointer speed, scrolling and touchpad gestures."),
+        "lock" => page(id, "Personalise", "Lock screen", "What you see when the screen locks."),
+        "privacy" => page(id, "System", "Privacy & security", "Who can reach this computer, and what apps can do."),
+        "updates" => page(id, "System", "Updates", "Keep your system, bread apps and firmware up to date."),
+        "restore" => page(id, "System", "Backup & restore", "Go back to an earlier system, or bring back your files."),
+        "memory" => page(id, "System", "Memory", ""),
+        "getapps" => page(id, "Apps", "Get apps", "Apps from Flathub, the BOS repositories and the AUR, in one place."),
+        "desktop" => page(id, "Personalise", "Desktop & bar", "Bar, launcher, screenshots and desktop tools."),
+        "keyboard" => page(id, "Devices", "Keyboard", "Layouts, shortcuts and input methods."),
+        "firmware" => page(id, "System", "Firmware", "Updates for the computer itself: the BIOS, camera, dock and other parts that support it."),
+        "channel" => page(id, "System", "Update channel", "How new the bread apps you get are. Nothing changes until you update."),
+        "bread" => page(id, "Personalise", "Automations", "The bread daemon reacts to your devices, screens and network, and runs your automation modules."),
+        "ime" => page(id, "Devices", "Input method", "Type Japanese, Chinese or Korean with an input method."),
+        "nightlight" => page(id, "Displays", "Night light", "A warmer screen after dark helps you wind down."),
+        "power-menu" => page(id, "Power", "Power", "Choose what happens next."),
+        "snapshots" => page(id, "System", "Snapshots", ""),
+        "backup" => page(id, "System", "Backup", ""),
+        "aur" => page(id, "System", "AUR", "Packages built by the community. Review the PKGBUILD before you confirm."),
+        "packages" => page(id, "System", "Packages", "Bread apps installed with bakery, and the system packages below them."),
+        other => page(other, "", other, ""),
+    };
+    p = match id {
+        // Network.svelte while the scan is in flight: the hero reads
+        // "Checking…" over "Looking at your connections." and the group
+        // is titled "Nearby networks · scanning…" holding
+        // "Looking for networks…".
+        "network" => {
+            let mut h = hero("Checking…", "Looking at your connections.");
+            h.icon = crate::icons::commands("wifi-off").into();
+            let mut group = group("Nearby networks · scanning…");
+            group.rows = vec![row("hint", "Looking for networks…")];
+            p.push(h).push(group)
+        }
+        // Updates.svelte's checking hero, shown while the update status
+        // is still null.
+        "updates" => {
+            let mut h = hero("Checking for updates…", "This takes a few seconds.");
+            h.icon = crate::icons::commands("download").into();
+            p.push(h)
+        }
+        // Storage.svelte with no info yet.
+        "storage" => p.push(note("Measuring storage…")),
+        _ => p.push(note("Loading…")),
+    };
+    p
+}
+
 fn notifications() -> Page {
     let mut p = page(
         "notifications",
@@ -685,73 +759,78 @@ fn sharing_with(state: &SharingState, ssh_confirm: bool) -> Page {
 
 // ------------------------------------------------------------------- defaults
 
+/// Category ids, labels and MIME types in Defaults.svelte order,
+/// matching src/src/commands/defaults.rs CATEGORIES.
+const DEFAULT_CATEGORIES: &[(&str, &str, &[&str])] = &[
+    (
+        "browser",
+        "Browser",
+        &[
+            "x-scheme-handler/http",
+            "x-scheme-handler/https",
+            "text/html",
+        ],
+    ),
+    ("files", "File manager", &["inode/directory"]),
+    ("terminal", "Terminal", &["x-scheme-handler/terminal"]),
+    (
+        "image",
+        "Images",
+        &[
+            "image/png",
+            "image/jpeg",
+            "image/webp",
+            "image/gif",
+            "image/svg+xml",
+        ],
+    ),
+    ("pdf", "PDF", &["application/pdf"]),
+    ("editor", "Editor", &["text/plain", "text/markdown"]),
+];
+
 fn defaults() -> Page {
-    let mut p = page("defaults", "Apps", "Default apps", "");
-    let categories = [
-        (
-            "browser",
-            "Browser",
-            &[
-                "x-scheme-handler/http",
-                "x-scheme-handler/https",
-                "text/html",
-            ][..],
-        ),
-        ("files", "File manager", &["inode/directory"][..]),
-        ("terminal", "Terminal", &["x-scheme-handler/terminal"][..]),
-        (
-            "image",
-            "Images",
-            &[
-                "image/png",
-                "image/jpeg",
-                "image/webp",
-                "image/gif",
-                "image/svg+xml",
-            ][..],
-        ),
-        ("pdf", "PDF", &["application/pdf"][..]),
-        ("editor", "Editor", &["text/plain", "text/markdown"][..]),
-    ];
+    let p = page("defaults", "Apps", "Default apps", "");
     let text = std::fs::read_to_string(config_dir().join("mimeapps.list")).unwrap_or_default();
-    let mut current: Vec<(String, String)> = Vec::new();
-    for line in text.lines() {
-        let t = line.trim();
-        if t.starts_with('[') {
-            continue;
-        }
-        if let Some((k, v)) = t.split_once('=') {
-            let desktop = v.split(';').next().unwrap_or("").trim();
-            if !desktop.is_empty() {
-                current.push((k.trim().to_string(), desktop.to_string()));
-            }
-        }
-    }
-    let terminals_list = std::fs::read_to_string(config_dir().join("xdg-terminals.list"))
-        .ok()
-        .and_then(|s| {
-            s.lines()
-                .map(str::trim)
-                .find(|l| !l.is_empty() && !l.starts_with('#'))
-                .map(str::to_string)
-        });
+    let defaults_map = parse_default_applications(&text);
+    let terminals_text = std::fs::read_to_string(config_dir().join("xdg-terminals.list")).ok();
+    let bound_terminal = read_terminal_bind_command();
+    let dirs = applications_dirs();
+    let apps = scan_default_apps_in(&dirs);
+    let resolver = |id: &str| hidden_desktop_name_in(&dirs, id);
+    let rows = defaults_rows(
+        &defaults_map,
+        terminals_text.as_deref(),
+        bound_terminal.as_deref(),
+        &apps,
+        &resolver,
+    );
+    p.rows("Apps", rows)
+}
+
+/// Build the Default apps card rows. Mirrors Defaults.svelte (one
+/// `<Hint>` after the last row, not one per row) and the Tauri
+/// `get_default_apps` detection in src/src/commands/defaults.rs:
+/// current comes from the [Default Applications] section only, and
+/// the terminal falls back to the Super+Enter bind, then to a sole
+/// installed terminal. A current desktop id that is not in the
+/// scanned options (for example a hidden `userapp-*.desktop` the
+/// browser registered) is inserted as the first option, so the
+/// select shows it instead of "Not set".
+fn defaults_rows(
+    defaults_map: &HashMap<String, String>,
+    terminals_text: Option<&str>,
+    bound_terminal: Option<&str>,
+    apps: &[DefaultAppMeta],
+    current_name: &dyn Fn(&str) -> Option<String>,
+) -> Vec<Row> {
     let mut rows = Vec::new();
-    for (index, (id, label, mimes)) in categories.iter().enumerate() {
-        let mut value = String::new();
-        if *id == "terminal" {
-            if let Some(t) = &terminals_list {
-                value = t.clone();
-            }
-        }
-        if value.is_empty() {
-            for mime in *mimes {
-                if let Some((_, desktop)) = current.iter().find(|(k, _)| k == mime) {
-                    value = desktop.clone();
-                    break;
-                }
-            }
-        }
-        let options = default_app_options(mimes);
+    for (id, label, mimes) in DEFAULT_CATEGORIES {
+        let value = if *id == "terminal" {
+            effective_terminal(defaults_map, terminals_text, apps, bound_terminal)
+        } else {
+            current_for_category(defaults_map, mimes)
+        };
+        let options = options_for_category(apps, id, mimes, &value, current_name);
         let mut choices = vec!["Not set".to_string()];
         choices.extend(options.iter().map(|(_, name)| name.clone()));
         let selected = options
@@ -759,19 +838,37 @@ fn defaults() -> Page {
             .position(|(desktop, _)| desktop == &value)
             .map(|index| index as i32 + 1)
             .unwrap_or(0);
+        let display = if value.is_empty() {
+            "Not set".to_string()
+        } else {
+            options
+                .iter()
+                .find(|(desktop, _)| desktop == &value)
+                .map(|(_, name)| name.clone())
+                .unwrap_or_else(|| desktop_name(&value))
+        };
         rows.push(Row {
             kind: "choice".into(),
             id: format!("cat:{id}"),
             label: (*label).into(),
-            hint: "Applies as you change it.".into(),
-            value: desktop_name(&value),
+            value: display,
             detail: value,
             selected,
             options: choices,
             ..Row::default()
         });
     }
-    p.rows("Apps", rows)
+    // Defaults.svelte line 58: a single Hint at the bottom of the Apps
+    // card. `tag: "plain"` keeps the row separator off, like the
+    // Svelte <p class="hint"> which is not a .field-row.
+    rows.push(Row {
+        kind: "hint".into(),
+        id: "defaults-hint".into(),
+        label: "Applies as you change it.".into(),
+        tag: "plain".into(),
+        ..Row::default()
+    });
+    rows
 }
 
 fn default_mimes(id: &str) -> &'static [&'static str] {
@@ -839,34 +936,382 @@ fn installed_apps() -> Vec<(String, String)> {
     options
 }
 
-fn default_app_options(mimes: &[&str]) -> Vec<(String, String)> {
-    installed_apps()
+/// One scanned desktop entry, mirroring `DesktopMeta` in
+/// src/src/commands/defaults.rs.
+#[derive(Clone, Debug, PartialEq)]
+struct DefaultAppMeta {
+    id: String,
+    name: String,
+    exec: Option<String>,
+    mimes: Vec<String>,
+    terminal: bool,
+}
+
+/// First word of an Exec line with any path and quotes removed.
+fn default_command_binary(command: &str) -> Option<String> {
+    let first = command.split_whitespace().next()?;
+    let first = first.trim_matches(|c| c == '"' || c == '\'');
+    let name = first.rsplit('/').next()?;
+    (!name.is_empty()).then(|| name.to_string())
+}
+
+fn parse_default_desktop(id: &str, text: &str) -> Option<DefaultAppMeta> {
+    let mut in_entry = false;
+    let mut name = String::new();
+    let mut exec = None;
+    let mut mimes = Vec::new();
+    let mut terminal = false;
+    let mut hidden = false;
+    for line in text.lines().map(str::trim) {
+        if line.starts_with('[') {
+            in_entry = line.eq_ignore_ascii_case("[Desktop Entry]");
+            continue;
+        }
+        if !in_entry {
+            continue;
+        }
+        if let Some(v) = line.strip_prefix("Name=") {
+            if name.is_empty() {
+                name = v.to_string();
+            }
+        } else if let Some(v) = line.strip_prefix("Exec=") {
+            if exec.is_none() {
+                exec = default_command_binary(v);
+            }
+        } else if let Some(v) = line.strip_prefix("MimeType=") {
+            mimes = v
+                .split(';')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect();
+        } else if let Some(v) = line.strip_prefix("Categories=") {
+            terminal |= v.split(';').any(|c| c.trim() == "TerminalEmulator");
+        } else if line == "Hidden=true" || line == "NoDisplay=true" {
+            hidden = true;
+        }
+    }
+    if hidden || name.is_empty() {
+        return None;
+    }
+    Some(DefaultAppMeta {
+        id: id.to_string(),
+        name,
+        exec,
+        mimes,
+        terminal,
+    })
+}
+
+fn scan_default_apps_in(dirs: &[PathBuf]) -> Vec<DefaultAppMeta> {
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for dir in dirs {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("desktop") {
+                continue;
+            }
+            let Some(id) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if !seen.insert(id.to_string()) {
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            if let Some(meta) = parse_default_desktop(id, &text) {
+                out.push(meta);
+            }
+        }
+    }
+    out.sort_by_key(|a| a.name.to_lowercase());
+    out
+}
+
+/// The [Default Applications] section of mimeapps.list only, first
+/// desktop id per MIME type (later duplicates win, as in the Tauri
+/// backend's map). [Added Associations] is not a default.
+fn parse_default_applications(text: &str) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    let mut in_defaults = false;
+    for line in text.lines() {
+        let t = line.trim();
+        if t.starts_with('[') {
+            in_defaults = t.eq_ignore_ascii_case("[Default Applications]");
+            continue;
+        }
+        if !in_defaults || t.is_empty() || t.starts_with('#') {
+            continue;
+        }
+        if let Some((k, v)) = t.split_once('=') {
+            let desktop = v.split(';').next().unwrap_or("").trim();
+            if !desktop.is_empty() {
+                map.insert(k.trim().to_string(), desktop.to_string());
+            }
+        }
+    }
+    map
+}
+
+fn current_for_category(defaults_map: &HashMap<String, String>, mimes: &[&str]) -> String {
+    for mime in mimes {
+        if let Some(v) = defaults_map.get(*mime) {
+            return v.clone();
+        }
+    }
+    String::new()
+}
+
+fn options_for_category(
+    apps: &[DefaultAppMeta],
+    category: &str,
+    mimes: &[&str],
+    current: &str,
+    current_name: &dyn Fn(&str) -> Option<String>,
+) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for app in apps {
+        let matches = if category == "terminal" {
+            app.terminal || app.mimes.iter().any(|m| mimes.contains(&m.as_str()))
+        } else {
+            app.mimes.iter().any(|m| mimes.contains(&m.as_str()))
+        };
+        if matches && seen.insert(app.id.clone()) {
+            out.push((app.id.clone(), app.name.clone()));
+        }
+    }
+    if !current.is_empty() && !seen.contains(current) {
+        out.insert(
+            0,
+            (
+                current.to_string(),
+                current_name(current)
+                    .unwrap_or_else(|| current.trim_end_matches(".desktop").to_string()),
+            ),
+        );
+    }
+    out
+}
+
+fn valid_default_desktop_id(id: &str) -> bool {
+    let bytes = id.as_bytes();
+    bytes.ends_with(b".desktop")
+        && bytes.len() > ".desktop".len()
+        && bytes.len() <= 128
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(*b, b'-' | b'_' | b'.' | b'+'))
+}
+
+/// Name of a desktop entry the scan skips (NoDisplay/Hidden), read
+/// straight from its file, like `hidden_desktop_name` in the Tauri
+/// backend. Invalid ids are never joined onto a directory.
+fn hidden_desktop_name_in(dirs: &[PathBuf], id: &str) -> Option<String> {
+    if !valid_default_desktop_id(id) {
+        return None;
+    }
+    dirs.iter().find_map(|dir| {
+        let text = std::fs::read_to_string(dir.join(id)).ok()?;
+        let mut in_entry = false;
+        for line in text.lines().map(str::trim) {
+            if line.starts_with('[') {
+                in_entry = line.eq_ignore_ascii_case("[Desktop Entry]");
+            } else if in_entry {
+                if let Some(v) = line.strip_prefix("Name=") {
+                    return Some(v.to_string()).filter(|v| !v.is_empty());
+                }
+            }
+        }
+        None
+    })
+}
+
+fn is_terminal_app(app: &DefaultAppMeta) -> bool {
+    app.terminal || app.mimes.iter().any(|m| m == "x-scheme-handler/terminal")
+}
+
+fn matches_terminal_binary(app: &DefaultAppMeta, binary: &str) -> bool {
+    let stem = app.id.trim_end_matches(".desktop");
+    app.exec.as_deref() == Some(binary) || stem.eq_ignore_ascii_case(binary)
+}
+
+/// An explicit user choice: xdg-terminals.list first, then the
+/// terminal MIME association, returned as written even if the
+/// desktop entry has since been removed.
+fn configured_terminal(
+    defaults_map: &HashMap<String, String>,
+    terminals_text: Option<&str>,
+) -> String {
+    let listed = terminals_text
         .into_iter()
-        .filter(|(id, _)| {
-            for dir in applications_dirs() {
-                let Ok(text) = std::fs::read_to_string(dir.join(id)) else {
-                    continue;
-                };
-                let mut in_entry = false;
-                for line in text.lines().map(str::trim) {
-                    if line.starts_with('[') {
-                        in_entry = line.eq_ignore_ascii_case("[Desktop Entry]");
-                    } else if in_entry {
-                        if let Some(value) = line.strip_prefix("MimeType=") {
-                            if value
-                                .split(';')
-                                .any(|mime| mimes.iter().any(|wanted| wanted == &mime.trim()))
-                            {
-                                return true;
-                            }
-                        }
+        .flat_map(str::lines)
+        .map(str::trim)
+        .find(|l| !l.is_empty() && !l.starts_with('#'))
+        .unwrap_or("");
+    if !listed.is_empty() {
+        return listed.to_string();
+    }
+    current_for_category(defaults_map, &["x-scheme-handler/terminal"])
+}
+
+/// The terminal the desktop will actually use when nothing is
+/// configured: the Super+Enter bind if it names an installed
+/// terminal, else a sole installed terminal, else unset.
+fn effective_terminal(
+    defaults_map: &HashMap<String, String>,
+    terminals_text: Option<&str>,
+    apps: &[DefaultAppMeta],
+    bound_command: Option<&str>,
+) -> String {
+    let configured = configured_terminal(defaults_map, terminals_text);
+    if !configured.is_empty() {
+        return configured;
+    }
+    if let Some(binary) = bound_command.and_then(default_command_binary) {
+        if let Some(app) = apps
+            .iter()
+            .find(|a| is_terminal_app(a) && matches_terminal_binary(a, &binary))
+        {
+            return app.id.clone();
+        }
+    }
+    let terminals: Vec<&DefaultAppMeta> = apps.iter().filter(|a| is_terminal_app(a)).collect();
+    if terminals.len() == 1 {
+        return terminals[0].id.clone();
+    }
+    String::new()
+}
+
+/// The command bound to Super+Enter in binds.json, mirroring
+/// `terminal_bind_in` in src/src/commands/keybinds.rs. Stored binds
+/// carry `command` at the top level of each bind object.
+fn terminal_bind_command_from_binds(text: &str) -> Option<String> {
+    let root: serde_json::Value = serde_json::from_str(text).ok()?;
+    let default_mods: Vec<String> = root
+        .get("default_mods")
+        .and_then(serde_json::Value::as_array)
+        .map(|mods| {
+            mods.iter()
+                .filter_map(|m| m.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut binds: Vec<&serde_json::Value> = Vec::new();
+    for key in ["bindings", "globals", "common"] {
+        if let Some(arr) = root.get(key).and_then(serde_json::Value::as_array) {
+            binds.extend(arr.iter());
+        }
+    }
+    if let Some(layouts) = root.get("layouts").and_then(serde_json::Value::as_object) {
+        for arr in layouts.values() {
+            if let Some(arr) = arr.as_array() {
+                binds.extend(arr.iter());
+            }
+        }
+    }
+    for bind in binds {
+        if bind.get("action").and_then(serde_json::Value::as_str) != Some("exec") {
+            continue;
+        }
+        let Some(key) = bind.get("key").and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        if !key.eq_ignore_ascii_case("RETURN") && !key.eq_ignore_ascii_case("ENTER") {
+            continue;
+        }
+        let mods: Vec<String> = match bind.get("mods") {
+            Some(serde_json::Value::Array(mods)) => mods
+                .iter()
+                .filter_map(|m| m.as_str().map(str::to_string))
+                .collect(),
+            _ => default_mods.clone(),
+        };
+        if !mods.iter().any(|m| m.eq_ignore_ascii_case("SUPER")) {
+            continue;
+        }
+        if let Some(command) = bind.get("command").and_then(serde_json::Value::as_str) {
+            return Some(command.to_string());
+        }
+    }
+    None
+}
+
+fn read_terminal_bind_command() -> Option<String> {
+    let text = std::fs::read_to_string(config_dir().join("hypr/binds.json")).ok()?;
+    terminal_bind_command_from_binds(&text)
+}
+
+/// Set every MIME type of one category to `desktop` in the
+/// [Default Applications] section, creating the section if needed.
+/// Mirrors `upsert_defaults` in src/src/commands/defaults.rs for a
+/// single category: named keys are replaced in place, missing keys
+/// are appended at the end of the section, everything else (other
+/// sections, comments) is preserved.
+fn upsert_default_category(existing: &str, mimes: &[&str], desktop: &str) -> String {
+    if existing.trim().is_empty() {
+        let mut out = String::from("[Default Applications]\n");
+        for mime in mimes {
+            out.push_str(&format!("{mime}={desktop}\n"));
+        }
+        return out;
+    }
+    let mut out = String::new();
+    let mut in_defaults = false;
+    let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    let mut wrote_header = false;
+    for line in existing.lines() {
+        let t = line.trim();
+        if t.starts_with('[') {
+            if in_defaults {
+                for mime in mimes {
+                    if seen.insert(mime) {
+                        out.push_str(&format!("{mime}={desktop}\n"));
                     }
                 }
-                break;
             }
-            false
-        })
-        .collect()
+            in_defaults = t.eq_ignore_ascii_case("[Default Applications]");
+            if in_defaults {
+                wrote_header = true;
+            }
+            out.push_str(line);
+            out.push('\n');
+            continue;
+        }
+        if in_defaults {
+            if let Some((k, _)) = t.split_once('=') {
+                let key = k.trim();
+                if mimes.contains(&key) {
+                    out.push_str(&format!("{key}={desktop}\n"));
+                    seen.insert(mimes.iter().copied().find(|m| *m == key).unwrap());
+                    continue;
+                }
+            }
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    if in_defaults {
+        for mime in mimes {
+            if seen.insert(mime) {
+                out.push_str(&format!("{mime}={desktop}\n"));
+            }
+        }
+    } else if !wrote_header {
+        if !out.ends_with('\n') && !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str("\n[Default Applications]\n");
+        for mime in mimes {
+            out.push_str(&format!("{mime}={desktop}\n"));
+        }
+    }
+    out
 }
 
 fn defaults_action(id: &str, action: &str) -> Result<(), String> {
@@ -885,21 +1330,25 @@ fn defaults_action(id: &str, action: &str) -> Result<(), String> {
     let path = config_dir().join("mimeapps.list");
     let text = std::fs::read_to_string(&path).unwrap_or_default();
     let mimes = default_mimes(category);
-    let options = default_app_options(mimes);
+    let dirs = applications_dirs();
+    let apps = scan_default_apps_in(&dirs);
+    let defaults_map = parse_default_applications(&text);
+    let terminals_text = std::fs::read_to_string(config_dir().join("xdg-terminals.list")).ok();
+    let current = if category == "terminal" {
+        effective_terminal(
+            &defaults_map,
+            terminals_text.as_deref(),
+            &apps,
+            read_terminal_bind_command().as_deref(),
+        )
+    } else {
+        current_for_category(&defaults_map, mimes)
+    };
+    let resolver = |id: &str| hidden_desktop_name_in(&dirs, id);
+    let options = options_for_category(&apps, category, mimes, &current, &resolver);
     if options.is_empty() {
         return Err("no installed app handles that".into());
     }
-    let current = text
-        .lines()
-        .find_map(|line| {
-            let (mime, desktop) = line.split_once('=')?;
-            if mimes.contains(&mime.trim()) {
-                Some(desktop.split(';').next().unwrap_or("").trim().to_string())
-            } else {
-                None
-            }
-        })
-        .unwrap_or_default();
     let index = if action == "select" {
         options
             .iter()
@@ -914,6 +1363,9 @@ fn defaults_action(id: &str, action: &str) -> Result<(), String> {
         .ok_or("That app is no longer installed")?
         .0
         .clone();
+    if !valid_default_desktop_id(&desktop) {
+        return Err(format!("invalid desktop id '{desktop}'"));
+    }
     if category == "terminal" {
         crate::config::atomic_write(
             &config_dir().join("xdg-terminals.list"),
@@ -921,37 +1373,9 @@ fn defaults_action(id: &str, action: &str) -> Result<(), String> {
         )
         .map_err(|error| error.to_string())?;
     }
-    let mut lines: Vec<String> = Vec::new();
-    let mut in_defaults = false;
-    let mut wrote = false;
-    for line in text.lines() {
-        let trimmed = line.trim();
-        if trimmed.starts_with('[') {
-            if in_defaults && !wrote {
-                for mime in mimes {
-                    lines.push(format!("{mime}={desktop};"));
-                }
-                wrote = true;
-            }
-            in_defaults = trimmed.eq_ignore_ascii_case("[Default Applications]");
-        }
-        if in_defaults {
-            if let Some((mime, _)) = trimmed.split_once('=') {
-                if mimes.contains(&mime.trim()) {
-                    continue;
-                }
-            }
-        }
-        lines.push(line.to_string());
-    }
-    if !wrote {
-        lines.push("[Default Applications]".into());
-        for mime in mimes {
-            lines.push(format!("{mime}={desktop};"));
-        }
-    }
+    let out = upsert_default_category(&text, mimes, &desktop);
     std::fs::create_dir_all(config_dir()).map_err(|error| error.to_string())?;
-    std::fs::write(&path, lines.join("\n") + "\n").map_err(|error| error.to_string())?;
+    std::fs::write(&path, out).map_err(|error| error.to_string())?;
     let _ = Command::new("update-desktop-database")
         .arg(home_dir().join(".local/share/applications"))
         .status();
@@ -983,6 +1407,354 @@ fn desktop_name(id: &str) -> String {
         }
     }
     id.trim_end_matches(".desktop").to_string()
+}
+
+#[cfg(test)]
+mod defaults_tests {
+    use super::*;
+
+    fn fixture_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "bos-settings-defaults-test-{}-{tag}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn write_desktop(dir: &PathBuf, file: &str, body: &str) {
+        std::fs::write(dir.join(file), body).unwrap();
+    }
+
+    fn meta(id: &str, exec: &str, terminal: bool) -> DefaultAppMeta {
+        DefaultAppMeta {
+            id: id.into(),
+            name: id.trim_end_matches(".desktop").into(),
+            exec: default_command_binary(exec),
+            mimes: vec![],
+            terminal,
+        }
+    }
+
+    #[test]
+    fn parse_default_applications_reads_only_default_applications() {
+        let text = "\
+[Added Associations]
+text/html=added.desktop;
+x-scheme-handler/http=added.desktop;
+
+[Default Applications]
+# a comment
+x-scheme-handler/http=userapp-Zen-W24BP3.desktop
+text/html=zen.desktop;userapp-Zen-W24BP3.desktop;
+text/html=last.desktop
+inode/directory=org.kde.dolphin.desktop;
+";
+        let map = parse_default_applications(text);
+        assert_eq!(
+            map.get("x-scheme-handler/http").unwrap(),
+            "userapp-Zen-W24BP3.desktop"
+        );
+        assert_eq!(map.get("text/html").unwrap(), "last.desktop");
+        assert_eq!(
+            map.get("inode/directory").unwrap(),
+            "org.kde.dolphin.desktop"
+        );
+        assert_eq!(map.len(), 3);
+        assert_eq!(
+            current_for_category(
+                &map,
+                &[
+                    "x-scheme-handler/http",
+                    "x-scheme-handler/https",
+                    "text/html"
+                ]
+            ),
+            "userapp-Zen-W24BP3.desktop"
+        );
+    }
+
+    #[test]
+    fn effective_terminal_matches_tauri_detection() {
+        let apps = vec![
+            meta("kitty.desktop", "kitty", true),
+            meta("foot.desktop", "foot", true),
+        ];
+        let empty = HashMap::new();
+        // Explicit xdg-terminals.list choice wins over the bind.
+        assert_eq!(
+            effective_terminal(&empty, Some("foot.desktop\n"), &apps, Some("kitty")),
+            "foot.desktop"
+        );
+        // Explicit mimeapps choice is also honoured as written.
+        let mut with_mime = HashMap::new();
+        with_mime.insert("x-scheme-handler/terminal".into(), "foot.desktop".into());
+        assert_eq!(
+            effective_terminal(&with_mime, None, &apps, None),
+            "foot.desktop"
+        );
+        // Bound terminal when installed.
+        assert_eq!(
+            effective_terminal(&empty, None, &apps, Some("/usr/bin/foot --server")),
+            "foot.desktop"
+        );
+        // Several installed terminals and no choice: unset, never guessed.
+        assert_eq!(effective_terminal(&empty, None, &apps, None), "");
+        // A bound terminal that is not installed is not claimed; the
+        // sole installed terminal is used instead.
+        let only_foot = vec![meta("foot.desktop", "foot", true)];
+        assert_eq!(
+            effective_terminal(&empty, None, &only_foot, Some("kitty")),
+            "foot.desktop"
+        );
+        assert_eq!(effective_terminal(&empty, None, &[], None), "");
+        assert_eq!(
+            effective_terminal(&empty, None, &only_foot, None),
+            "foot.desktop"
+        );
+    }
+
+    #[test]
+    fn terminal_bind_command_finds_super_enter() {
+        let flat = r#"{"default_mods":["SUPER"],"bindings":[
+            {"action":"exec","key":"Q","command":"nope"},
+            {"action":"exec","key":"RETURN","command":"/usr/bin/kitty"}
+        ]}"#;
+        assert_eq!(
+            terminal_bind_command_from_binds(flat).as_deref(),
+            Some("/usr/bin/kitty")
+        );
+        let layouts = r#"{"layouts":{"us":[
+            {"action":"exec","key":"enter","mods":["ctrl"],"command":"not-super"},
+            {"action":"exec","key":"ENTER","mods":["SUPER"],"command":"foot"}
+        ]}}"#;
+        assert_eq!(
+            terminal_bind_command_from_binds(layouts).as_deref(),
+            Some("foot")
+        );
+        let no_bind = r#"{"bindings":[{"action":"exec","key":"RETURN","mods":[],"command":"x"}]}"#;
+        assert_eq!(terminal_bind_command_from_binds(no_bind), None);
+        assert_eq!(terminal_bind_command_from_binds("not json"), None);
+    }
+
+    #[test]
+    fn upsert_replaces_named_keys_and_appends_missing() {
+        let existing = "\
+# keep
+[Default Applications]
+text/html=old.desktop
+image/png=org.gnome.Loupe.desktop
+
+[Added Associations]
+text/html=extra.desktop;
+";
+        let out = upsert_default_category(
+            existing,
+            &[
+                "x-scheme-handler/http",
+                "x-scheme-handler/https",
+                "text/html",
+            ],
+            "zen.desktop",
+        );
+        assert!(out.contains("# keep"));
+        assert!(out.contains("x-scheme-handler/http=zen.desktop\n"));
+        assert!(out.contains("x-scheme-handler/https=zen.desktop\n"));
+        assert!(out.contains("text/html=zen.desktop\n"));
+        assert!(!out.contains("old.desktop"));
+        assert!(out.contains("image/png=org.gnome.Loupe.desktop"));
+        assert!(out.contains("[Added Associations]"));
+        assert!(out.contains("text/html=extra.desktop;"));
+        assert_eq!(out.matches("[Default Applications]").count(), 1);
+        assert_eq!(out.matches("text/html=zen.desktop").count(), 1);
+        // Missing keys land inside the section, before the next one.
+        let defaults_at = out.find("[Default Applications]").unwrap();
+        let http_at = out.find("x-scheme-handler/http=zen.desktop").unwrap();
+        let added_at = out.find("[Added Associations]").unwrap();
+        assert!(defaults_at < http_at && http_at < added_at);
+
+        // Section at EOF: appended in place, no second header.
+        let eof = "[Default Applications]\ntext/html=old.desktop\n";
+        let out =
+            upsert_default_category(eof, &["text/html", "x-scheme-handler/http"], "zen.desktop");
+        assert_eq!(out.matches("[Default Applications]").count(), 1);
+        assert!(out.contains("x-scheme-handler/http=zen.desktop\n"));
+        assert!(!out.contains("old.desktop"));
+
+        // No section yet, and empty file.
+        let out = upsert_default_category("[Other]\na=b\n", &["text/plain"], "ed.desktop");
+        assert!(out.contains("[Default Applications]\ntext/plain=ed.desktop\n"));
+        let out = upsert_default_category("", &["text/plain"], "ed.desktop");
+        assert_eq!(out, "[Default Applications]\ntext/plain=ed.desktop\n");
+    }
+
+    #[test]
+    fn fixture_scan_and_rows_detect_browser_and_terminal() {
+        let sys = fixture_dir("sys");
+        let home = fixture_dir("home");
+        write_desktop(
+            &sys,
+            "zen.desktop",
+            "[Desktop Entry]\nName=Zen Browser\nExec=zen %u\nMimeType=x-scheme-handler/http;x-scheme-handler/https;text/html;\n",
+        );
+        write_desktop(
+            &sys,
+            "kitty.desktop",
+            "[Desktop Entry]\nName=kitty\nExec=/usr/bin/kitty --single-instance\nCategories=System;TerminalEmulator;\n",
+        );
+        write_desktop(
+            &sys,
+            "foot.desktop",
+            "[Desktop Entry]\nName=foot\nExec=foot\nCategories=TerminalEmulator;\n",
+        );
+        write_desktop(
+            &sys,
+            "org.kde.dolphin.desktop",
+            "[Desktop Entry]\nName=Dolphin\nExec=dolphin\nMimeType=inode/directory;\n",
+        );
+        write_desktop(
+            &sys,
+            "swayimg.desktop",
+            "[Desktop Entry]\nName=swayimg\nExec=swayimg\nMimeType=image/png;image/jpeg;image/webp;image/gif;image/svg+xml;\n",
+        );
+        write_desktop(
+            &sys,
+            "evince.desktop",
+            "[Desktop Entry]\nName=Evince\nExec=evince\nMimeType=application/pdf;\n",
+        );
+        write_desktop(
+            &sys,
+            "org.gnome.TextEditor.desktop",
+            "[Desktop Entry]\nName=Text Editor\nExec=gnome-text-editor\nMimeType=text/plain;text/markdown;\n",
+        );
+        // The browser-registered hidden entry: NoDisplay, no MimeType.
+        write_desktop(
+            &home,
+            "userapp-Zen-W24BP3.desktop",
+            "[Desktop Entry]\nNoDisplay=true\nExec=/opt/zen/zen-bin %u\nName=Zen\n",
+        );
+        let dirs = vec![sys.clone(), home.clone()];
+        let apps = scan_default_apps_in(&dirs);
+        let mimeapps = "\
+[Default Applications]
+x-scheme-handler/http=userapp-Zen-W24BP3.desktop
+x-scheme-handler/https=userapp-Zen-W24BP3.desktop
+text/html=userapp-Zen-W24BP3.desktop
+inode/directory=org.kde.dolphin.desktop
+x-scheme-handler/terminal=kitty.desktop
+image/png=swayimg.desktop
+application/pdf=evince.desktop
+text/plain=org.gnome.TextEditor.desktop
+
+[Added Associations]
+text/html=zen.desktop;
+";
+        let map = parse_default_applications(mimeapps);
+        let resolver = |id: &str| hidden_desktop_name_in(&dirs, id);
+        let rows = defaults_rows(&map, Some("kitty.desktop\n"), None, &apps, &resolver);
+        let scanned_ids: Vec<String> = apps.iter().map(|a| a.id.clone()).collect();
+        let _ = std::fs::remove_dir_all(&sys);
+        let _ = std::fs::remove_dir_all(&home);
+
+        // Hidden entries are not scanned as options.
+        assert!(!scanned_ids
+            .iter()
+            .any(|id| id == "userapp-Zen-W24BP3.desktop"));
+        assert!(scanned_ids.iter().any(|id| id == "kitty.desktop"));
+
+        let labels: Vec<&str> = rows.iter().map(|r| r.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            [
+                "Browser",
+                "File manager",
+                "Terminal",
+                "Images",
+                "PDF",
+                "Editor",
+                "Applies as you change it."
+            ]
+        );
+        // Exactly one applies-hint, at the bottom of the card, and no
+        // per-row hints.
+        let hint_rows: Vec<&Row> = rows
+            .iter()
+            .filter(|r| {
+                r.label == "Applies as you change it." || r.hint == "Applies as you change it."
+            })
+            .collect();
+        assert_eq!(hint_rows.len(), 1);
+        assert_eq!(rows.last().unwrap().kind, "hint");
+        assert_eq!(rows.last().unwrap().tag, "plain");
+        for row in &rows[..6] {
+            assert_eq!(row.kind, "choice");
+            assert_eq!(row.hint, "");
+        }
+
+        let by_label = |label: &str| rows.iter().find(|r| r.label == label).unwrap();
+        // Browser: the hidden userapp entry is the current default and
+        // is shown by name, not as "Not set".
+        let browser = by_label("Browser");
+        assert_eq!(browser.detail, "userapp-Zen-W24BP3.desktop");
+        assert_eq!(browser.value, "Zen");
+        assert_eq!(browser.selected, 1);
+        assert_eq!(browser.options[0], "Not set");
+        assert_eq!(browser.options[1], "Zen");
+        assert!(browser.options.iter().any(|o| o == "Zen Browser"));
+        // Terminal: kitty has no MimeType, only the TerminalEmulator
+        // category, and must still be an option and the selection.
+        let terminal = by_label("Terminal");
+        assert_eq!(terminal.detail, "kitty.desktop");
+        assert_eq!(terminal.value, "kitty");
+        assert!(terminal.selected > 0);
+        assert_eq!(
+            terminal.options[terminal.selected as usize].as_str(),
+            "kitty"
+        );
+        assert!(terminal.options.iter().any(|o| o == "foot"));
+        // The remaining categories resolve from mimeapps.list.
+        assert_eq!(by_label("File manager").detail, "org.kde.dolphin.desktop");
+        assert_eq!(by_label("File manager").value, "Dolphin");
+        assert_eq!(by_label("Images").detail, "swayimg.desktop");
+        assert_eq!(by_label("PDF").detail, "evince.desktop");
+        assert_eq!(by_label("Editor").detail, "org.gnome.TextEditor.desktop");
+        for label in ["File manager", "Images", "PDF", "Editor"] {
+            assert!(by_label(label).selected > 0, "{label} must be set");
+        }
+    }
+
+    #[test]
+    fn unset_categories_show_not_set() {
+        let apps = vec![
+            meta("kitty.desktop", "kitty", true),
+            meta("foot.desktop", "foot", true),
+            DefaultAppMeta {
+                id: "zen.desktop".into(),
+                name: "Zen Browser".into(),
+                exec: Some("zen".into()),
+                mimes: vec!["text/html".into()],
+                terminal: false,
+            },
+        ];
+        let no_name = |_: &str| None;
+        let rows = defaults_rows(&HashMap::new(), None, None, &apps, &no_name);
+        let browser = rows.iter().find(|r| r.label == "Browser").unwrap();
+        assert_eq!(browser.detail, "");
+        assert_eq!(browser.value, "Not set");
+        assert_eq!(browser.selected, 0);
+        assert!(browser.options.iter().any(|o| o == "Zen Browser"));
+        // Two installed terminals, no explicit choice: unset.
+        let terminal = rows.iter().find(|r| r.label == "Terminal").unwrap();
+        assert_eq!(terminal.detail, "");
+        assert_eq!(terminal.value, "Not set");
+        assert_eq!(terminal.selected, 0);
+        // Bound terminal resolves when nothing is configured.
+        let rows = defaults_rows(&HashMap::new(), None, Some("foot"), &apps, &no_name);
+        let terminal = rows.iter().find(|r| r.label == "Terminal").unwrap();
+        assert_eq!(terminal.detail, "foot.desktop");
+        assert!(terminal.selected > 0);
+    }
 }
 
 // ------------------------------------------------------------------- printers
@@ -1247,6 +2019,14 @@ fn datetime() -> Page {
             selected: zones.iter().position(|zone| *zone == tz).unwrap_or(0) as i32,
             ..Row::default()
         });
+    } else {
+        time_rows.push(Row {
+            kind: "muted".into(),
+            id: "tz-unavailable".into(),
+            label: "Time zones couldn't be listed on this system.".into(),
+            no_separator: true,
+            ..Row::default()
+        });
     }
     time_rows.push(Row {
         kind: "seg".into(),
@@ -1258,36 +2038,35 @@ fn datetime() -> Page {
     });
     p = p.rows("Time", time_rows);
     if let Some(locale) = locale_info() {
-        let mut lang = Row {
+        let language_options = locale_options(&locale.locales, &locale.language);
+        let region_options = locale_options(&locale.locales, &locale.region);
+        let lang = Row {
             kind: "choice".into(),
             id: "language".into(),
             label: "Language".into(),
-            value: locale_name(&locale.language),
+            value: locale_label(&locale.language),
             detail: locale.language.clone(),
-            selected: locale
-                .locales
+            selected: language_options
                 .iter()
                 .position(|name| *name == locale.language)
                 .unwrap_or(0) as i32,
-            options: locale.locales.clone(),
+            options: language_options.iter().map(|id| locale_label(id)).collect(),
             ..Row::default()
         };
-        lang.options = locale.locales.clone();
-        let mut formats = Row {
+        let formats = Row {
             kind: "choice".into(),
             id: "region".into(),
             label: "Formats".into(),
             hint: sample_formats(&locale.region),
-            value: locale_name(&locale.region),
+            value: locale_label(&locale.region),
             detail: locale.region.clone(),
-            selected: locale
-                .locales
+            selected: region_options
                 .iter()
                 .position(|name| *name == locale.region)
                 .unwrap_or(0) as i32,
+            options: region_options.iter().map(|id| locale_label(id)).collect(),
             ..Row::default()
         };
-        formats.options = locale.locales.clone();
         let mut block = group("Language and region");
         block.hint = "Changes here apply the next time you log in.".into();
         block.rows = vec![lang, formats];
@@ -1301,6 +2080,32 @@ struct LocaleInfo {
     locales: Vec<String>,
     language: String,
     region: String,
+}
+
+/// The installed spelling of a configured locale, as the Tauri backend's
+/// `canonical_locale` does it: "en_US.UTF-8" in locale.conf matches the
+/// installed "en_US.utf8" from `locale -a`, so the dropdowns do not grow a
+/// second entry for the same locale.
+fn canonical_locale(choice: &str, installed: &[String]) -> Option<String> {
+    let normalized = |s: &str| s.to_ascii_lowercase().replace("utf-8", "utf8");
+    installed
+        .iter()
+        .find(|s| normalized(s) == normalized(choice))
+        .cloned()
+}
+
+/// One dropdown's option ids, in the Svelte order: the installed list as
+/// `locale -a` returned it, deduplicated keeping first occurrence, with the
+/// current value appended when it is not installed (`DateTime.svelte` builds
+/// `[...locales, language]` through a Set, and likewise for the region).
+fn locale_options(locales: &[String], current: &str) -> Vec<String> {
+    let mut options: Vec<String> = Vec::new();
+    for locale in locales.iter().chain(std::iter::once(&current.to_string())) {
+        if !options.contains(locale) {
+            options.push(locale.clone());
+        }
+    }
+    options
 }
 
 /// The keys `localectl set-locale` gets: the language plus every regional
@@ -1325,8 +2130,12 @@ fn clock_24h() -> bool {
 
 fn datetime_action(id: &str, action: &str, checked: bool) -> Result<(), String> {
     if id == "ntp" && action == "toggle" {
-        let out = Command::new("timedatectl")
-            .args(["set-ntp", if checked { "false" } else { "true" }])
+        let out = Command::new("pkexec")
+            .args([
+                "timedatectl",
+                "set-ntp",
+                if checked { "false" } else { "true" },
+            ])
             .output()
             .map_err(|error| error.to_string())?;
         return if out.status.success() {
@@ -1359,8 +2168,8 @@ fn datetime_action(id: &str, action: &str, checked: bool) -> Result<(), String> 
                 .unwrap_or(0),
         };
         let zone = zones.get(index).ok_or("unknown time zone")?;
-        let out = Command::new("timedatectl")
-            .args(["set-timezone", zone])
+        let out = Command::new("pkexec")
+            .args(["timedatectl", "set-timezone", zone])
             .output()
             .map_err(|error| error.to_string())?;
         return if out.status.success() {
@@ -1385,20 +2194,19 @@ fn datetime_action(id: &str, action: &str, checked: bool) -> Result<(), String> 
         } else {
             &locale.region
         };
+        let options = locale_options(&locale.locales, current);
         let index = match action
             .strip_prefix("seg:")
             .and_then(|index| index.parse::<usize>().ok())
         {
             Some(index) => index,
-            None => locale
-                .locales
+            None => options
                 .iter()
                 .position(|name| name == current)
-                .map(|index| (index + 1) % locale.locales.len())
+                .map(|index| (index + 1) % options.len())
                 .unwrap_or(0),
         };
-        let chosen = locale
-            .locales
+        let chosen = options
             .get(index)
             .ok_or("Choose an installed locale")?
             .clone();
@@ -1457,21 +2265,19 @@ fn locale_info() -> Option<LocaleInfo> {
     if region.is_empty() {
         region = language.clone();
     }
-    let mut locales: Vec<String> = run("locale", &["-a"])
+    // The backend returns every `locale -a` line unfiltered and unsorted;
+    // C and POSIX are real entries there (with their own labels), so keep
+    // them. The current values are canonicalized to the installed spelling.
+    let locales: Vec<String> = run("locale", &["-a"])
         .map(|s| {
             s.lines()
-                .filter(|l| {
-                    let l = l.trim();
-                    l.contains('.') && !l.starts_with("C.") && !l.starts_with("POSIX")
-                })
+                .filter(|l| !l.trim().is_empty())
                 .map(str::to_string)
                 .collect()
         })
         .unwrap_or_default();
-    locales.push(language.clone());
-    locales.push(region.clone());
-    locales.sort();
-    locales.dedup();
+    let language = canonical_locale(&language, &locales).unwrap_or(language);
+    let region = canonical_locale(&region, &locales).unwrap_or(region);
     Some(LocaleInfo {
         locales,
         language,
@@ -1479,29 +2285,864 @@ fn locale_info() -> Option<LocaleInfo> {
     })
 }
 
-fn locale_name(code: &str) -> String {
-    let tag = code.split('.').next().unwrap_or(code).replace('_', "-");
-    tag
+/// Human-readable name for a glibc locale id, porting
+/// `frontend/src/lib/localeNames.ts`: Svelte asks
+/// `Intl.DisplayNames(["en"], {type: "language", languageDisplay: "standard"})`
+/// for the base tag ("en_US.utf8" -> "English (United States)") and falls
+/// back to the raw id when Intl knows nothing better. The tables below hold
+/// the same ICU English names (dumped from `Intl.DisplayNames`); synthesis
+/// follows ICU's rules for tags it does not list, so unknown languages keep
+/// their code ("xx (YY)") and known languages with an unknown region read
+/// "English (Unknown Region)".
+fn table_lookup<'a>(table: &'a [(&str, &str)], key: &str) -> Option<&'a str> {
+    table
+        .iter()
+        .find(|(name, _)| *name == key)
+        .map(|(_, value)| *value)
+}
+
+fn locale_label(id: &str) -> String {
+    let base = id.split('.').next().unwrap_or(id);
+    let base = base.split('@').next().unwrap_or(base);
+    if base.is_empty() || base == "C" || base == "POSIX" {
+        return if id.starts_with("C.") || id == "C" {
+            "Computer default (C)".into()
+        } else {
+            id.into()
+        };
+    }
+    let mut parts = base.split('_');
+    let lang_raw = parts.next().unwrap_or(base);
+    if lang_raw.len() < 2
+        || lang_raw.len() > 3
+        || !lang_raw.chars().all(|c| c.is_ascii_alphabetic())
+    {
+        return id.into();
+    }
+    let lang_lower = lang_raw.to_ascii_lowercase();
+    // Deprecated ISO codes Intl canonicalizes (iw_IL, in_ID).
+    let lang = match lang_lower.as_str() {
+        "iw" => "he",
+        "in" => "id",
+        "ji" => "yi",
+        other => other,
+    };
+    let mut script: Option<String> = None;
+    let mut region: Option<String> = None;
+    for part in parts {
+        let alpha = part.chars().all(|c| c.is_ascii_alphabetic());
+        if part.len() == 4 && alpha && script.is_none() && region.is_none() {
+            let mut title = part.to_ascii_lowercase();
+            title.replace_range(..1, &part[..1].to_ascii_uppercase());
+            script = Some(title);
+        } else if (part.len() == 2 && alpha
+            || part.len() == 3 && part.chars().all(|c| c.is_ascii_digit()))
+            && region.is_none()
+        {
+            region = Some(part.to_ascii_uppercase());
+        } else {
+            return id.into();
+        }
+    }
+    let lang_name = table_lookup(LANGUAGE_NAMES, lang);
+    let mut qualifiers: Vec<String> = Vec::new();
+    if let Some(script) = &script {
+        qualifiers.push(
+            table_lookup(SCRIPT_NAMES, script)
+                .unwrap_or("Unknown Script")
+                .to_string(),
+        );
+    }
+    if let Some(region) = &region {
+        qualifiers.push(match lang_name {
+            Some(_) => table_lookup(REGION_NAMES, region)
+                .unwrap_or("Unknown Region")
+                .to_string(),
+            None => region.clone(),
+        });
+    }
+    let name = match lang_name {
+        Some(name) => name.to_string(),
+        None => lang_lower,
+    };
+    let result = if qualifiers.is_empty() {
+        name
+    } else {
+        format!("{name} ({})", qualifiers.join(", "))
+    };
+    if result == base {
+        id.into()
+    } else {
+        result
+    }
+}
+
+const LANGUAGE_NAMES: &[(&str, &str)] = &[
+    ("en", "English"),
+    ("de", "German"),
+    ("fr", "French"),
+    ("es", "Spanish"),
+    ("it", "Italian"),
+    ("pt", "Portuguese"),
+    ("nl", "Dutch"),
+    ("sv", "Swedish"),
+    ("da", "Danish"),
+    ("nb", "Norwegian Bokmål"),
+    ("nn", "Norwegian Nynorsk"),
+    ("no", "Norwegian"),
+    ("fi", "Finnish"),
+    ("ru", "Russian"),
+    ("uk", "Ukrainian"),
+    ("be", "Belarusian"),
+    ("pl", "Polish"),
+    ("cs", "Czech"),
+    ("sk", "Slovak"),
+    ("hu", "Hungarian"),
+    ("ro", "Romanian"),
+    ("bg", "Bulgarian"),
+    ("hr", "Croatian"),
+    ("sr", "Serbian"),
+    ("sl", "Slovenian"),
+    ("et", "Estonian"),
+    ("lv", "Latvian"),
+    ("lt", "Lithuanian"),
+    ("el", "Greek"),
+    ("tr", "Turkish"),
+    ("he", "Hebrew"),
+    ("iw", "Hebrew"),
+    ("yi", "Yiddish"),
+    ("ar", "Arabic"),
+    ("fa", "Persian"),
+    ("ur", "Urdu"),
+    ("hi", "Hindi"),
+    ("bn", "Bangla"),
+    ("ta", "Tamil"),
+    ("te", "Telugu"),
+    ("ml", "Malayalam"),
+    ("mr", "Marathi"),
+    ("gu", "Gujarati"),
+    ("kn", "Kannada"),
+    ("pa", "Punjabi"),
+    ("or", "Odia"),
+    ("as", "Assamese"),
+    ("zh", "Chinese"),
+    ("ja", "Japanese"),
+    ("ko", "Korean"),
+    ("th", "Thai"),
+    ("vi", "Vietnamese"),
+    ("id", "Indonesian"),
+    ("in", "Indonesian"),
+    ("ms", "Malay"),
+    ("fil", "Filipino"),
+    ("tl", "Filipino"),
+    ("ca", "Catalan"),
+    ("eu", "Basque"),
+    ("gl", "Galician"),
+    ("cy", "Welsh"),
+    ("ga", "Irish"),
+    ("gd", "Scottish Gaelic"),
+    ("br", "Breton"),
+    ("fy", "Western Frisian"),
+    ("is", "Icelandic"),
+    ("mt", "Maltese"),
+    ("sq", "Albanian"),
+    ("mk", "Macedonian"),
+    ("bs", "Bosnian"),
+    ("az", "Azerbaijani"),
+    ("ka", "Georgian"),
+    ("hy", "Armenian"),
+    ("kk", "Kazakh"),
+    ("ky", "Kyrgyz"),
+    ("uz", "Uzbek"),
+    ("tg", "Tajik"),
+    ("tk", "Turkmen"),
+    ("mn", "Mongolian"),
+    ("ne", "Nepali"),
+    ("si", "Sinhala"),
+    ("km", "Khmer"),
+    ("lo", "Lao"),
+    ("my", "Burmese"),
+    ("am", "Amharic"),
+    ("ti", "Tigrinya"),
+    ("so", "Somali"),
+    ("sw", "Swahili"),
+    ("yo", "Yoruba"),
+    ("ig", "Igbo"),
+    ("ha", "Hausa"),
+    ("zu", "Zulu"),
+    ("af", "Afrikaans"),
+    ("st", "Southern Sotho"),
+    ("tn", "Tswana"),
+    ("xh", "Xhosa"),
+    ("rw", "Kinyarwanda"),
+    ("ast", "Asturian"),
+    ("co", "Corsican"),
+    ("lb", "Luxembourgish"),
+    ("rm", "Romansh"),
+    ("sa", "Sanskrit"),
+    ("dz", "Dzongkha"),
+    ("bo", "Tibetan"),
+    ("ug", "Uyghur"),
+    ("ps", "Pashto"),
+    ("ku", "Kurdish"),
+    ("sd", "Sindhi"),
+    ("ks", "Kashmiri"),
+    ("doi", "Dogri"),
+    ("mai", "Maithili"),
+    ("mni", "Manipuri"),
+    ("sat", "Santali"),
+    ("brx", "Bodo"),
+    ("tcy", "Tulu"),
+    ("gom", "Konkani"),
+    ("chr", "Cherokee"),
+    ("kl", "Kalaallisut"),
+    ("fo", "Faroese"),
+    ("mi", "Māori"),
+    ("haw", "Hawaiian"),
+    ("sm", "Samoan"),
+    ("dv", "Divehi"),
+    ("ii", "Sichuan Yi"),
+    ("gn", "Guarani"),
+    ("ay", "Aymara"),
+    ("qu", "Quechua"),
+    ("an", "Aragonese"),
+    ("wa", "Walloon"),
+    ("li", "Limburgish"),
+    ("nds", "Low German"),
+    ("frr", "Northern Frisian"),
+    ("sma", "Southern Sami"),
+    ("sme", "Northern Sami"),
+    ("smj", "Lule Sami"),
+    ("smn", "Inari Sami"),
+    ("sms", "Skolt Sami"),
+    ("se", "Northern Sami"),
+    ("oc", "Occitan"),
+    ("sc", "Sardinian"),
+    ("yue", "Cantonese"),
+];
+
+const REGION_NAMES: &[(&str, &str)] = &[
+    ("US", "United States"),
+    ("GB", "United Kingdom"),
+    ("AU", "Australia"),
+    ("CA", "Canada"),
+    ("NZ", "New Zealand"),
+    ("IE", "Ireland"),
+    ("IN", "India"),
+    ("ZA", "South Africa"),
+    ("SG", "Singapore"),
+    ("PH", "Philippines"),
+    ("DE", "Germany"),
+    ("AT", "Austria"),
+    ("CH", "Switzerland"),
+    ("FR", "France"),
+    ("BE", "Belgium"),
+    ("ES", "Spain"),
+    ("MX", "Mexico"),
+    ("AR", "Argentina"),
+    ("CL", "Chile"),
+    ("CO", "Colombia"),
+    ("PE", "Peru"),
+    ("VE", "Venezuela"),
+    ("PT", "Portugal"),
+    ("BR", "Brazil"),
+    ("IT", "Italy"),
+    ("NL", "Netherlands"),
+    ("SE", "Sweden"),
+    ("FI", "Finland"),
+    ("DK", "Denmark"),
+    ("NO", "Norway"),
+    ("RU", "Russia"),
+    ("UA", "Ukraine"),
+    ("BY", "Belarus"),
+    ("PL", "Poland"),
+    ("CZ", "Czechia"),
+    ("SK", "Slovakia"),
+    ("HU", "Hungary"),
+    ("RO", "Romania"),
+    ("BG", "Bulgaria"),
+    ("HR", "Croatia"),
+    ("RS", "Serbia"),
+    ("SI", "Slovenia"),
+    ("EE", "Estonia"),
+    ("LV", "Latvia"),
+    ("LT", "Lithuania"),
+    ("GR", "Greece"),
+    ("TR", "Türkiye"),
+    ("IL", "Israel"),
+    ("EG", "Egypt"),
+    ("SA", "Saudi Arabia"),
+    ("IR", "Iran"),
+    ("PK", "Pakistan"),
+    ("BD", "Bangladesh"),
+    ("LK", "Sri Lanka"),
+    ("NP", "Nepal"),
+    ("CN", "China"),
+    ("TW", "Taiwan"),
+    ("HK", "Hong Kong SAR China"),
+    ("MO", "Macao SAR China"),
+    ("JP", "Japan"),
+    ("KR", "South Korea"),
+    ("TH", "Thailand"),
+    ("VN", "Vietnam"),
+    ("ID", "Indonesia"),
+    ("MY", "Malaysia"),
+    ("KH", "Cambodia"),
+    ("LA", "Laos"),
+    ("MM", "Myanmar [Burma]"),
+    ("CY", "Cyprus"),
+    ("AL", "Albania"),
+    ("MK", "North Macedonia"),
+    ("BA", "Bosnia & Herzegovina"),
+    ("AZ", "Azerbaijan"),
+    ("GE", "Georgia"),
+    ("AM", "Armenia"),
+    ("KZ", "Kazakhstan"),
+    ("KG", "Kyrgyzstan"),
+    ("UZ", "Uzbekistan"),
+    ("TJ", "Tajikistan"),
+    ("TM", "Turkmenistan"),
+    ("MN", "Mongolia"),
+    ("AF", "Afghanistan"),
+    ("KE", "Kenya"),
+    ("NG", "Nigeria"),
+    ("ET", "Ethiopia"),
+    ("SO", "Somalia"),
+    ("TZ", "Tanzania"),
+    ("UG", "Uganda"),
+    ("GH", "Ghana"),
+    ("ZW", "Zimbabwe"),
+    ("MZ", "Mozambique"),
+    ("IS", "Iceland"),
+    ("MT", "Malta"),
+    ("LU", "Luxembourg"),
+    ("LI", "Liechtenstein"),
+    ("AD", "Andorra"),
+    ("MC", "Monaco"),
+    ("SM", "San Marino"),
+    ("VA", "Vatican City"),
+    ("FO", "Faroe Islands"),
+    ("GL", "Greenland"),
+    ("GI", "Gibraltar"),
+    ("JE", "Jersey"),
+    ("GG", "Guernsey"),
+    ("IM", "Isle of Man"),
+    ("AX", "Åland Islands"),
+    ("BV", "Bouvet Island"),
+    ("GS", "South Georgia & South Sandwich Islands"),
+    ("HM", "Heard & McDonald Islands"),
+    ("IO", "British Indian Ocean Territory"),
+    ("SH", "St. Helena"),
+    ("UM", "U.S. Outlying Islands"),
+    ("AQ", "Antarctica"),
+    ("BQ", "Caribbean Netherlands"),
+    ("CW", "Curaçao"),
+    ("SS", "South Sudan"),
+    ("SX", "Sint Maarten"),
+    ("MF", "St. Martin"),
+    ("BL", "St. Barthélemy"),
+    ("GF", "French Guiana"),
+    ("GP", "Guadeloupe"),
+    ("MQ", "Martinique"),
+    ("RE", "Réunion"),
+    ("YT", "Mayotte"),
+    ("NC", "New Caledonia"),
+    ("PF", "French Polynesia"),
+    ("NU", "Niue"),
+    ("TK", "Tokelau"),
+    ("WS", "Samoa"),
+    ("TO", "Tonga"),
+    ("VU", "Vanuatu"),
+    ("SB", "Solomon Islands"),
+    ("FJ", "Fiji"),
+    ("KI", "Kiribati"),
+    ("NR", "Nauru"),
+    ("PW", "Palau"),
+    ("MH", "Marshall Islands"),
+    ("FM", "Micronesia"),
+    ("GU", "Guam"),
+    ("MP", "Northern Mariana Islands"),
+    ("AS", "American Samoa"),
+    ("VI", "U.S. Virgin Islands"),
+    ("PR", "Puerto Rico"),
+    ("419", "Latin America"),
+    ("150", "Europe"),
+    ("001", "world"),
+    ("009", "Oceania"),
+    ("015", "Northern Africa"),
+    ("018", "Southern Africa"),
+    ("021", "Northern America"),
+    ("029", "Caribbean"),
+    ("030", "Eastern Asia"),
+    ("034", "Southern Asia"),
+    ("039", "Southern Europe"),
+    ("053", "Australasia"),
+    ("057", "Micronesian Region"),
+    ("061", "Polynesia"),
+    ("081", "081"),
+    ("082", "082"),
+    ("084", "Belize"),
+    ("087", "087"),
+    ("090", "Solomon Islands"),
+    ("104", "Myanmar [Burma]"),
+    ("122", "122"),
+    ("140", "Central African Republic"),
+    ("142", "Asia"),
+    ("143", "Central Asia"),
+    ("145", "Western Asia"),
+    ("149", "149"),
+    ("151", "Eastern Europe"),
+    ("154", "Northern Europe"),
+    ("155", "Western Europe"),
+    ("160", "160"),
+    ("185", "185"),
+    ("187", "187"),
+    ("202", "Sub-Saharan Africa"),
+    ("203", "Czechia"),
+    ("205", "205"),
+    ("210", "210"),
+    ("211", "211"),
+    ("212", "Dominica"),
+    ("213", "213"),
+    ("214", "Dominican Republic"),
+    ("215", "215"),
+    ("216", "216"),
+    ("217", "217"),
+    ("218", "Ecuador"),
+    ("219", "219"),
+    ("220", "220"),
+    ("221", "221"),
+    ("222", "El Salvador"),
+    ("223", "223"),
+    ("224", "224"),
+    ("225", "225"),
+    ("226", "Equatorial Guinea"),
+    ("227", "227"),
+    ("228", "228"),
+    ("229", "229"),
+    ("230", "Ethiopia"),
+    ("231", "Ethiopia"),
+    ("232", "Eritrea"),
+    ("233", "Estonia"),
+    ("234", "Faroe Islands"),
+    ("235", "235"),
+    ("236", "236"),
+    ("237", "237"),
+    ("238", "Falkland Islands"),
+    ("239", "South Georgia & South Sandwich Islands"),
+    ("242", "Fiji"),
+    ("243", "243"),
+    ("244", "244"),
+    ("245", "245"),
+    ("246", "Finland"),
+    ("247", "247"),
+    ("248", "Åland Islands"),
+    ("249", "France"),
+    ("250", "France"),
+    ("251", "251"),
+    ("252", "252"),
+    ("253", "253"),
+    ("254", "French Guiana"),
+    ("255", "255"),
+    ("256", "256"),
+    ("257", "257"),
+    ("258", "French Polynesia"),
+    ("259", "259"),
+    ("260", "French Southern Territories"),
+    ("261", "261"),
+    ("262", "Djibouti"),
+    ("263", "263"),
+    ("264", "264"),
+    ("265", "265"),
+    ("266", "Gabon"),
+    ("267", "267"),
+    ("268", "Georgia"),
+    ("269", "269"),
+    ("270", "Gambia"),
+    ("271", "271"),
+    ("272", "272"),
+    ("273", "273"),
+    ("274", "274"),
+    ("275", "Palestinian Territories"),
+    ("276", "Germany"),
+    ("277", "277"),
+    ("278", "Germany"),
+    ("279", "279"),
+    ("280", "Germany"),
+    ("281", "281"),
+    ("282", "282"),
+    ("283", "283"),
+    ("284", "284"),
+    ("285", "285"),
+    ("286", "286"),
+    ("287", "287"),
+    ("288", "Ghana"),
+    ("289", "289"),
+    ("290", "290"),
+    ("291", "291"),
+    ("292", "Gibraltar"),
+    ("293", "293"),
+    ("294", "294"),
+    ("295", "295"),
+    ("296", "Kiribati"),
+    ("297", "297"),
+    ("298", "298"),
+    ("299", "299"),
+    ("300", "Greece"),
+    ("301", "301"),
+    ("302", "302"),
+    ("303", "303"),
+    ("304", "Greenland"),
+    ("305", "305"),
+    ("306", "306"),
+    ("307", "307"),
+    ("308", "Grenada"),
+    ("309", "309"),
+    ("310", "310"),
+];
+
+const SCRIPT_NAMES: &[(&str, &str)] = &[
+    ("Hans", "Simplified"),
+    ("Hant", "Traditional"),
+    ("Latn", "Latin"),
+    ("Cyrl", "Cyrillic"),
+    ("Arab", "Arabic"),
+    ("Deva", "Devanagari"),
+    ("Ethi", "Ethiopic"),
+    ("Geor", "Georgian"),
+    ("Grek", "Greek"),
+    ("Hang", "Hangul"),
+    ("Hani", "Han"),
+    ("Hebr", "Hebrew"),
+    ("Jpan", "Japanese"),
+    ("Kore", "Korean"),
+    ("Thai", "Thai"),
+    ("Tibt", "Tibetan"),
+    ("Armn", "Armenian"),
+    ("Beng", "Bangla"),
+    ("Guru", "Gurmukhi"),
+    ("Gujr", "Gujarati"),
+    ("Knda", "Kannada"),
+    ("Mlym", "Malayalam"),
+    ("Orya", "Odia"),
+    ("Sinh", "Sinhala"),
+    ("Taml", "Tamil"),
+    ("Telu", "Telugu"),
+    ("Khmr", "Khmer"),
+    ("Laoo", "Lao"),
+    ("Mymr", "Myanmar"),
+    ("Thaa", "Thaana"),
+    ("Adlm", "Adlam"),
+    ("Bali", "Balinese"),
+    ("Bamu", "Bamum"),
+    ("Bass", "Bassa Vah"),
+    ("Batk", "Batak"),
+    ("Brai", "Braille"),
+    ("Bugi", "Buginese"),
+    ("Buhd", "Buhid"),
+    ("Cakm", "Chakma"),
+    ("Cans", "Unified Canadian Aboriginal Syllabics"),
+    ("Cher", "Cherokee"),
+    ("Cham", "Cham"),
+    ("Copt", "Coptic"),
+    ("Cprt", "Cypriot"),
+    ("Dsrt", "Deseret"),
+    ("Egyp", "Egyptian hieroglyphs"),
+    ("Elba", "Elbasan"),
+    ("Elym", "Elymaic"),
+    ("Glag", "Glagolitic"),
+    ("Goth", "Gothic"),
+    ("Gran", "Grantha"),
+    ("Hano", "Hanunoo"),
+    ("Hatr", "Hatran"),
+    ("Hung", "Old Hungarian"),
+    ("Ital", "Old Italic"),
+    ("Java", "Javanese"),
+    ("Kali", "Kayah Li"),
+    ("Khar", "Kharoshthi"),
+    ("Khoj", "Khojki"),
+    ("Lana", "Lanna"),
+    ("Lepc", "Lepcha"),
+    ("Limb", "Limbu"),
+    ("Lina", "Linear A"),
+    ("Linb", "Linear B"),
+    ("Lisu", "Fraser"),
+    ("Lyci", "Lycian"),
+    ("Lydi", "Lydian"),
+    ("Mahj", "Mahajani"),
+    ("Maka", "Makasar"),
+    ("Mand", "Mandaean"),
+    ("Mani", "Manichaean"),
+    ("Marc", "Marchen"),
+    ("Medf", "Medefaidrin"),
+    ("Mend", "Mende"),
+    ("Merc", "Meroitic Cursive"),
+    ("Mero", "Meroitic"),
+    ("Modi", "Modi"),
+    ("Mong", "Mongolian"),
+    ("Mroo", "Mro"),
+    ("Mtei", "Meitei Mayek"),
+    ("Mult", "Multani"),
+    ("Narb", "Old North Arabian"),
+    ("Nbat", "Nabataean"),
+    ("Newa", "Newa"),
+    ("Nkoo", "N’Ko"),
+    ("Ogam", "Ogham"),
+    ("Olck", "Ol Chiki"),
+    ("Orkh", "Orkhon"),
+    ("Osma", "Osmanya"),
+    ("Ougr", "Old Uyghur"),
+    ("Palm", "Palmyrene"),
+    ("Pauc", "Pau Cin Hau"),
+    ("Perm", "Old Permic"),
+    ("Phag", "Phags-pa"),
+    ("Phlp", "Psalter Pahlavi"),
+    ("Phnx", "Phoenician"),
+    ("Plrd", "Pollard Phonetic"),
+    ("Prti", "Inscriptional Parthian"),
+    ("Ranj", "Ranj"),
+    ("Runr", "Runic"),
+    ("Samr", "Samaritan"),
+    ("Sarb", "Old South Arabian"),
+    ("Saur", "Sourashtra"),
+    ("Sgnw", "SignWriting"),
+    ("Shaw", "Shavian"),
+    ("Shrd", "Sharada"),
+    ("Sind", "Khudawadi"),
+    ("Sogd", "Sogdian"),
+    ("Sora", "Sora Sompeng"),
+    ("Soyo", "Soyombo"),
+    ("Sund", "Sundanese"),
+    ("Sylo", "Syloti Nagri"),
+    ("Syrc", "Syriac"),
+    ("Tagb", "Tagbanwa"),
+    ("Tagr", "Tagr"),
+    ("Tale", "Tai Le"),
+    ("Talu", "New Tai Lue"),
+    ("Tang", "Tangut"),
+    ("Tavt", "Tai Viet"),
+    ("Tfng", "Tifinagh"),
+    ("Tglg", "Tagalog"),
+    ("Tirh", "Tirhuta"),
+    ("Tnsa", "Tangsa"),
+    ("Toto", "Toto"),
+    ("Ugar", "Ugaritic"),
+    ("Vaii", "Vai"),
+    ("Visp", "Visible Speech"),
+    ("Vith", "Vithkuqi"),
+    ("Wara", "Varang Kshiti"),
+    ("Wcho", "Wancho"),
+    ("Xpeo", "Old Persian"),
+    ("Xsux", "Sumero-Akkadian Cuneiform"),
+    ("Yiii", "Yi"),
+    ("Zanb", "Zanabazar Square"),
+    ("Zinh", "Inherited"),
+    ("Zmth", "Mathematical Notation"),
+    ("Zsye", "Emoji"),
+    ("Zyyy", "Common"),
+    ("Zzzz", "Unknown Script"),
+];
+
+const SAMPLE_FALLBACK: &str = "Dates, numbers, currency and measurements.";
+
+/// (tag, date template, grouping separator, decimal separator) for the
+/// Formats preview. Templates use {Y}, {M}, {D} and {Y+543} for the
+/// Buddhist year th-TH uses. Values were captured from the same ICU
+/// defaults Svelte's `toLocaleDateString` / `toLocaleString` calls use
+/// (default options, 1234.56) for 2026-12-19; locales whose digits are not
+/// Latin (ar, fa, ne, my, dz, sa, ks) are left out and fall back to the
+/// en-US pattern below, as Intl's root does for unknown tags.
+type SamplePattern = (&'static str, &'static str, Option<char>, char);
+const SAMPLE_EN_US: SamplePattern = ("en-us", "{M}/{D}/{Y}", Some(','), '.');
+
+const SAMPLE_PATTERNS: &[SamplePattern] = &[
+    ("en-us", "{M}/{D}/{Y}", Some(','), '.'), // "12/19/2026" | "1,234.56"
+    ("en-gb", "{D}/{M}/{Y}", Some(','), '.'), // "19/12/2026" | "1,234.56"
+    ("en-au", "{D}/{M}/{Y}", Some(','), '.'), // "19/12/2026" | "1,234.56"
+    ("en-ca", "{Y}-{M}-{D}", Some(','), '.'), // "2026-12-19" | "1,234.56"
+    ("en-nz", "{D}/{M}/{Y}", Some(','), '.'), // "19/12/2026" | "1,234.56"
+    ("en-ie", "{D}/{M}/{Y}", Some(','), '.'), // "19/12/2026" | "1,234.56"
+    ("en-in", "{D}/{M}/{Y}", Some(','), '.'), // "19/12/2026" | "1,234.56"
+    ("en-za", "{Y}/{M}/{D}", Some('\u{a0}'), ','), // "2026/12/19" | "1 234,56"
+    ("en-sg", "{D}/{M}/{Y}", Some(','), '.'), // "19/12/2026" | "1,234.56"
+    ("en-ph", "{M}/{D}/{Y}", Some(','), '.'), // "12/19/2026" | "1,234.56"
+    ("de-de", "{D}.{M}.{Y}", Some('.'), ','), // "19.12.2026" | "1.234,56"
+    ("de-at", "{D}.{M}.{Y}", Some('\u{a0}'), ','), // "19.12.2026" | "1 234,56"
+    ("de-ch", "{D}.{M}.{Y}", Some('\''), '.'), // "19.12.2026" | "1'234.56"
+    ("fr-fr", "{D}/{M}/{Y}", Some('\u{202f}'), ','), // "19/12/2026" | "1 234,56"
+    ("fr-ca", "{Y}-{M}-{D}", Some('\u{a0}'), ','), // "2026-12-19" | "1 234,56"
+    ("fr-be", "{D}/{M}/{Y}", Some('\u{202f}'), ','), // "19/12/2026" | "1 234,56"
+    ("es-es", "{D}/{M}/{Y}", None, ','),      // "19/12/2026" | "1234,56"
+    ("es-mx", "{D}/{M}/{Y}", Some(','), '.'), // "19/12/2026" | "1,234.56"
+    ("es-ar", "{D}/{M}/{Y}", Some('.'), ','), // "19/12/2026" | "1.234,56"
+    ("es-cl", "{D}-{M}-{Y}", Some('.'), ','), // "19-12-2026" | "1.234,56"
+    ("pt-pt", "{D}/{M}/{Y}", None, ','),      // "19/12/2026" | "1234,56"
+    ("pt-br", "{D}/{M}/{Y}", Some('.'), ','), // "19/12/2026" | "1.234,56"
+    ("it-it", "{D}/{M}/{Y}", None, ','),      // "19/12/2026" | "1234,56"
+    ("it-ch", "{D}/{M}/{Y}", None, '.'),      // "19/12/2026" | "1234.56"
+    ("nl-nl", "{D}-{M}-{Y}", Some('.'), ','), // "19-12-2026" | "1.234,56"
+    ("nl-be", "{D}/{M}/{Y}", Some('.'), ','), // "19/12/2026" | "1.234,56"
+    ("sv-se", "{Y}-{M}-{D}", Some('\u{a0}'), ','), // "2026-12-19" | "1 234,56"
+    ("sv-fi", "{D}.{M}.{Y}", Some('\u{a0}'), ','), // "19.12.2026" | "1 234,56"
+    ("da-dk", "{D}.{M}.{Y}", Some('.'), ','), // "19.12.2026" | "1.234,56"
+    ("nb-no", "{D}.{M}.{Y}", Some('\u{a0}'), ','), // "19.12.2026" | "1 234,56"
+    ("nn-no", "{D}.{M}.{Y}", Some('\u{a0}'), ','), // "19.12.2026" | "1 234,56"
+    ("fi-fi", "{D}.{M}.{Y}", Some('\u{a0}'), ','), // "19.12.2026" | "1 234,56"
+    ("ru-ru", "{D}.{M}.{Y}", Some('\u{a0}'), ','), // "19.12.2026" | "1 234,56"
+    ("uk-ua", "{D}.{M}.{Y}", Some('\u{a0}'), ','), // "19.12.2026" | "1 234,56"
+    ("be-by", "{D}.{M}.{Y}", None, ','),      // "19.12.2026" | "1234,56"
+    ("pl-pl", "{D}.{M}.{Y}", None, ','),      // "19.12.2026" | "1234,56"
+    ("cs-cz", "{D}. {M}. {Y}", Some('\u{a0}'), ','), // "19. 12. 2026" | "1 234,56"
+    ("sk-sk", "{D}. {M}. {Y}", Some('\u{a0}'), ','), // "19. 12. 2026" | "1 234,56"
+    ("hu-hu", "{Y}. {M}. {D}.", None, ','),   // "2026. 12. 19." | "1234,56"
+    ("ro-ro", "{D}.{M}.{Y}", Some('.'), ','), // "19.12.2026" | "1.234,56"
+    ("bg-bg", "{D}.{M}.{Y} г.", None, ','),   // "19.12.2026 г." | "1234,56"
+    ("hr-hr", "{D}. {M}. {Y}.", Some('.'), ','), // "19. 12. 2026." | "1.234,56"
+    ("sr-rs", "{D}. {M}. {Y}.", Some('.'), ','), // "19. 12. 2026." | "1.234,56"
+    ("sl-si", "{D}. {M}. {Y}", None, ','),    // "19. 12. 2026" | "1234,56"
+    ("et-ee", "{D}.{M}.{Y}", None, ','),      // "19.12.2026" | "1234,56"
+    ("lv-lv", "{D}.{M}.{Y}.", None, ','),     // "19.12.2026." | "1234,56"
+    ("lt-lt", "{Y}-{M}-{D}", Some('\u{a0}'), ','), // "2026-12-19" | "1 234,56"
+    ("el-gr", "{D}/{M}/{Y}", Some('.'), ','), // "19/12/2026" | "1.234,56"
+    ("tr-tr", "{D}.{M}.{Y}", Some('.'), ','), // "19.12.2026" | "1.234,56"
+    ("he-il", "{D}.{M}.{Y}", Some(','), '.'), // "19.12.2026" | "1,234.56"
+    ("hi-in", "{D}/{M}/{Y}", Some(','), '.'), // "19/12/2026" | "1,234.56"
+    ("zh-cn", "{Y}/{M}/{D}", Some(','), '.'), // "2026/12/19" | "1,234.56"
+    ("zh-tw", "{Y}/{M}/{D}", Some(','), '.'), // "2026/12/19" | "1,234.56"
+    ("zh-hk", "{D}/{M}/{Y}", Some(','), '.'), // "19/12/2026" | "1,234.56"
+    ("ja-jp", "{Y}/{M}/{D}", Some(','), '.'), // "2026/12/19" | "1,234.56"
+    ("ko-kr", "{Y}. {M}. {D}.", Some(','), '.'), // "2026. 12. 19." | "1,234.56"
+    ("th-th", "{D}/{M}/{Y+543}", Some(','), '.'), // "19/12/2569" | "1,234.56"
+    ("vi-vn", "{D}/{M}/{Y}", Some('.'), ','), // "19/12/2026" | "1.234,56"
+    ("id-id", "{D}/{M}/{Y}", Some('.'), ','), // "19/12/2026" | "1.234,56"
+    ("ms-my", "{D}/{M}/{Y}", Some(','), '.'), // "19/12/2026" | "1,234.56"
+    ("fil-ph", "{M}/{D}/{Y}", Some(','), '.'), // "12/19/2026" | "1,234.56"
+    ("ca-es", "{D}/{M}/{Y}", Some('.'), ','), // "19/12/2026" | "1.234,56"
+    ("eu-es", "{Y}/{M}/{D}", Some('.'), ','), // "2026/12/19" | "1.234,56"
+    ("gl-es", "{D}/{M}/{Y}", Some('.'), ','), // "19/12/2026" | "1.234,56"
+    ("cy-gb", "{D}/{M}/{Y}", Some(','), '.'), // "19/12/2026" | "1,234.56"
+    ("ga-ie", "{D}/{M}/{Y}", Some(','), '.'), // "19/12/2026" | "1,234.56"
+    ("gd-gb", "{D}/{M}/{Y}", Some(','), '.'), // "19/12/2026" | "1,234.56"
+    ("af-za", "{Y}-{M}-{D}", Some('\u{a0}'), ','), // "2026-12-19" | "1 234,56"
+    ("sq-al", "{D}.{M}.{Y}", None, ','),      // "19.12.2026" | "1234,56"
+    ("mk-mk", "{D}.{M}.{Y} г.", Some('.'), ','), // "19.12.2026 г." | "1.234,56"
+    ("bs-ba", "{D}. {M}. {Y}.", Some('.'), ','), // "19. 12. 2026." | "1.234,56"
+    ("az-az", "{D}.{M}.{Y}", Some('.'), ','), // "19.12.2026" | "1.234,56"
+    ("ka-ge", "{D}.{M}.{Y}", None, ','),      // "19.12.2026" | "1234,56"
+    ("hy-am", "{D}.{M}.{Y}", None, ','),      // "19.12.2026" | "1234,56"
+    ("kk-kz", "{D}.{M}.{Y}", Some('\u{a0}'), ','), // "19.12.2026" | "1 234,56"
+    ("ky-kg", "{Y}-{D}-{M}", Some('\u{a0}'), ','), // "2026-19-12" | "1 234,56"
+    ("uz-uz", "{D}/{M}/{Y}", Some('\u{a0}'), ','), // "19/12/2026" | "1 234,56"
+    ("tg-tj", "{D}.{M}.{Y}", Some('\u{a0}'), ','), // "19.12.2026" | "1 234,56"
+    ("tk-tm", "{D}.{M}.{Y}", Some('\u{a0}'), ','), // "19.12.2026" | "1 234,56"
+    ("mn-mn", "{Y}.{M}.{D}", Some(','), '.'), // "2026.12.19" | "1,234.56"
+    ("si-lk", "{Y}-{M}-{D}", Some(','), '.'), // "2026-12-19" | "1,234.56"
+    ("km-kh", "{D}/{M}/{Y}", Some(','), '.'), // "19/12/2026" | "1,234.56"
+    ("lo-la", "{D}/{M}/{Y}", Some('.'), ','), // "19/12/2026" | "1.234,56"
+    ("am-et", "{D}/{M}/{Y}", Some(','), '.'), // "19/12/2026" | "1,234.56"
+    ("ti-er", "{M}/{D}/{Y}", Some(','), '.'), // "12/19/2026" | "1,234.56"
+    ("so-so", "{M}/{D}/{Y}", Some(','), '.'), // "12/19/2026" | "1,234.56"
+    ("sw-ke", "{D}/{M}/{Y}", Some(','), '.'), // "19/12/2026" | "1,234.56"
+    ("is-is", "{D}.{M}.{Y}", Some('.'), ','), // "19.12.2026" | "1.234,56"
+    ("mt-mt", "{M}/{D}/{Y}", Some(','), '.'), // "12/19/2026" | "1,234.56"
+    ("lb-lu", "{D}.{M}.{Y}", Some('.'), ','), // "19.12.2026" | "1.234,56"
+    ("ast-es", "{D}/{M}/{Y}", Some('.'), ','), // "19/12/2026" | "1.234,56"
+    ("oc-fr", "{D}/{M}/{Y}", Some('\u{a0}'), ','), // "19/12/2026" | "1 234,56"
+    ("wa-be", "{M}/{D}/{Y}", Some(','), '.'), // "12/19/2026" | "1,234.56"
+    ("fy-nl", "{D}-{M}-{Y}", Some('.'), ','), // "19-12-2026" | "1.234,56"
+    ("fo-fo", "{D}.{M}.{Y}", Some('.'), ','), // "19.12.2026" | "1.234,56"
+    ("kl-gl", "{Y}-{M}-{D}", Some('.'), ','), // "2026-12-19" | "1.234,56"
+    ("mi-nz", "{D}-{M}-{Y}", Some(','), '.'), // "19-12-2026" | "1,234.56"
+    ("haw-us", "{D}/{M}/{Y}", Some(','), '.'), // "19/12/2026" | "1,234.56"
+    ("sm-ws", "{M}/{D}/{Y}", Some(','), '.'), // "12/19/2026" | "1,234.56"
+    ("to-to", "{D}/{M}/{Y}", Some(','), '.'), // "19/12/2026" | "1,234.56"
+    ("chr-us", "{M}/{D}/{Y}", Some(','), '.'), // "12/19/2026" | "1,234.56"
+    ("ii-cn", "{Y}-{M}-{D}", Some(','), '.'), // "2026-12-19" | "1,234.56"
+    ("ug-cn", "{Y}-{D}-{M}", Some(','), '.'), // "2026-19-12" | "1,234.56"
+    ("bo-cn", "{Y}-{M}-{D}", Some(','), '.'), // "2026-12-19" | "1,234.56"
+];
+
+/// Svelte's preview: `new Date().toLocaleDateString(tag)` and
+/// `(1234.56).toLocaleString(tag)` with default options for
+/// `tag = region.split(".")[0]` with "_" turned into "-", falling back to
+/// SAMPLE_FALLBACK when Intl rejects the tag (including "C"). Intl accepts
+/// "POSIX" and formats it like en-US, so that case keeps the en-US pattern.
+fn format_sample_preview(region: &str, year: i32, month: u32, day: u32) -> String {
+    if region.is_empty() {
+        return SAMPLE_FALLBACK.into();
+    }
+    let base = region.split('.').next().unwrap_or(region);
+    if base.is_empty() || base.contains('@') || base == "C" {
+        return SAMPLE_FALLBACK.into();
+    }
+    let render = |pattern: &SamplePattern| {
+        let date = pattern
+            .1
+            .replace("{Y+543}", &(year + 543).to_string())
+            .replace("{Y}", &year.to_string())
+            .replace("{M}", &month.to_string())
+            .replace("{D}", &day.to_string());
+        let int_part = match pattern.2 {
+            Some(group) => format!("1{group}234"),
+            None => "1234".to_string(),
+        };
+        format!("{date} · {int_part}{}56", pattern.3)
+    };
+    if base == "POSIX" {
+        return render(&SAMPLE_EN_US);
+    }
+    let Some(tag) = normalized_preview_tag(base) else {
+        return SAMPLE_FALLBACK.into();
+    };
+    let pattern = SAMPLE_PATTERNS
+        .iter()
+        .find(|(name, _, _, _)| *name == tag)
+        .unwrap_or(&SAMPLE_EN_US);
+    render(pattern)
+}
+
+/// Lowercase hyphenated form of a structurally valid tag ("de_DE" ->
+/// "de-de"), or None when Intl would reject it.
+fn normalized_preview_tag(base: &str) -> Option<String> {
+    let mut parts = base.split('_');
+    let lang = parts.next()?;
+    if lang.len() < 2 || lang.len() > 3 || !lang.chars().all(|c| c.is_ascii_alphabetic()) {
+        return None;
+    }
+    let mut tag = vec![lang.to_ascii_lowercase()];
+    let mut seen_script = false;
+    let mut seen_region = false;
+    for part in parts {
+        let alpha = part.chars().all(|c| c.is_ascii_alphabetic());
+        if part.len() == 4 && alpha && !seen_script && !seen_region {
+            let mut title = part.to_ascii_lowercase();
+            title.replace_range(..1, &part[..1].to_ascii_uppercase());
+            tag.push(title.to_ascii_lowercase());
+            seen_script = true;
+        } else if (part.len() == 2 && alpha
+            || part.len() == 3 && part.chars().all(|c| c.is_ascii_digit()))
+            && !seen_region
+        {
+            tag.push(part.to_ascii_lowercase());
+            seen_region = true;
+        } else {
+            return None;
+        }
+    }
+    Some(tag.join("-"))
 }
 
 fn sample_formats(region: &str) -> String {
-    if region.is_empty() {
-        return "Dates, numbers, currency and measurements.".into();
-    }
-    let date = run("env", &[&format!("LC_ALL={region}"), "date", "+%x"])
-        .unwrap_or_default()
-        .trim()
-        .to_string();
-    let number = run(
-        "env",
-        &[&format!("LC_ALL={region}"), "printf", "%'d", "1234"],
-    )
-    .unwrap_or_default()
-    .trim()
-    .to_string();
-    match (date.is_empty(), number.is_empty()) {
-        (false, false) => format!("{date} · {number}"),
-        _ => "Dates, numbers, currency and measurements.".into(),
+    let today = run("date", &["+%Y-%m-%d"]).unwrap_or_default();
+    let mut parts = today.trim().split('-');
+    let parsed = (
+        parts.next().and_then(|s| s.parse::<i32>().ok()),
+        parts.next().and_then(|s| s.parse::<u32>().ok()),
+        parts.next().and_then(|s| s.parse::<u32>().ok()),
+    );
+    match parsed {
+        (Some(year), Some(month), Some(day)) => format_sample_preview(region, year, month, day),
+        _ => SAMPLE_FALLBACK.into(),
     }
 }
 
@@ -2213,6 +3854,172 @@ fn startup() -> Page {
 
 // --------------------------------------------------------------------- storage
 
+/// One disk summary card, Storage.svelte:38-45: "{available} free" over
+/// "{location} · {used} of {total} used", a horizontal bar under the text,
+/// and the amber warning inside the card under the bar when the disk is
+/// over 85% full. The hero block carries this as tag "disk" with amount =
+/// percent used; value holds the warning line only past the threshold
+/// (spec.slint draws the bar and warning from those fields, no ring).
+fn disk_hero(location: &str, total: u64, used: u64, available: u64) -> Block {
+    let pct = if total == 0 {
+        0.0
+    } else {
+        100.0 * used as f32 / total as f32
+    };
+    let mut card = hero(
+        &format!("{} free", size(Some(available))),
+        &format!(
+            "{location} · {} of {} used",
+            size(Some(used)),
+            size(Some(total))
+        ),
+    );
+    card.tag = "disk".into();
+    card.amount = pct;
+    if pct > 85.0 {
+        card.value = "Getting full. Clearing the items below can help.".into();
+    }
+    card
+}
+
+/// Storage.svelte:47-64 "Free up space" rows, in source order with source
+/// hints. The cache review sub-list ends with the Close-an-app paragraph
+/// (Storage.svelte:53); there is no App cache folder button in Svelte.
+fn free_up_rows(
+    sizes: [Option<u64>; 3],
+    caches: &Option<Vec<(String, u64)>>,
+    unused: &Option<Vec<String>>,
+    selected: &[String],
+    revision: u64,
+) -> Vec<Row> {
+    let [packages_size, cache_size, trash_size] = sizes;
+    let mut free = vec![
+        cleanup_row(
+            "package-cache",
+            "Old package downloads",
+            &format!(
+                "{} · BOS keeps the last 3 versions of each package.",
+                size(packages_size)
+            ),
+            "Clean",
+        ),
+        Row {
+            hint: format!("{} · apps rebuild these when needed.", size(cache_size)),
+            ..button("app-cache", "App caches", "Review")
+        },
+    ];
+    if let Some(caches) = caches {
+        if caches.is_empty() {
+            free.push(row("hint", "No app caches found."));
+        }
+        for (name, bytes) in caches {
+            let mut cache =
+                cleanup_row(&format!("cache:{name}"), name, &size(Some(*bytes)), "Clean");
+            cache
+                .detail
+                .push_str(" Close the app first. It will rebuild its cache when needed.");
+            free.push(cache);
+        }
+        free.push(Row {
+            kind: "hint".into(),
+            tag: "plain".into(),
+            label: "Close an app before cleaning its cache.".into(),
+            no_separator: true,
+            ..Row::default()
+        });
+    }
+    let mut trash = cleanup_row("trash", "Trash", &size(trash_size), "Empty");
+    trash.enabled = trash_size != Some(0);
+    free.push(trash);
+    free.push(Row {
+        hint: "Installed to support apps that are gone now.".into(),
+        ..button("unused", "Unused packages", "Review")
+    });
+    if let Some(packages) = unused {
+        if packages.is_empty() {
+            free.push(row("hint", "Nothing unused."));
+        } else {
+            for package in packages {
+                free.push(Row {
+                    kind: "check".into(),
+                    id: format!("unused:{package}"),
+                    checked: selected.contains(package),
+                    label: package.clone(),
+                    ..Row::default()
+                });
+            }
+            let count = selected.len();
+            free.push(Row {
+                enabled: count != 0,
+                detail: format!("Remove these unused dependencies? {}. Only the selected packages will be removed.", selected.join(", ")),
+                ..cleanup_row(&format!("unused-remove:{revision}"), "Unused dependencies", "", &format!("Remove {count} selected"))
+            });
+        }
+    }
+    free
+}
+
+/// Storage.svelte:65-72 "Where space goes": the Measure folders row (with
+/// its hint) only until folders have been measured; afterwards one value
+/// row per entry plus the snapshots-shared-space paragraph. The Measure
+/// row never appears alongside measured entries.
+fn breakdown_rows(
+    entries: Option<[(&'static str, Option<u64>); 3]>,
+    root_used: Option<u64>,
+) -> Vec<Row> {
+    match entries {
+        None => vec![Row {
+            hint: "Takes a moment on a full disk.".into(),
+            ..button("breakdown", "Measure folders", "Measure")
+        }],
+        Some(entries) => {
+            let mut rows: Vec<Row> = entries
+                .iter()
+                .map(|(label, bytes)| Row {
+                    value: if *label == "System snapshots"
+                        && bytes
+                            .zip(root_used)
+                            .is_some_and(|(bytes, used)| bytes > used)
+                    {
+                        "Shared with the system".into()
+                    } else {
+                        size(*bytes)
+                    },
+                    ..row("value", label)
+                })
+                .collect();
+            rows.push(Row {
+                kind: "hint".into(),
+                tag: "plain".into(),
+                label: "Snapshots share space with the system, so these numbers overlap. Folders only the system can read aren't counted.".into(),
+                no_separator: true,
+                ..Row::default()
+            });
+            rows
+        }
+    }
+}
+
+/// Storage.svelte:76: Refresh and Open your files are bare ghost buttons
+/// below the cards, in one wrapping row (the actions div), not rows in a
+/// card of their own. The foot row kind renders its two labels as the two
+/// buttons; tag "ghost" makes both ghost style.
+fn storage_actions_block() -> Block {
+    Block {
+        kind: "bare".into(),
+        rows: vec![Row {
+            kind: "foot".into(),
+            id: "storage-actions".into(),
+            label: "Refresh".into(),
+            value: "Open your files".into(),
+            tag: "ghost".into(),
+            no_separator: true,
+            ..Row::default()
+        }],
+        ..Block::default()
+    }
+}
+
 fn storage() -> Page {
     let mut p = page(
         "storage",
@@ -2245,109 +4052,19 @@ fn storage() -> Page {
             path.to_str().unwrap_or("Home")
         };
         source = Some(device);
-        let pct = if total == 0 {
-            0.0
-        } else {
-            100.0 * used as f32 / total as f32
-        };
-        let mut card = hero(
-            &format!("{} free", size(Some(available))),
-            &format!(
-                "{location} · {} of {} used",
-                size(Some(used)),
-                size(Some(total))
-            ),
-        );
-        card.amount = pct;
-        card.arc = ring_arc(pct);
-        p = p.push(card);
-        if pct > 85.0 {
-            p = p.push(note("Getting full. Clearing the items below can help."));
-        }
+        p = p.push(disk_hero(location, total, used, available));
     }
-    let mut free = vec![
-        cleanup_row(
-            "package-cache",
-            "Old package downloads",
-            &format!(
-                "{} · BOS keeps the last 3 versions of each package.",
-                size(packages_size)
-            ),
-            "Clean",
-        ),
-        Row {
-            hint: format!("{} · apps rebuild these when needed.", size(cache_size)),
-            ..button("app-cache", "App caches", "Review")
-        },
-    ];
-    if let Some(caches) = state.caches {
-        if caches.is_empty() {
-            free.push(row("hint", "No app caches found."));
-        }
-        for (name, bytes) in caches {
-            let mut cache =
-                cleanup_row(&format!("cache:{name}"), &name, &size(Some(bytes)), "Clean");
-            cache
-                .detail
-                .push_str(" Close the app first. It will rebuild its cache when needed.");
-            free.push(cache);
-        }
-        free.push(button("cache-open", "App cache folder", "Open"));
-    }
-    let mut trash = cleanup_row("trash", "Trash", &size(trash_size), "Empty");
-    trash.enabled = trash_size != Some(0);
-    free.push(trash);
-    free.push(Row {
-        hint: "Installed to support apps that are gone now.".into(),
-        ..button("unused", "Unused packages", "Review")
-    });
-    if let Some(packages) = state.unused {
-        if packages.is_empty() {
-            free.push(row("hint", "Nothing unused."));
-        } else {
-            for package in packages {
-                free.push(Row {
-                    kind: "check".into(),
-                    id: format!("unused:{package}"),
-                    checked: state.selected.contains(&package),
-                    label: package,
-                    ..Row::default()
-                });
-            }
-            let count = state.selected.len();
-            free.push(Row {
-                enabled: count != 0,
-                detail: format!("Remove these unused dependencies? {}. Only the selected packages will be removed.", state.selected.join(", ")),
-                ..cleanup_row(&format!("unused-remove:{}", state.revision), "Unused dependencies", "", &format!("Remove {count} selected"))
-            });
-        }
-    }
-    p = p.rows("Free up space", free);
-    let mut breakdown = vec![button("breakdown", "Measure folders", "Measure")];
-    if let Some(entries) = state.breakdown {
-        for (label, bytes) in entries {
-            breakdown.push(Row {
-                value: if label == "System snapshots"
-                    && bytes
-                        .zip(root_used)
-                        .is_some_and(|(bytes, used)| bytes > used)
-                {
-                    "Shared with the system".into()
-                } else {
-                    size(bytes)
-                },
-                ..row("value", label)
-            });
-        }
-        breakdown.push(row("hint", "Snapshots share space with the system, so these numbers overlap. Folders only the system can read aren't counted."));
-    }
-    p.rows("Where space goes", breakdown).rows(
-        "",
-        vec![
-            button("storage-refresh", "Refresh storage", "Refresh"),
-            button("storage-open", "Open your files", "Open"),
-        ],
-    )
+    let free = free_up_rows(
+        [packages_size, cache_size, trash_size],
+        &state.caches,
+        &state.unused,
+        &state.selected,
+        state.revision,
+    );
+    let breakdown = breakdown_rows(state.breakdown, root_used);
+    p.rows("Free up space", free)
+        .rows("Where space goes", breakdown)
+        .push(storage_actions_block())
 }
 
 #[derive(Clone, Default)]
@@ -2546,11 +4263,17 @@ fn storage_action(id: &str, action: &str) -> Result<(), String> {
                 .spawn()
                 .map_err(|error| error.to_string())?;
         }
-        ("storage-refresh", "action") => {
+        ("storage-refresh" | "storage-actions", "action") => {
             let mut state = STORAGE.lock().unwrap();
             if state.caches.is_some() {
                 state.caches = Some(cache_entries()?);
             }
+        }
+        ("storage-actions", "secondary") => {
+            Command::new("xdg-open")
+                .arg(home_dir())
+                .spawn()
+                .map_err(|error| error.to_string())?;
         }
         ("package-cache", "confirmed") => write("pkexec", &["paccache", "-r", "-k", "3"])?,
         ("trash", "confirmed") => write("gio", &["trash", "--empty"])?,
@@ -2571,7 +4294,10 @@ fn storage_action(id: &str, action: &str) -> Result<(), String> {
         }
         _ => {}
     }
-    if action == "confirmed" || id == "storage-refresh" {
+    if action == "confirmed"
+        || id == "storage-refresh"
+        || (id == "storage-actions" && action == "action")
+    {
         *STORAGE_SIZES.lock().unwrap() = None;
     }
     Ok(())
@@ -2603,9 +4329,13 @@ pub(crate) fn dir_size(path: &PathBuf) -> Option<u64> {
 }
 
 fn size(bytes: Option<u64>) -> String {
+    // Storage.svelte's size(): whole MiB under a GiB via toFixed(0)
+    // (rounded, not truncated), one decimal GiB above that.
     match bytes {
         None => "Unavailable".into(),
-        Some(b) if b < 1024u64.pow(3) => format!("{} MiB", (b / 1024u64.pow(2)) as i64),
+        Some(b) if b < 1024u64.pow(3) => {
+            format!("{} MiB", (b as f64 / 1024f64.powi(2)).round() as u64)
+        }
         Some(b) => format!("{:.1} GiB", b as f64 / 1024f64.powi(3)),
     }
 }
@@ -6797,6 +8527,173 @@ fn firewall_action(id: &str, action: &str) -> Result<(), String> {
 static UPDATE_CONFIRMATION: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
+/// Firmware.svelte:95-118 "Device firmware" group, shared by the stacked
+/// section on Updates and the standalone Firmware page: hardware devices
+/// on the main list in fwupd order, Secure Boot certificate lists grouped
+/// in a disclosure whose count is the grouped entries, then the foot row
+/// with Check for firmware updates and (only when any device is listed,
+/// certificates included) the primary Install firmware updates button.
+/// Row ids keep the caller's prefix so existing action routing is intact.
+fn device_firmware_block(
+    devices: &[crate::updates::Firmware],
+    prefix: &str,
+    disclosure_id: &str,
+    foot_id: &str,
+) -> Block {
+    let (regular, databases) = crate::updates::split_firmware(devices);
+    let mut block = group("Device firmware");
+    if regular.is_empty() {
+        block.rows.push(Row {
+            kind: "hint".into(),
+            id: format!("{prefix}-none"),
+            label: "No parts of this computer can update their firmware from here.".into(),
+            ..Row::default()
+        });
+    }
+    for device in &regular {
+        block.rows.push(Row {
+            kind: "line".into(),
+            id: format!("{prefix}-{}", device.name),
+            label: device.name.clone(),
+            hint: format!("Version {}", device.version),
+            ..Row::default()
+        });
+    }
+    if !databases.is_empty() {
+        let open = disclosure_open(disclosure_id, false);
+        block.rows.push(Row {
+            kind: "disclosure".into(),
+            id: disclosure_id.into(),
+            label: format!("Secure Boot certificate lists ({})", databases.len()),
+            action: if open { "Hide" } else { "Show" }.into(),
+            ..Row::default()
+        });
+        if open {
+            block.rows.push(Row {
+                kind: "hint".into(),
+                id: format!("{disclosure_id}-hint"),
+                label: "Lists of trusted and revoked boot software. They update together with the firmware.".into(),
+                no_separator: true,
+                ..Row::default()
+            });
+            for device in &databases {
+                block.rows.push(Row {
+                    kind: "line".into(),
+                    id: format!("{disclosure_id}-{}", device.name),
+                    label: device.name.clone(),
+                    hint: format!("Version {}", device.version),
+                    ..Row::default()
+                });
+            }
+        }
+    }
+    block.rows.push(Row {
+        kind: "firmware-foot".into(),
+        id: foot_id.into(),
+        label: "Check for firmware updates".into(),
+        value: if devices.is_empty() {
+            String::new()
+        } else {
+            "Install firmware updates".into()
+        },
+        no_separator: true,
+        ..Row::default()
+    });
+    block
+}
+
+/// Channel.svelte:56-71 "Bread apps channel": group hint, the segmented
+/// control on its own full-width row (segrow), the current channel's
+/// explanatory line under it, then the Update bread apps now button.
+/// `current` is the bakery track (stable/beta/dev) or the caller-formatted
+/// error text. Unknown track names select nothing and show no blurb,
+/// matching BLURBS[track.current] ?? "" in Svelte.
+fn channel_block(seg_id: &str, update_id: &str, current: Result<String, String>) -> Block {
+    let mut block = group("Bread apps channel");
+    block.hint = "How new the bread apps you get are. Nothing changes until you update.".into();
+    match current {
+        Ok(current) => {
+            let selected = match current.as_str() {
+                "stable" => 0,
+                "beta" => 1,
+                "dev" => 2,
+                _ => -1,
+            };
+            block.rows.push(Row {
+                kind: "segrow".into(),
+                id: seg_id.into(),
+                options: vec!["Stable".into(), "Beta".into(), "Development".into()],
+                selected,
+                no_separator: true,
+                ..Row::default()
+            });
+            let blurb = match current.as_str() {
+                "stable" => "Finished releases. The safest choice.",
+                "beta" => "Releases being tested before they become stable.",
+                "dev" => "Every change as soon as it is made. Newest, and sometimes broken.",
+                _ => "",
+            };
+            if !blurb.is_empty() {
+                block.rows.push(Row {
+                    kind: "hint".into(),
+                    id: format!("{seg_id}-blurb"),
+                    label: blurb.into(),
+                    tag: "plain".into(),
+                    no_separator: true,
+                    ..Row::default()
+                });
+            }
+        }
+        Err(error) => {
+            block.rows.push(Row {
+                kind: "hint".into(),
+                id: format!("{seg_id}-error"),
+                label: error,
+                tag: "plain".into(),
+                no_separator: true,
+                ..Row::default()
+            });
+        }
+    }
+    block.rows.push(Row {
+        kind: "leftbutton".into(),
+        id: update_id.into(),
+        action: "Update bread apps now".into(),
+        // Firmware/Channel foot buttons in Svelte are .btn.small (surface
+        // fill, not ghost); tag "solid" renders the leftbutton that way.
+        tag: "solid".into(),
+        no_separator: true,
+        ..Row::default()
+    });
+    block
+}
+
+/// FirmwareDeviceList.svelte's short(): "0.9.1-dev.20261002094801+63126c4"
+/// becomes "Version 0.9.1 (dev build)". The leading digit/dot run is the
+/// version even when the rest is not (a drive firmware string starting
+/// with a digit shows that digit), exactly as the unanchored regex does.
+fn short_version(value: &str) -> String {
+    let digits: usize = value
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '.')
+        .count();
+    if digits == 0 {
+        return value.to_string();
+    }
+    let (head, rest) = value.split_at(digits);
+    // The regex suffix [.\d]* may match empty, so "-devanything" still
+    // captures "dev" as the channel and the rest is ignored.
+    for channel in ["dev", "beta", "rc"] {
+        if rest
+            .strip_prefix('-')
+            .is_some_and(|r| r.starts_with(channel))
+        {
+            return format!("Version {head} ({channel} build)");
+        }
+    }
+    format!("Version {head}")
+}
+
 fn updates() -> Page {
     let mut p = page(
         "updates",
@@ -7067,7 +8964,9 @@ fn updates() -> Page {
                     kind: "line".into(),
                     id: format!("firmware-device:{}", device.name),
                     label: device.name.clone(),
-                    hint: format!("Firmware · version {}", device.version),
+                    // FirmwareDeviceList.svelte shows short(version) here,
+                    // unlike the Firmware tab's full "Version {version}".
+                    hint: short_version(&device.version),
                     ..Row::default()
                 });
             }
@@ -7113,117 +9012,21 @@ fn updates() -> Page {
     // The shipping Updates hub stacks its Firmware and Channel sections
     // under Updates (Hub.svelte renders every tab section), so stack them
     // here too instead of linking away to standalone pages.
-    let mut fw = group("Device firmware");
+    let mut fw = device_firmware_block(firmware, "upd-fw", "upd-fwdb", "upd-fw-foot");
     fw.hint =
         "Updates for the computer itself: the BIOS, camera, dock and other parts that support it."
             .into();
-    let regular: Vec<&crate::updates::Firmware> = firmware
-        .iter()
-        .filter(|device| !device.security_database)
-        .collect();
-    let databases: Vec<&crate::updates::Firmware> = firmware
-        .iter()
-        .filter(|device| device.security_database)
-        .collect();
-    if regular.is_empty() {
-        fw.rows.push(Row {
-            kind: "hint".into(),
-            id: "upd-fw-none".into(),
-            label: "No parts of this computer can update their firmware from here.".into(),
-            ..Row::default()
-        });
-    }
-    for device in &regular {
-        fw.rows.push(Row {
-            kind: "line".into(),
-            id: format!("upd-fw-{}", device.name),
-            label: device.name.clone(),
-            hint: format!("Version {}", device.version),
-            ..Row::default()
-        });
-    }
-    if !databases.is_empty() {
-        let open = disclosure_open("upd-fwdb", false);
-        fw.rows.push(disclosure(
-            "upd-fwdb",
-            format!("Secure Boot certificate lists ({})", databases.len()),
-            open,
-        ));
-        if open {
-            fw.rows.push(Row {
-                kind: "hint".into(),
-                id: "upd-fwdb-hint".into(),
-                label: "Lists of trusted and revoked boot software. They update together with the firmware.".into(),
-                ..Row::default()
-            });
-            for device in &databases {
-                fw.rows.push(Row {
-                    kind: "line".into(),
-                    id: format!("upd-fwdb-{}", device.name),
-                    label: device.name.clone(),
-                    hint: format!("Version {}", device.version),
-                    ..Row::default()
-                });
-            }
-        }
-    }
-    fw.rows.push(Row {
-        kind: "leftbutton".into(),
-        id: "upd-fw-check".into(),
-        action: "Check for firmware updates".into(),
-        ..Row::default()
-    });
-    if !firmware.is_empty() {
-        fw.rows.push(Row {
-            kind: "leftbutton".into(),
-            id: "upd-fw-install".into(),
-            action: "Install firmware updates".into(),
-            primary: true,
-            ..Row::default()
-        });
-    }
     p = p.push(fw);
-
-    let mut channel_block = group("Bread apps channel");
-    channel_block.hint =
-        "How new the bread apps you get are. Nothing changes until you update.".into();
-    match crate::updates::track() {
-        Ok(current) => {
-            let selected = match current.as_str() {
-                "stable" => 0,
-                "beta" => 1,
-                "dev" => 2,
-                _ => -1,
-            };
-            channel_block.rows.push(Row {
-                kind: "seg".into(),
-                id: "upd-channel".into(),
-                label: "Channel".into(),
-                options: vec!["Stable".into(), "Beta".into(), "Development".into()],
-                selected,
-                ..Row::default()
-            });
-            channel_block.rows.push(row(
-                "hint",
-                match current.as_str() {
-                    "beta" => "Releases being tested before they become stable.",
-                    "dev" => "Every change as soon as it is made. Newest, and sometimes broken.",
-                    _ => "Finished releases. The safest choice.",
-                },
-            ));
-        }
-        Err(error) => {
-            channel_block.rows.push(row("hint", &error));
-        }
-    }
-    channel_block.rows.push(Row {
-        kind: "leftbutton".into(),
-        id: "upd-channel-update".into(),
-        action: "Update bread apps now".into(),
-        ..Row::default()
-    });
-    p = p.push(channel_block);
-    p
+    // Firmware.svelte's second group stacks here too: the Hub renders the
+    // whole Firmware tab, Secure Boot card included.
+    p = p.push(secure_boot_block(
+        &crate::secureboot::get_secure_boot_status(),
+    ));
+    p.push(channel_block(
+        "upd-channel",
+        "upd-channel-update",
+        crate::updates::track(),
+    ))
 }
 
 fn disclosure_state() -> &'static Mutex<HashMap<String, bool>> {
@@ -7252,6 +9055,13 @@ fn updates_action(id: &str, action: &str) -> Result<(), String> {
     if id == "upd-fw-install" && action == "action" {
         return crate::updates::update("firmware", "");
     }
+    // device_firmware_block foot row: action is Check, secondary is Install.
+    if id == "upd-fw-foot" && action == "action" {
+        return crate::updates::firmware_refresh();
+    }
+    if id == "upd-fw-foot" && action == "secondary" {
+        return crate::updates::update("firmware", "");
+    }
     if id == "upd-channel" && action.starts_with("seg:") {
         let index = action
             .trim_start_matches("seg:")
@@ -7261,6 +9071,9 @@ fn updates_action(id: &str, action: &str) -> Result<(), String> {
     }
     if id == "upd-channel-update" && action == "action" {
         return crate::updates::update("bakery", "");
+    }
+    if id == "secureboot-enable" && action == "action" {
+        return crate::secureboot::enable_secure_boot();
     }
     if action == "action" && id.starts_with("upd-") && id != "upd-one-firmware" {
         if id == "upd-one-pacman" {
@@ -8332,7 +10145,10 @@ fn file_backup_page_with(fixture: &BackupFixture) -> Page {
                 id: "backup-repo".into(),
                 label: "Folder".into(),
                 value: fixture.repo.clone(),
-                placeholder: "Pick a folder, for example on a USB drive".into(),
+                // Shortened per user live-test preference (deviates from
+                // Backup.svelte's longer copy): the full sentence overflowed
+                // this 190px FileField box in Slint.
+                placeholder: "Pick a folder…".into(),
                 icon: crate::icons::commands("folder").into(),
                 commit_on_blur: true,
                 ..Row::default()
@@ -10748,73 +12564,14 @@ fn firmware_page(
         "Firmware",
         "Updates for the computer itself: the BIOS, camera, dock and other parts that support it.",
     );
-    let regular: Vec<&crate::updates::Firmware> = devices
-        .iter()
-        .filter(|device| !device.security_database)
-        .collect();
-    let databases: Vec<&crate::updates::Firmware> = devices
-        .iter()
-        .filter(|device| device.security_database)
-        .collect();
-    let mut block = group("Device firmware");
     // The shipping get_updatable_firmware returns an empty list on any
     // failure, so a failed check reads as "no parts" here too; fwupdmgr's
-    // raw JSON error must not be dumped into the page (BSET-135).
-    if regular.is_empty() {
-        block.rows.push(Row {
-            kind: "hint".into(),
-            id: "firmware-none".into(),
-            label: "No parts of this computer can update their firmware from here.".into(),
-            ..Row::default()
-        });
-    }
-    for device in regular {
-        block.rows.push(Row {
-            kind: "item".into(),
-            id: format!("firmware-{}", device.name),
-            label: device.name.clone(),
-            hint: format!("Version {}", device.version),
-            ..Row::default()
-        });
-    }
-    if !databases.is_empty() {
-        block.rows.push(Row {
-            kind: "hint".into(),
-            id: "firmware-databases".into(),
-            label: format!(
-                "{} secure boot certificate lists. Lists of trusted and revoked boot software; they update with the firmware.",
-                databases.len()
-            ),
-            ..Row::default()
-        });
-        for device in databases {
-            block.rows.push(Row {
-                kind: "value".into(),
-                id: format!("firmware-db-{}", device.name),
-                label: device.name.clone(),
-                value: device.version.clone(),
-                ..Row::default()
-            });
-        }
-    }
-    block.rows.push(Row {
-        kind: "line".into(),
-        id: "firmware-check".into(),
-        label: "Check for firmware updates".into(),
-        action: "Check".into(),
-        enabled: command_exists("fwupdmgr"),
-        ..Row::default()
-    });
-    if !devices.is_empty() {
-        block.rows.push(Row {
-            kind: "line".into(),
-            id: "firmware-install".into(),
-            label: "Install firmware updates".into(),
-            action: "Install".into(),
-            primary: true,
-            ..Row::default()
-        });
-    }
+    // raw JSON error must not be dumped into the page (BSET-135). The
+    // group itself is shared with the Updates page stacked section:
+    // hardware rows, the certificate-lists disclosure, and the foot row
+    // whose Install button is present only when devices are listed
+    // (Firmware.svelte:114-117; busy disabling is the spec actions lock).
+    let block = device_firmware_block(devices, "firmware", "firmware-databases", "firmware-foot");
     p = p.push(block);
     p.push(secure_boot_block(secure_boot))
 }
@@ -10868,49 +12625,19 @@ fn secure_boot_block(status: &crate::secureboot::SecureBootStatus) -> Block {
 }
 
 fn channel() -> Page {
-    let mut p = page(
+    let p = page(
         "channel",
         "System",
         "Update channel",
         "How new the bread apps you get are. Nothing changes until you update.",
     );
-    let current = crate::updates::track();
-    let options = vec!["Stable".into(), "Beta".into(), "Development".into()];
-    let selected = match current.as_deref() {
-        Ok("stable") => 0,
-        Ok("beta") => 1,
-        Ok("dev") => 2,
-        _ => -1,
-    };
-    let blurb = match selected {
-        1 => "Releases being tested before they become stable.",
-        2 => "Every change as soon as it is made. Newest, and sometimes broken.",
-        _ => "Finished releases. The safest choice.",
-    };
-    let mut block = group("Bread apps channel");
-    block.hint = current
-        .as_ref()
-        .map(|_| blurb.into())
-        .unwrap_or_else(|error| format!("Couldn't read the update channel: {error}"));
-    block.rows = vec![
-        Row {
-            kind: "seg".into(),
-            id: "channel".into(),
-            label: "Channel".into(),
-            options,
-            selected,
-            ..Row::default()
-        },
-        Row {
-            kind: "line".into(),
-            id: "channel-update".into(),
-            label: "Update bread apps now".into(),
-            action: "Update".into(),
-            enabled: command_exists("bakery"),
-            ..Row::default()
-        },
-    ];
-    p.push(block)
+    // Same block as the stacked Channel section on Updates (Channel.svelte
+    // is one tab component in both presentations): wide segmented row,
+    // per-channel explanatory line under it, Update bread apps now below.
+    // A failed track read keeps its longer standalone error wording.
+    let current = crate::updates::track()
+        .map_err(|error| format!("Couldn't read the update channel: {error}"));
+    p.push(channel_block("channel", "channel-update", current))
 }
 
 fn getapps_from(
@@ -12622,10 +14349,19 @@ fn dispatch_action(page: &str, block: usize, row: usize, action: &str, current: 
                 }
             }
             "firmware" => {
-                if id == "firmware-check" {
+                if id == "firmware-check" || (id == "firmware-foot" && action == "action") {
                     crate::updates::firmware_refresh().err()
-                } else if id == "firmware-install" {
+                } else if id == "firmware-install"
+                    || (id == "firmware-foot" && action == "secondary")
+                {
                     crate::updates::update("firmware", "").err()
+                } else if id == "firmware-databases" && action == "action" {
+                    let mut state = disclosure_state()
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner());
+                    let open = !*state.get(id.as_str()).unwrap_or(&false);
+                    state.insert(id.to_string(), open);
+                    None
                 } else if id == "secureboot-enable" && action == "action" {
                     crate::secureboot::enable_secure_boot().err()
                 } else {
@@ -13264,6 +15000,112 @@ mod action_tests {
                 .iter()
                 .all(|arg| !arg.starts_with(&format!("{key}=")) || arg.ends_with("en_AU.UTF-8")));
         }
+    }
+
+    #[test]
+    fn locale_labels_match_the_svelte_display_names() {
+        // frontend/src/lib/localeNames.ts (Intl.DisplayNames "en").
+        assert_eq!(
+            super::locale_label("en_US.UTF-8"),
+            "English (United States)"
+        );
+        assert_eq!(super::locale_label("en_US.utf8"), "English (United States)");
+        assert_eq!(super::locale_label("de_DE.UTF-8"), "German (Germany)");
+        assert_eq!(super::locale_label("fr_FR.UTF-8"), "French (France)");
+        assert_eq!(super::locale_label("zh_CN.UTF-8"), "Chinese (China)");
+        // Legacy glibc codes Intl canonicalizes.
+        assert_eq!(super::locale_label("iw_IL.UTF-8"), "Hebrew (Israel)");
+        assert_eq!(super::locale_label("in_ID.UTF-8"), "Indonesian (Indonesia)");
+        // @modifiers are stripped before naming, as in localeNames.ts.
+        assert_eq!(super::locale_label("sr_RS.UTF-8@latin"), "Serbian (Serbia)");
+        // Unknown language: Intl synthesizes "xx (YY)".
+        assert_eq!(super::locale_label("xx_YY.UTF-8"), "xx (YY)");
+        // Structurally invalid tags fall back to the raw id.
+        assert_eq!(super::locale_label("e_US.UTF-8"), "e_US.UTF-8");
+        // C and POSIX edges from localeNames.ts line 4.
+        assert_eq!(super::locale_label("C"), "Computer default (C)");
+        assert_eq!(super::locale_label("C.UTF-8"), "Computer default (C)");
+        assert_eq!(super::locale_label("POSIX"), "POSIX");
+    }
+
+    #[test]
+    fn locale_options_follow_the_svelte_inventory_order() {
+        // DateTime.svelte: dedup([...locales, current]) through a Set keeps
+        // `locale -a` order and appends a missing current value at the end.
+        let installed: Vec<String> = ["en_US.utf8", "de_DE.UTF-8", "C", "POSIX"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(super::locale_options(&installed, "de_DE.UTF-8"), installed);
+        let mut with_current = installed.clone();
+        with_current.push("fr_FR.UTF-8".into());
+        assert_eq!(
+            super::locale_options(&installed, "fr_FR.UTF-8"),
+            with_current
+        );
+        // Labels line up 1:1 with the ids the set-locale action indexes.
+        let labels: Vec<String> = super::locale_options(&installed, "de_DE.UTF-8")
+            .iter()
+            .map(|id| super::locale_label(id))
+            .collect();
+        assert_eq!(
+            labels,
+            vec![
+                "English (United States)",
+                "German (Germany)",
+                "Computer default (C)",
+                "POSIX"
+            ]
+        );
+        // Backend canonicalization: configured spelling need not match the
+        // installed spelling byte for byte.
+        assert_eq!(
+            super::canonical_locale("en_US.UTF-8", &installed).as_deref(),
+            Some("en_US.utf8")
+        );
+        assert_eq!(super::canonical_locale("fr_FR.UTF-8", &installed), None);
+    }
+
+    #[test]
+    fn formats_preview_matches_the_svelte_sample() {
+        // DateTime.svelte sample(): toLocaleDateString(tag) and
+        // (1234.56).toLocaleString(tag) with default options.
+        assert_eq!(
+            super::format_sample_preview("en_US.UTF-8", 2026, 12, 19),
+            "12/19/2026 · 1,234.56"
+        );
+        assert_eq!(
+            super::format_sample_preview("en_GB.UTF-8", 2026, 12, 19),
+            "19/12/2026 · 1,234.56"
+        );
+        assert_eq!(
+            super::format_sample_preview("de_DE.UTF-8", 2026, 12, 19),
+            "19.12.2026 · 1.234,56"
+        );
+        assert_eq!(
+            super::format_sample_preview("fr_FR.UTF-8", 2026, 12, 19),
+            "19/12/2026 · 1\u{202f}234,56"
+        );
+        assert_eq!(
+            super::format_sample_preview("ja_JP.UTF-8", 2026, 12, 19),
+            "2026/12/19 · 1,234.56"
+        );
+        // Intl rejects "C" (and tags still carrying an @modifier, which
+        // sample() does not strip), so Svelte shows its fallback text.
+        let fallback = "Dates, numbers, currency and measurements.";
+        assert_eq!(
+            super::format_sample_preview("C.UTF-8", 2026, 12, 19),
+            fallback
+        );
+        assert_eq!(
+            super::format_sample_preview("de_DE@euro", 2026, 12, 19),
+            fallback
+        );
+        // Intl accepts "POSIX" and formats it like en-US.
+        assert_eq!(
+            super::format_sample_preview("POSIX", 2026, 12, 19),
+            "12/19/2026 · 1,234.56"
+        );
     }
 
     #[test]
@@ -17240,6 +19082,96 @@ mod backup_views_tests {
         assert_eq!(more[1].action, "");
     }
 
+    // Live-test polish anchors: Snapshots.svelte .event is padding:10px 0
+    // with .lbl flex:1 (Restore hugs the card's 16px right padding), and
+    // .older is margin:0 0 8px 22px on a stretched flex item (full row
+    // width from the label inset). alignment:start on the Slint rows packed
+    // them at preferred widths, stranding Restore by the label text and
+    // leaving Show older a content-width pill; the sheet action rows share
+    // the spacer-pushes-right pattern and must not reintroduce it.
+    #[test]
+    fn backup_timeline_older_and_placeholder_geometry_tokens() {
+        let spec = include_str!("../ui/spec.slint");
+        let timeline = spec
+            .split("if data.kind == \"timeline\": Rectangle {")
+            .nth(1)
+            .expect("timeline branch")
+            .split("if data.kind == \"older\"")
+            .next()
+            .unwrap();
+        for token in [
+            "x: 5px;",
+            "padding-left: 0px;",
+            "padding-right: 0px;",
+            "horizontal-stretch: 0;",
+        ] {
+            assert!(
+                timeline.contains(token),
+                "timeline branch missing {token}: {timeline}"
+            );
+        }
+        assert!(
+            !timeline.contains("alignment: start;"),
+            "timeline row must flex its label so Restore reaches the right edge"
+        );
+        let older = spec
+            .split("if data.kind == \"older\": HorizontalLayout {")
+            .nth(1)
+            .expect("older branch")
+            .split("if data.kind == \"errorline\"")
+            .next()
+            .unwrap();
+        for token in [
+            "padding-left: 22px;",
+            "padding-bottom: 8px;",
+            "horizontal-stretch: 1;",
+        ] {
+            assert!(
+                older.contains(token),
+                "older branch missing {token}: {older}"
+            );
+        }
+        assert!(
+            !older.contains("alignment: start;"),
+            "Show older must stretch to the row width like the Svelte flex item"
+        );
+        for branch in ["snapshot-actions", "sheet-actions"] {
+            let slice = spec
+                .split(&format!(
+                    "if data.kind == \"{branch}\": HorizontalLayout {{"
+                ))
+                .nth(1)
+                .unwrap_or_else(|| panic!("{branch} branch"));
+            let slice = slice.split("\n    }\n").next().unwrap();
+            assert!(
+                !slice.contains("alignment: start;"),
+                "{branch} spacer must distribute the row width to push actions right"
+            );
+        }
+        let input_box = spec
+            .split("component InputBox inherits Rectangle {")
+            .nth(1)
+            .expect("InputBox component")
+            .split("\n}\n")
+            .next()
+            .unwrap();
+        assert!(
+            input_box.contains("clip: true;"),
+            "InputBox must clip placeholder text inside the box: {input_box}"
+        );
+        // Folder placeholder is the shortened user-preference copy; the SSH
+        // format-example placeholder keeps the Svelte string and relies on
+        // the same clipping (asserted in the inventory tests above).
+        let fixture = backup_fixture(true, "", false, false, "off");
+        let page = file_backup_page_with(&fixture);
+        let folder = page.blocks[0]
+            .rows
+            .iter()
+            .find(|row| row.id == "backup-repo")
+            .unwrap();
+        assert_eq!(folder.placeholder, "Pick a folder…");
+    }
+
     #[test]
     fn snapshot_sheet_rows_match_svelte_pick_delete_and_confirm_copy() {
         let mut fixture = snapshot_fixture(
@@ -17422,7 +19354,7 @@ mod backup_views_tests {
         let expected: Vec<Vec<String>> = vec![
             vec!["warnbox".into(), "backup-warning".into(), "Snapshots protect the system, not your home folder. Backups keep copies of your files somewhere else.".into(), "".into(), "".into(), "".into(), "".into(), "-1".into(), "true".into(), "true".into(), "".into(), "".into()],
             vec!["seg".into(), "backup-kind".into(), "Back up to".into(), "".into(), "".into(), "".into(), "A folder or drive|Another computer".into(), "0".into(), "true".into(), "true".into(), "".into(), "".into()],
-            vec!["filefield".into(), "backup-repo".into(), "Folder".into(), "".into(), "".into(), "".into(), "".into(), "-1".into(), "true".into(), "true".into(), "Pick a folder, for example on a USB drive".into(), "".into()],
+            vec!["filefield".into(), "backup-repo".into(), "Folder".into(), "".into(), "".into(), "".into(), "".into(), "-1".into(), "true".into(), "true".into(), "Pick a folder…".into(), "".into()],
             vec!["password".into(), "backup-password".into(), "Backup password".into(), "".into(), "".into(), "".into(), "".into(), "-1".into(), "true".into(), "true".into(), "".into(), "".into()],
             vec!["muted".into(), "backup-password-hint".into(), "Backups are encrypted with this password. Keep it somewhere safe: without it they can't be read.".into(), "".into(), "".into(), "".into(), "".into(), "-1".into(), "true".into(), "true".into(), "".into(), "".into()],
             vec!["seg".into(), "backup-schedule".into(), "How often".into(), "Missed backups run when you next log in.".into(), "".into(), "".into(), "Only when I ask|Every day|Every week".into(), "0".into(), "true".into(), "true".into(), "".into(), "".into()],
@@ -18244,5 +20176,436 @@ mod sharing_tests {
         assert!(!crate::data::valid_hostname("bos\n-set-hostname evil"));
         assert!(!crate::data::valid_hostname("--help"));
         assert!(!crate::data::valid_hostname(&"a".repeat(65)));
+    }
+}
+
+#[cfg(test)]
+mod updates_storage_tests {
+    use super::*;
+
+    fn fw(name: &str, version: &str, security_database: bool) -> crate::updates::Firmware {
+        crate::updates::Firmware {
+            name: name.into(),
+            version: version.into(),
+            security_database,
+        }
+    }
+
+    #[test]
+    fn disk_hero_bar_and_warning_follow_the_svelte_threshold() {
+        const GIB: u64 = 1024 * 1024 * 1024;
+        // Storage.svelte:40-43: title, sub, bar fraction, and the warning
+        // inside the card only when used/total is strictly over 0.85.
+        let full = disk_hero("This computer", 100 * GIB, 90 * GIB, 10 * GIB);
+        assert_eq!(full.kind, "hero");
+        assert_eq!(full.tag, "disk");
+        assert_eq!(full.title, "10.0 GiB free");
+        assert_eq!(full.hint, "This computer · 90.0 GiB of 100.0 GiB used");
+        assert_eq!(full.amount, 90.0);
+        assert_eq!(
+            full.value,
+            "Getting full. Clearing the items below can help."
+        );
+        assert_eq!(full.arc, "", "no ring gauge on the disk card");
+
+        let edge = disk_hero("This computer", 100 * GIB, 85 * GIB, 15 * GIB);
+        assert_eq!(edge.amount, 85.0);
+        assert_eq!(edge.value, "", "exactly 85% is not over the threshold");
+
+        let roomy = disk_hero("/home/breadway", 100 * GIB, 50 * GIB, 50 * GIB);
+        assert_eq!(roomy.hint, "/home/breadway · 50.0 GiB of 100.0 GiB used");
+        assert_eq!(roomy.value, "");
+
+        let zero = disk_hero("This computer", 0, 0, 0);
+        assert_eq!(zero.amount, 0.0);
+        assert_eq!(zero.value, "");
+    }
+
+    #[test]
+    fn storage_size_formatting_matches_storage_svelte() {
+        assert_eq!(size(None), "Unavailable");
+        assert_eq!(
+            size(Some(1536 * 1024)),
+            "2 MiB",
+            "MiB rounds like toFixed(0)"
+        );
+        assert_eq!(size(Some(1024 * 1024)), "1 MiB");
+        assert_eq!(size(Some(1024 * 1024 * 1024)), "1.0 GiB");
+    }
+
+    #[test]
+    fn free_up_rows_match_the_svelte_hints_and_sub_lists() {
+        const GIB: u64 = 1024 * 1024 * 1024;
+        let rows = free_up_rows(
+            [Some(3 * GIB), Some(GIB + GIB / 2), Some(0)],
+            &Some(vec![("mozilla".into(), 2 * 1024 * 1024)]),
+            &Some(vec!["a".into(), "b".into()]),
+            &["b".into()],
+            7,
+        );
+        let by_id = |id: &str| rows.iter().find(|row| row.id == id).expect(id);
+        assert_eq!(
+            by_id("package-cache").hint,
+            "3.0 GiB · BOS keeps the last 3 versions of each package."
+        );
+        assert_eq!(by_id("package-cache").action, "Clean");
+        assert_eq!(
+            by_id("app-cache").hint,
+            "1.5 GiB · apps rebuild these when needed."
+        );
+        assert_eq!(by_id("app-cache").action, "Review");
+
+        let cache = by_id("cache:mozilla");
+        assert_eq!(cache.label, "mozilla");
+        assert_eq!(cache.hint, "2 MiB");
+        assert_eq!(cache.action, "Clean");
+        assert!(cache
+            .detail
+            .contains("Close the app first. It will rebuild its cache when needed."));
+        assert!(
+            rows.iter()
+                .any(|row| row.label == "Close an app before cleaning its cache."),
+            "the cache sub-list paragraph from Storage.svelte:53"
+        );
+        assert!(
+            rows.iter()
+                .all(|row| row.id != "cache-open" && row.label != "App cache folder"),
+            "Svelte has no App cache folder button"
+        );
+
+        let trash = by_id("trash");
+        assert_eq!(trash.hint, "0 MiB", "Trash is value-only, no suffix text");
+        assert!(!trash.enabled, "Empty is disabled when Trash is 0");
+        assert_eq!(trash.action, "Empty");
+
+        assert_eq!(
+            by_id("unused").hint,
+            "Installed to support apps that are gone now."
+        );
+        assert_eq!(by_id("unused").action, "Review");
+        assert!(!by_id("unused:a").checked);
+        assert!(by_id("unused:b").checked);
+        let remove = by_id("unused-remove:7");
+        assert!(remove.enabled);
+        assert_eq!(remove.action, "Remove 1 selected");
+        assert_eq!(
+            remove.detail,
+            "Remove these unused dependencies? b. Only the selected packages will be removed."
+        );
+
+        // Unmeasured state: no cache rows, no unused sub-list, Trash
+        // unknown (None) stays enabled as in Svelte (trash !== 0).
+        let bare = free_up_rows([None, None, None], &None, &None, &[], 0);
+        assert_eq!(bare.len(), 4, "the four Free up space rows only");
+        assert!(bare.iter().find(|row| row.id == "trash").unwrap().enabled);
+        assert_eq!(
+            bare[0].hint,
+            "Unavailable · BOS keeps the last 3 versions of each package."
+        );
+    }
+
+    #[test]
+    fn breakdown_rows_measure_only_until_measured() {
+        let unmeasured = breakdown_rows(None, Some(100));
+        assert_eq!(unmeasured.len(), 1);
+        assert_eq!(unmeasured[0].id, "breakdown");
+        assert_eq!(unmeasured[0].label, "Measure folders");
+        assert_eq!(unmeasured[0].hint, "Takes a moment on a full disk.");
+        assert_eq!(unmeasured[0].action, "Measure");
+
+        let measured = breakdown_rows(
+            Some([
+                ("System directories", Some(20 * 1024 * 1024)),
+                ("Your files", None),
+                ("System snapshots", Some(999)),
+            ]),
+            Some(100),
+        );
+        assert!(
+            measured.iter().all(|row| row.id != "breakdown"),
+            "no Measure row alongside measured entries"
+        );
+        assert_eq!(measured.len(), 4);
+        assert_eq!(measured[0].label, "System directories");
+        assert_eq!(measured[0].value, "20 MiB");
+        assert_eq!(measured[1].value, "Unavailable");
+        assert_eq!(
+            measured[2].value, "Shared with the system",
+            "snapshots over the disk used total show the shared note"
+        );
+        assert_eq!(
+            measured[3].label,
+            "Snapshots share space with the system, so these numbers overlap. Folders only the system can read aren't counted."
+        );
+    }
+
+    #[test]
+    fn storage_actions_are_bare_ghost_buttons_below_the_cards() {
+        let block = storage_actions_block();
+        assert_eq!(block.kind, "bare");
+        assert_eq!(block.rows.len(), 1);
+        let row = &block.rows[0];
+        assert_eq!(row.kind, "foot");
+        assert_eq!(row.id, "storage-actions");
+        assert_eq!(row.label, "Refresh");
+        assert_eq!(row.value, "Open your files");
+        assert_eq!(row.tag, "ghost");
+    }
+
+    #[test]
+    fn channel_block_selects_each_track_with_its_svelte_blurb() {
+        for (current, selected, blurb) in [
+            ("stable", 0, "Finished releases. The safest choice."),
+            (
+                "beta",
+                1,
+                "Releases being tested before they become stable.",
+            ),
+            (
+                "dev",
+                2,
+                "Every change as soon as it is made. Newest, and sometimes broken.",
+            ),
+        ] {
+            let block = channel_block("channel", "channel-update", Ok(current.into()));
+            assert_eq!(block.title, "Bread apps channel");
+            assert_eq!(
+                block.hint,
+                "How new the bread apps you get are. Nothing changes until you update."
+            );
+            let seg = &block.rows[0];
+            assert_eq!(seg.kind, "segrow", "{current}: segmented on its own row");
+            assert_eq!(seg.id, "channel");
+            assert_eq!(seg.options, ["Stable", "Beta", "Development"]);
+            assert_eq!(seg.selected, selected, "{current} selected");
+            assert_eq!(seg.label, "", "no Channel label beside the segments");
+            assert_eq!(block.rows[1].kind, "hint");
+            assert_eq!(block.rows[1].label, blurb, "{current} blurb");
+            let update = &block.rows[2];
+            assert_eq!(update.kind, "leftbutton");
+            assert_eq!(update.action, "Update bread apps now");
+            assert_eq!(update.tag, "solid", ".btn.small, not ghost");
+        }
+
+        // Unknown track strings (the Tauri parser returns the raw lowered
+        // value for an unrecognized "current track:" line): nothing
+        // selected, no blurb, matching BLURBS[current] ?? "".
+        let unknown = channel_block("channel", "channel-update", Ok("nightly".into()));
+        assert_eq!(unknown.rows[0].selected, -1);
+        assert_eq!(unknown.rows.len(), 2, "segrow plus the update button only");
+
+        let failed = channel_block(
+            "channel",
+            "channel-update",
+            Err("Couldn't read the update channel: boom".into()),
+        );
+        assert_eq!(failed.rows[0].kind, "hint");
+        assert_eq!(
+            failed.rows[0].label,
+            "Couldn't read the update channel: boom"
+        );
+    }
+
+    #[test]
+    fn device_firmware_block_groups_certificates_and_foot_buttons() {
+        let devices = vec![
+            fw("Hub", "88.16", false),
+            fw("KEK CA", "2023", true),
+            fw("Integrated Camera", "10.7", false),
+            fw("Option ROM UEFI CA", "2023", true),
+            fw("System Firmware", "1662189609", false),
+            fw("UEFI dbx", "0", true),
+            fw("Windows UEFI CA", "2023", true),
+        ];
+        let block =
+            device_firmware_block(&devices, "firmware", "firmware-databases", "firmware-foot");
+        let labels: Vec<&str> = block.rows.iter().map(|row| row.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            [
+                "Hub",
+                "Integrated Camera",
+                "System Firmware",
+                "Secure Boot certificate lists (4)",
+                "Check for firmware updates",
+            ],
+            "certificates are not main-list rows; count is the grouped entries"
+        );
+        assert_eq!(block.rows[0].hint, "Version 88.16");
+        assert_eq!(block.rows[2].hint, "Version 1662189609");
+        let disclosure = &block.rows[3];
+        assert_eq!(disclosure.kind, "disclosure");
+        assert_eq!(
+            disclosure.action, "Show",
+            "closed by default, as in Firmware.svelte"
+        );
+
+        let foot = block.rows.last().unwrap();
+        assert_eq!(foot.kind, "firmware-foot");
+        assert_eq!(foot.label, "Check for firmware updates");
+        assert_eq!(foot.value, "Install firmware updates");
+        assert!(foot.enabled && foot.secondary_enabled);
+
+        // Open disclosure: muted paragraph then certificate rows, each
+        // with the full Version text from Firmware.svelte.
+        disclosure_state()
+            .lock()
+            .unwrap()
+            .insert("test-fwdb".into(), true);
+        let open = device_firmware_block(&devices, "test", "test-fwdb", "test-foot");
+        disclosure_state().lock().unwrap().remove("test-fwdb");
+        let labels: Vec<&str> = open.rows.iter().map(|row| row.label.as_str()).collect();
+        assert_eq!(
+            labels[4],
+            "Lists of trusted and revoked boot software. They update together with the firmware."
+        );
+        assert_eq!(
+            &labels[5..9],
+            [
+                "KEK CA",
+                "Option ROM UEFI CA",
+                "UEFI dbx",
+                "Windows UEFI CA"
+            ]
+        );
+        assert_eq!(open.rows[5].hint, "Version 2023");
+
+        // No devices at all: Install is absent (Firmware.svelte renders it
+        // only when devices?.length), Check always present.
+        let empty = device_firmware_block(&[], "firmware", "firmware-databases", "firmware-foot");
+        assert_eq!(
+            empty.rows[0].label,
+            "No parts of this computer can update their firmware from here."
+        );
+        let foot = empty.rows.last().unwrap();
+        assert_eq!(foot.label, "Check for firmware updates");
+        assert_eq!(foot.value, "", "no Install button without devices");
+
+        // Certificates only: main list reads empty, but Install stays
+        // because devices?.length counts every listed device.
+        let certs_only = device_firmware_block(
+            &[fw("KEK CA", "2023", true)],
+            "firmware",
+            "firmware-databases",
+            "firmware-foot",
+        );
+        assert_eq!(
+            certs_only.rows[0].label,
+            "No parts of this computer can update their firmware from here."
+        );
+        assert_eq!(
+            certs_only.rows[1].label,
+            "Secure Boot certificate lists (1)"
+        );
+        assert_eq!(
+            certs_only.rows.last().unwrap().value,
+            "Install firmware updates"
+        );
+    }
+
+    #[test]
+    fn short_version_matches_firmware_device_list() {
+        assert_eq!(
+            short_version("0.9.1-dev.20261002094801+63126c4"),
+            "Version 0.9.1 (dev build)"
+        );
+        assert_eq!(short_version("1.2.3-beta.4"), "Version 1.2.3 (beta build)");
+        assert_eq!(short_version("2023"), "Version 2023");
+        assert_eq!(short_version("5L1QKXF7"), "Version 5");
+        assert_eq!(short_version("unknown"), "unknown");
+        assert_eq!(short_version(""), "");
+    }
+}
+#[cfg(test)]
+mod shell_tests {
+    use super::*;
+
+    #[test]
+    fn network_shell_is_the_svelte_scanning_state() {
+        let page = shell("network");
+        assert_eq!(page.crumb, "Connect");
+        assert_eq!(page.title, "Wi-Fi & network");
+        assert_eq!(page.blocks.len(), 2);
+        assert_eq!(page.blocks[0].kind, "hero");
+        assert_eq!(page.blocks[0].title, "Checking…");
+        assert_eq!(page.blocks[0].hint, "Looking at your connections.");
+        assert_eq!(page.blocks[1].kind, "group");
+        assert_eq!(page.blocks[1].title, "Nearby networks · scanning…");
+        assert_eq!(page.blocks[1].rows.len(), 1);
+        assert_eq!(page.blocks[1].rows[0].kind, "hint");
+        assert_eq!(page.blocks[1].rows[0].label, "Looking for networks…");
+    }
+
+    #[test]
+    fn slow_pages_have_their_svelte_loading_states() {
+        let updates = shell("updates");
+        assert_eq!(updates.title, "Updates");
+        assert_eq!(updates.blocks[0].kind, "hero");
+        assert_eq!(updates.blocks[0].title, "Checking for updates…");
+        assert_eq!(updates.blocks[0].hint, "This takes a few seconds.");
+
+        let storage = shell("storage");
+        assert_eq!(storage.title, "Storage");
+        assert_eq!(storage.blocks[0].kind, "note");
+        assert_eq!(storage.blocks[0].value, "Measuring storage…");
+
+        for id in ["bluetooth", "firmware", "channel"] {
+            let page = shell(id);
+            assert_eq!(page.blocks[0].kind, "note", "{id}");
+            assert_eq!(page.blocks[0].value, "Loading…", "{id}");
+        }
+        assert_eq!(shell("bluetooth").title, "Bluetooth");
+        assert_eq!(
+            shell("bluetooth").lede,
+            "Your devices, with battery where they report it."
+        );
+    }
+
+    #[test]
+    fn every_sidebar_spec_page_has_a_shell_header() {
+        for id in [
+            "network",
+            "bluetooth",
+            "sharing",
+            "displays",
+            "sound",
+            "power",
+            "mouse",
+            "keyboard",
+            "printers",
+            "desktop",
+            "lock",
+            "notifications",
+            "defaults",
+            "getapps",
+            "startup",
+            "updates",
+            "restore",
+            "storage",
+            "memory",
+            "privacy",
+            "users",
+            "datetime",
+            "a11y",
+        ] {
+            let page = shell(id);
+            assert!(!page.title.is_empty(), "{id} shell has no title");
+            assert!(!page.blocks.is_empty(), "{id} shell has no blocks");
+        }
+        // Unknown ids keep load's fallback shape instead of panicking.
+        let fallback = shell("nope");
+        assert_eq!(fallback.title, "nope");
+        assert_eq!(fallback.blocks[0].value, "Loading…");
+    }
+
+    #[test]
+    fn shell_meta_matches_builder_meta_for_cheap_pages() {
+        // users() only reads local files, so its real header is cheap to
+        // compare against the shell's copy.
+        let real = users();
+        let shown = shell("users");
+        assert_eq!(shown.crumb, real.crumb);
+        assert_eq!(shown.title, real.title);
+        assert_eq!(shown.lede, real.lede);
     }
 }

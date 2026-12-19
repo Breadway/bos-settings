@@ -131,7 +131,10 @@ export component Sidebar inherits Rectangle {
                     Rectangle {
                         height: root.rail ? 39px : 31px;
                         border-radius: 9px;
-                        background: item.id == root.current ? Theme.accent-soft : transparent;
+                        // Sidebar.svelte .item:hover: fg at 4%. The selected
+                        // item keeps accent-soft because .item.selected
+                        // follows :hover at equal specificity.
+                        background: item.id == root.current ? Theme.accent-soft : (nav-touch.has-hover ? Theme.fg.with-alpha(0.04) : transparent);
                         HorizontalLayout {
                             padding-left: root.rail ? 0px : 10px;
                             padding-right: root.rail ? 0px : 10px;
@@ -247,7 +250,7 @@ export component Sidebar inherits Rectangle {
                                 }
                             }
                         }
-                        TouchArea {
+                        nav-touch := TouchArea {
                             clicked => {
                                 root.current = item.id;
                                 root.selected(item.id);

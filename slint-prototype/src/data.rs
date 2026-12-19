@@ -64,6 +64,7 @@ struct Bluetooth {
     note: Option<String>,
 }
 
+#[derive(Clone)]
 pub struct Home {
     pub account_name: String,
     pub hostname: String,
@@ -71,7 +72,13 @@ pub struct Home {
     pub lede: String,
     pub tiles: Vec<QuickTileData>,
     pub summaries: Vec<Summary>,
+    /// Status notes in shipping order, with the updates note split out so
+    /// the fast phase can apply before the slow update check lands. It
+    /// belongs at `update_note_index` in this list (after the Wi-Fi and
+    /// Bluetooth notes, before the storage note); see `home_status_text`.
     pub notes: Vec<String>,
+    pub update_note: Option<String>,
+    pub update_note_index: usize,
     pub cache_bytes: Option<u64>,
     pub update_count: usize,
     pub update_error: bool,
@@ -84,12 +91,55 @@ pub struct Home {
     pub airplane_on: bool,
 }
 
-pub fn load_home() -> Home {
+/// The greeting Home.svelte derives from the hour and the account name
+/// (`greetingWithName` in frontend/src/lib/greeting.ts): the late-night
+/// greeting is a question, so the name goes before the question mark, and
+/// an empty name leaves the plain greeting (with its question mark).
+pub fn greeting_for_hour(hour: u32, person: &str) -> String {
+    let base = if hour < 5 {
+        "Still up"
+    } else if hour < 12 {
+        "Good morning"
+    } else if hour < 18 {
+        "Good afternoon"
+    } else {
+        "Good evening"
+    };
+    let person = person.trim();
+    if person.is_empty() {
+        if hour < 5 {
+            format!("{base}?")
+        } else {
+            base.to_string()
+        }
+    } else if hour < 5 {
+        format!("{base}, {person}?")
+    } else {
+        format!("{base}, {person}")
+    }
+}
+
+/// The status line under the Home summaries: the notes in shipping order
+/// with the (possibly deferred) updates note inserted at its index.
+pub fn home_status_text(home: &Home) -> String {
+    let mut parts: Vec<&str> = home.notes.iter().map(String::as_str).collect();
+    if let Some(note) = &home.update_note {
+        parts.insert(home.update_note_index.min(parts.len()), note.as_str());
+    }
+    parts.join(" ")
+}
+
+/// Everything on Home except the slow update check and the cache `du`
+/// scans (measured on hermes: `bakery --dry-run update --all` about
+/// 1.8s, `du ~/.cache` about 0.5s, `pacman -Qu` about 0.14s, and every
+/// call below together under 0.1s). Splitting lets the shell paint and
+/// the tiles fill while the slow half runs in the worker; the updates
+/// fields stay at their empty defaults until `load_home_slow` lands.
+pub fn load_home_fast() -> Home {
     let account = account();
     let wifi = wifi();
     let bluetooth = bluetooth();
     let power = load_power();
-    let updates = updates();
     let (storage, storage_note) = storage();
     let night = crate::nightlight::load();
     let night_installed = command_exists("hyprsunset");
@@ -101,31 +151,12 @@ pub fn load_home() -> Home {
     let mut notes = Vec::new();
     notes.extend(wifi.note.clone());
     notes.extend(bluetooth.note.clone());
-    notes.extend(updates.note.clone());
+    // The updates note belongs here in the shipping order (Wi-Fi,
+    // Bluetooth, updates, storage); the slow phase fills it in.
+    let update_note_index = notes.len();
     notes.extend(storage_note);
 
-    let hour = local_hour();
-    let greeting_word = if hour < 5 {
-        "Still up"
-    } else if hour < 12 {
-        "Good morning"
-    } else if hour < 18 {
-        "Good afternoon"
-    } else {
-        "Good evening"
-    };
-    let person = account.display_name.trim();
-    let greeting = if person.is_empty() {
-        if hour < 5 {
-            "Still up?".to_string()
-        } else {
-            greeting_word.to_string()
-        }
-    } else if hour < 5 {
-        format!("Still up, {person}?")
-    } else {
-        format!("{greeting_word}, {person}")
-    };
+    let greeting = greeting_for_hour(local_hour(), &account.display_name);
 
     let connected_names: Vec<String> = bluetooth
         .connected
@@ -245,9 +276,11 @@ pub fn load_home() -> Home {
         tiles,
         summaries,
         notes,
-        cache_bytes: cache_bytes(),
-        update_count: updates.count,
-        update_error: updates.error,
+        update_note: None,
+        update_note_index,
+        cache_bytes: None,
+        update_count: 0,
+        update_error: false,
         backup_ready,
         wifi_on: wifi.on,
         bluetooth_on: bt_on,
@@ -255,6 +288,106 @@ pub fn load_home() -> Home {
         power_mode: modes.current,
         power_profiles: modes.profiles,
         airplane_on,
+    }
+}
+
+/// The slow half of Home: the package update check (pacman plus the
+/// bakery dry run) and the cache sizes, in parallel: the two
+/// `du` scans do not wait for the bakery dry run.
+pub struct HomeSlow {
+    pub cache_bytes: Option<u64>,
+    pub update_count: usize,
+    pub update_error: bool,
+    pub note: Option<String>,
+}
+
+pub fn load_home_slow() -> HomeSlow {
+    let (updates, cache_bytes) = std::thread::scope(|scope| {
+        let updates = scope.spawn(updates);
+        let cache_bytes = scope.spawn(cache_bytes);
+        let updates = updates.join().unwrap_or(Updates {
+            count: 0,
+            error: true,
+            note: Some("Updates: update check failed.".into()),
+        });
+        (updates, cache_bytes.join().ok().flatten())
+    });
+    HomeSlow {
+        cache_bytes,
+        update_count: updates.count,
+        update_error: updates.error,
+        note: updates.note,
+    }
+}
+
+/// The full Home load used by tile refreshes: fast phase, then the slow
+/// update check and cache scans merged in.
+pub fn load_home() -> Home {
+    let mut home = load_home_fast();
+    let slow = load_home_slow();
+    home.cache_bytes = slow.cache_bytes;
+    home.update_count = slow.update_count;
+    home.update_error = slow.update_error;
+    home.update_note = slow.note;
+    home
+}
+
+/// The six quick tiles in their pre-data state, matching Home.svelte's
+/// first render with every read still pending: Wi-Fi, Bluetooth and
+/// Night light say "Checking…", Do not disturb and Power mode say "Not
+/// available", Airplane mode says "No radios found", and every tile is
+/// disabled and off. No summary cards exist yet in the shipping app
+/// either (they are all behind loaded power, devices or storage).
+pub fn home_placeholder_tiles() -> Vec<QuickTileData> {
+    let tile = |id: &'static str, title: &str, detail: &str, glyph: &'static str| QuickTileData {
+        id,
+        title: title.to_string(),
+        detail: detail.to_string(),
+        glyph,
+        on: false,
+        enabled: false,
+    };
+    vec![
+        tile("wifi", "Wi-Fi", "Checking…", "wifi"),
+        tile("bluetooth", "Bluetooth", "Checking…", "bluetooth"),
+        tile("night", "Night light", "Checking…", "moon"),
+        tile("dnd", "Do not disturb", "Not available", "bell"),
+        tile("power", "Power mode", "Not available", "zap"),
+        tile("plane", "Airplane mode", "No radios found", "plane"),
+    ]
+}
+
+/// Home before any slow read lands, for the first painted frame. The
+/// greeting and account come from local file reads (milliseconds), the
+/// lede is the shipping no-data base line, and the tiles are the
+/// placeholders above; summaries stay empty until power, devices and
+/// storage load, exactly as in Home.svelte.
+pub fn home_skeleton() -> Home {
+    let account = account();
+    Home {
+        greeting: greeting_for_hour(local_hour(), &account.display_name),
+        lede: build_lede(None, &PowerState::default(), &[]),
+        account_name: account.display_name,
+        hostname: if account.hostname.is_empty() {
+            "Bread OS".into()
+        } else {
+            format!("{} · Bread OS", account.hostname)
+        },
+        tiles: home_placeholder_tiles(),
+        summaries: Vec::new(),
+        notes: Vec::new(),
+        update_note: None,
+        update_note_index: 0,
+        cache_bytes: None,
+        update_count: 0,
+        update_error: false,
+        backup_ready: false,
+        wifi_on: false,
+        bluetooth_on: false,
+        automatic_power: false,
+        power_mode: String::new(),
+        power_profiles: Vec::new(),
+        airplane_on: false,
     }
 }
 
@@ -667,8 +800,20 @@ struct Updates {
 }
 
 fn updates() -> Updates {
-    let pacman = crate::updates::pacman_updates();
-    let bakery = crate::updates::bakery_updates();
+    // The bakery dry run dominates (about 1.8s against pacman's 0.14s on
+    // hermes), so the two checks run side by side instead of in sequence.
+    let (pacman, bakery) = std::thread::scope(|scope| {
+        let pacman = scope.spawn(crate::updates::pacman_updates);
+        let bakery = scope.spawn(crate::updates::bakery_updates);
+        (
+            pacman
+                .join()
+                .unwrap_or_else(|_| Err("update check failed".into())),
+            bakery
+                .join()
+                .unwrap_or_else(|_| Err("update check failed".into())),
+        )
+    });
     let mut notes = Vec::new();
     let pacman_list = match pacman {
         Ok(list) => list,
@@ -1218,6 +1363,71 @@ Device AA:BB:CC:DD:EE:03 Unconnected Speaker
         assert_eq!(parse_bt_battery("  Battery Percentage: 0x64 (101)\n"), None);
         assert_eq!(classify_bluetooth(None, true), BtStatus::ServiceOff);
         assert_eq!(classify_bluetooth(None, false), BtStatus::NoAdapter);
+    }
+
+    #[test]
+    fn greeting_matches_greeting_with_name() {
+        assert_eq!(greeting_for_hour(3, ""), "Still up?");
+        assert_eq!(greeting_for_hour(3, "Riley"), "Still up, Riley?");
+        assert_eq!(greeting_for_hour(9, ""), "Good morning");
+        assert_eq!(greeting_for_hour(9, "Riley"), "Good morning, Riley");
+        assert_eq!(greeting_for_hour(13, "Riley"), "Good afternoon, Riley");
+        assert_eq!(greeting_for_hour(20, "  "), "Good evening");
+        assert_eq!(greeting_for_hour(5, "Riley"), "Good morning, Riley");
+        assert_eq!(greeting_for_hour(18, "Riley"), "Good evening, Riley");
+    }
+
+    #[test]
+    fn status_text_keeps_updates_note_in_shipping_order() {
+        let notes = vec!["Wi-Fi: nmcli is not installed.".to_string()];
+        let mut home = home_skeleton();
+        home.notes = notes;
+        home.update_note_index = 1;
+        assert_eq!(home_status_text(&home), "Wi-Fi: nmcli is not installed.");
+        home.update_note = Some("Updates: pacman failed.".into());
+        assert_eq!(
+            home_status_text(&home),
+            "Wi-Fi: nmcli is not installed. Updates: pacman failed."
+        );
+        home.notes.push("Storage: df failed.".into());
+        assert_eq!(
+            home_status_text(&home),
+            "Wi-Fi: nmcli is not installed. Updates: pacman failed. Storage: df failed."
+        );
+    }
+
+    #[test]
+    fn skeleton_tiles_match_svelte_preload_home() {
+        let tiles = home_placeholder_tiles();
+        let got: Vec<(&str, &str, bool, bool)> = tiles
+            .iter()
+            .map(|tile| (tile.id, tile.detail.as_str(), tile.on, tile.enabled))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("wifi", "Checking…", false, false),
+                ("bluetooth", "Checking…", false, false),
+                ("night", "Checking…", false, false),
+                ("dnd", "Not available", false, false),
+                ("power", "Not available", false, false),
+                ("plane", "No radios found", false, false),
+            ]
+        );
+        assert_eq!(tiles[4].title, "Power mode");
+    }
+
+    #[test]
+    fn skeleton_is_the_svelte_no_data_home() {
+        let home = home_skeleton();
+        assert_eq!(home.lede, "Your desktop at a glance.");
+        assert!(home.summaries.is_empty());
+        assert_eq!(home.tiles.len(), 6);
+        assert_eq!(home.cache_bytes, None);
+        assert_eq!(home.update_count, 0);
+        assert!(!home.greeting.is_empty());
+        assert!(!home.account_name.is_empty());
+        assert_eq!(home_status_text(&home), "");
     }
 }
 

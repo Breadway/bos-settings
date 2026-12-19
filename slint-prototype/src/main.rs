@@ -55,9 +55,83 @@ mod tests {
     fn modules_link() {
         let _ = super::data::Appearance::default();
     }
+
+    #[test]
+    fn attention_rows_pending_match_svelte_preload_home() {
+        // Home.svelte with every read still pending: cache null, updates
+        // null, backup null.
+        let rows = super::attention_rows(None, 0, false, true, false, true);
+        let got: Vec<(String, String, String)> = rows
+            .iter()
+            .map(|row| {
+                (
+                    row.label.to_string(),
+                    row.action.to_string(),
+                    row.destination.to_string(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                (
+                    "Review disk space".into(),
+                    "Manage".into(),
+                    "storage".into()
+                ),
+                ("Updates".into(), "Review".into(), "updates".into()),
+                ("Backup & restore".into(), "Set up".into(), "restore".into()),
+            ]
+        );
+        assert!(rows[1].primary);
+        assert_eq!(
+            rows[1].hint.as_str(),
+            "System packages, bread apps and firmware."
+        );
+    }
+
+    #[test]
+    fn attention_rows_loaded_carry_real_values() {
+        let rows = super::attention_rows(Some(5 * 1024_u64.pow(3)), 7, false, false, false, false);
+        assert_eq!(rows[0].label.as_str(), "5.0 GiB in caches and Trash");
+        assert_eq!(rows[1].label.as_str(), "7 updates ready");
+        assert_eq!(rows[2].label.as_str(), "Set up a file backup");
+        assert_eq!(rows[2].action.as_str(), "Set up");
+
+        let rows = super::attention_rows(None, 0, true, false, true, false);
+        assert_eq!(rows[0].label.as_str(), "Review disk space");
+        assert_eq!(rows[1].label.as_str(), "No package updates found");
+        assert_eq!(
+            rows[1].hint.as_str(),
+            "Some update checks failed. Open Updates for details."
+        );
+        assert_eq!(rows[2].label.as_str(), "Your file backup");
+        assert_eq!(rows[2].action.as_str(), "Review");
+    }
+
+    #[test]
+    fn updates_badge_hidden_until_count_loads() {
+        // Sidebar.svelte renders the badge only when the pending total
+        // is non-zero, and updateCounts(null) is 0, so the pre-load
+        // badge is empty.
+        let pending = super::nav_items(0);
+        let updates = pending
+            .iter()
+            .find(|item| item.id.as_str() == "updates")
+            .unwrap();
+        assert_eq!(updates.badge.as_str(), "");
+
+        let loaded = super::nav_items(12);
+        let updates = loaded
+            .iter()
+            .find(|item| item.id.as_str() == "updates")
+            .unwrap();
+        assert_eq!(updates.badge.as_str(), "12");
+    }
 }
 
 fn main() -> anyhow::Result<()> {
+    let _ = process_start();
     let args: Vec<String> = std::env::args().collect();
     if let Some(position) = args
         .iter()
@@ -133,14 +207,36 @@ fn main() -> anyhow::Result<()> {
     window.set_search_icon(icons::SEARCH.into());
     window.set_nav_items(slint::ModelRc::new(slint::VecModel::from(nav_items(0))));
 
+    // First painted frame is the full shell: sidebar plus the Home
+    // skeleton (greeting, lede, placeholder tiles and attention rows in
+    // their shipping pre-data states). The skeleton only reads local
+    // files, so it lands before the event loop starts instead of leaving
+    // the main pane empty while the slow reads run.
+    apply_home_data(&window, &data::home_skeleton(), true, true);
+    startup_marker("shell applied");
+
     // Reading the system state shells out to nmcli, upower and pacman, and
     // decoding wallpapers takes seconds, so none of it runs before first
-    // paint. Each group applies as soon as its data lands.
+    // paint. Each group applies as soon as its data lands: Home's fast
+    // half (tiles, lede, summaries) first, then its slow half (update
+    // count and cache sizes) with the sidebar badge, and Appearance and
+    // About on their own threads so neither waits behind Home.
     let load_weak = window.as_weak();
     std::thread::spawn(move || {
-        let home = data::load_home();
-        let appearance = data::load_appearance();
-        let about = data::load_about();
+        let fast = data::load_home_fast();
+        let first = fast.clone();
+        let weak = load_weak.clone();
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(window) = weak.upgrade() {
+                apply_home_data(&window, &first, true, false);
+            }
+        });
+        let mut home = fast;
+        let slow = data::load_home_slow();
+        home.cache_bytes = slow.cache_bytes;
+        home.update_count = slow.update_count;
+        home.update_error = slow.update_error;
+        home.update_note = slow.note;
         let _ = slint::invoke_from_event_loop(move || {
             let Some(window) = load_weak.upgrade() else {
                 return;
@@ -150,10 +246,29 @@ fn main() -> anyhow::Result<()> {
             ))));
             apply_home(&window, &home);
             parity_marker("home");
-            apply_appearance(&window, &appearance);
-            parity_marker("appearance");
-            apply_about(&window, &about);
-            parity_marker("about");
+            startup_marker("home ready");
+        });
+    });
+
+    let appearance_weak = window.as_weak();
+    std::thread::spawn(move || {
+        let appearance = data::load_appearance();
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(window) = appearance_weak.upgrade() {
+                apply_appearance(&window, &appearance);
+                parity_marker("appearance");
+            }
+        });
+    });
+
+    let about_weak = window.as_weak();
+    std::thread::spawn(move || {
+        let about = data::load_about();
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(window) = about_weak.upgrade() {
+                apply_about(&window, &about);
+                parity_marker("about");
+            }
         });
     });
 
@@ -552,11 +667,18 @@ fn main() -> anyhow::Result<()> {
         Option::<(String, pagedata::Page)>::None,
     ));
     let loaded = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    // The page whose real data is mounted right now. A navigation to a
+    // different page applies that page's shell immediately (see the
+    // timer below); a reload of the page already showing, like the
+    // Sound page after a volume change, keeps its mounted data instead
+    // of flashing the shell.
+    let shown = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
     let busy = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let page_timer = slint::Timer::default();
     {
         let weak = window.as_weak();
         let loaded = loaded.clone();
+        let shown = shown.clone();
         let busy = busy.clone();
         let pending_focus = pending_focus.clone();
         let last_page = last_page.clone();
@@ -602,25 +724,23 @@ fn main() -> anyhow::Result<()> {
                 }
                 if page == "home" || page == "appearance" || page == "about" {
                     *loaded.lock().unwrap() = page.clone();
+                    *shown.lock().unwrap() = page.clone();
                     return;
                 }
                 busy.store(true, std::sync::atomic::Ordering::SeqCst);
-                if is_update_page(&page) && !window.get_update_busy() {
-                    window.set_page_blocks(Default::default());
-                    window.set_page_crumb("System".into());
-                    window.set_page_title(
-                        match page.as_str() {
-                            "firmware" => "Firmware",
-                            "channel" => "Update channel",
-                            _ => "Updates",
-                        }
-                        .into(),
-                    );
-                    window.set_page_lede("Checking for updates…".into());
-                    window.set_page_status("".into());
+                // Mount the new page's shell (its real header plus the
+                // shipping pre-data blocks) before the worker starts, so
+                // the pane shows its loading state instead of going
+                // blank for the seconds a scan, an update check or a du
+                // sweep takes. The scroll reset already happened in the
+                // changed-page handler when the selection moved, and the
+                // search focus settle still runs after the real load.
+                if page != *shown.lock().unwrap() && !window.get_update_busy() {
+                    apply_page(&window, pagedata::shell(&page));
                 }
                 let load_weak = window.as_weak();
                 let loaded = loaded.clone();
+                let shown = shown.clone();
                 let busy = busy.clone();
                 let pending_focus = pending_focus.clone();
                 let last_page = last_page.clone();
@@ -642,6 +762,7 @@ fn main() -> anyhow::Result<()> {
                                 });
                             *last_page.lock().unwrap() = Some((page.clone(), data.clone()));
                             apply_page(&window, data);
+                            *shown.lock().unwrap() = page.clone();
                             if focus_target.is_some() {
                                 settle_page_focus(&window, focus);
                             }
@@ -914,6 +1035,24 @@ fn end_update(window: &AppWindow) {
     updates::stage("");
     window.set_update_busy(false);
     window.set_update_stage("".into());
+}
+
+fn process_start() -> std::time::Instant {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    *START.get_or_init(std::time::Instant::now)
+}
+
+/// Startup phase timings, under the same env gate as PAGE READY so
+/// normal runs stay quiet. The shell marker fires when the skeleton is
+/// applied (before the event loop, so the first frame paints it); the
+/// home marker fires when the slow phase lands the full Home data.
+fn startup_marker(phase: &str) {
+    if std::env::var_os("BOS_SETTINGS_PARITY_MARKER").is_some() {
+        eprintln!(
+            "STARTUP {phase} after {} ms",
+            process_start().elapsed().as_millis()
+        );
+    }
 }
 
 fn parity_marker(page: &str) {
@@ -1405,7 +1544,85 @@ fn load_image(path: &str, max_width: u32, max_height: u32) -> Option<Rgba> {
     decode_image(path, max_width, max_height)
 }
 
+/// The Needs your attention rows. While the update check or the backup
+/// config is still pending they carry Home.svelte's pre-data labels
+/// ("Updates", "Backup & restore"); once loaded they carry the real
+/// count, cache total and backup state.
+fn attention_rows(
+    cache_bytes: Option<u64>,
+    update_count: usize,
+    update_error: bool,
+    updates_pending: bool,
+    backup_ready: bool,
+    backup_pending: bool,
+) -> Vec<AttentionRow> {
+    vec![
+        AttentionRow {
+            label: match cache_bytes {
+                Some(bytes) => {
+                    format!("{:.1} GiB in caches and Trash", bytes as f64 / 1024_f64.powi(3))
+                }
+                None => "Review disk space".into(),
+            }
+            .into(),
+            hint: "Package cleanup keeps the newest versions. Review totals before deleting."
+                .into(),
+            action: "Manage".into(),
+            destination: "storage".into(),
+            primary: false,
+        },
+        AttentionRow {
+            label: if updates_pending {
+                "Updates".into()
+            } else if update_count > 0 {
+                format!("{update_count} updates ready").into()
+            } else {
+                "No package updates found".into()
+            },
+            hint: if update_error && !updates_pending {
+                "Some update checks failed. Open Updates for details.".into()
+            } else {
+                "System packages, bread apps and firmware.".into()
+            },
+            action: "Review".into(),
+            destination: "updates".into(),
+            primary: true,
+        },
+        AttentionRow {
+            label: if backup_pending {
+                "Backup & restore".into()
+            } else if backup_ready {
+                "Your file backup".into()
+            } else {
+                "Set up a file backup".into()
+            },
+            hint: "System snapshots protect the system. A separate backup protects your personal files."
+                .into(),
+            action: if backup_pending || !backup_ready {
+                "Set up".into()
+            } else {
+                "Review".into()
+            },
+            destination: "restore".into(),
+            primary: false,
+        },
+    ]
+}
+
 fn apply_home(window: &AppWindow, home: &data::Home) {
+    apply_home_data(window, home, false, false);
+}
+
+/// Apply Home with its still-pending halves marked: the update check
+/// and the backup config each swap from their placeholder row to the
+/// real one when their load lands, so the first frame already shows the
+/// full page geometry.
+fn apply_home_data(
+    window: &AppWindow,
+    home: &data::Home,
+    updates_pending: bool,
+    backup_pending: bool,
+) {
     let initial = home
         .account_name
         .chars()
@@ -1430,58 +1647,19 @@ fn apply_home(window: &AppWindow, home: &data::Home) {
         })
         .collect();
     window.set_tiles(slint::ModelRc::new(slint::VecModel::from(tiles)));
-    let attention = vec![
-        AttentionRow {
-            label: match home.cache_bytes {
-                Some(bytes) => {
-                    format!("{:.1} GiB in caches and Trash", bytes as f64 / 1024_f64.powi(3))
-                }
-                None => "Review disk space".into(),
-            }
-            .into(),
-            hint: "Package cleanup keeps the newest versions. Review totals before deleting."
-                .into(),
-            action: "Manage".into(),
-            destination: "storage".into(),
-            primary: false,
-        },
-        AttentionRow {
-            label: if home.update_count > 0 {
-                format!("{} updates ready", home.update_count).into()
-            } else {
-                "No package updates found".into()
-            },
-            hint: if home.update_error {
-                "Some update checks failed. Open Updates for details.".into()
-            } else {
-                "System packages, bread apps and firmware.".into()
-            },
-            action: "Review".into(),
-            destination: "updates".into(),
-            primary: true,
-        },
-        AttentionRow {
-            label: if home.backup_ready {
-                "Your file backup".into()
-            } else {
-                "Set up a file backup".into()
-            },
-            hint: "System snapshots protect the system. A separate backup protects your personal files."
-                .into(),
-            action: if home.backup_ready {
-                "Review".into()
-            } else {
-                "Set up".into()
-            },
-            destination: "restore".into(),
-            primary: false,
-        },
-    ];
+    let attention = attention_rows(
+        home.cache_bytes,
+        home.update_count,
+        home.update_error,
+        updates_pending,
+        home.backup_ready,
+        backup_pending,
+    );
     window.set_attention(slint::ModelRc::new(slint::VecModel::from(attention)));
     window.set_summaries(slint::ModelRc::new(slint::VecModel::from(summary_models(
         &home.summaries,
     ))));
-    window.set_home_status(home.notes.join(" ").into());
+    window.set_home_status(data::home_status_text(home).into());
 }
 
 fn summary_models(summaries: &[data::Summary]) -> Vec<HomeSummary> {
