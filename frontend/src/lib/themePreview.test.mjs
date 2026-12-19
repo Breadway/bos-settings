@@ -1,59 +1,34 @@
-// Run with: node --experimental-strip-types frontend/src/lib/themePreview.test.mjs
 import assert from "node:assert/strict";
-import { previewStyleVars, rgba } from "./themePreview.ts";
+import { previewStyleVars } from "./themePreview.ts";
 
-assert.equal(rgba("#0c0c0c", 0.72), "rgba(12, 12, 12, 0.72)");
-assert.equal(rgba("#e8e8e8", 1.5), "rgba(232, 232, 232, 1)");
-
-// Fixtures use the live-palette defaults bread-theme ships, shaped like the
-// backend payloads for liquid-motion / glass-workbench / spotlight. The
-// mapping under test is generic: no theme id reaches this helper.
-const base = {
-	bar_bg: "#0c0c0c",
-	bar_alpha: 0.72,
-	panel_alpha: 0.93,
-	accent: "#eab672",
-	accent_to: "#7dcfff",
-	selected: "#eab672",
-	selected_alpha: 0.22,
-	fg: "#f5f5f5",
-	line: "#f5f5f5",
-	line_alpha: 0.08,
-	radius_bar: 16,
-	radius_panel: 20,
-	radius_row: 12,
-	bar_border: "full",
-	bar_centered: false,
-	light: false,
+const tokens = {
+	bar_bg: "#0c0c0c", panel_bg: "#0c0c0c", wash: "#1a1a1a",
+	bar_alpha: 0.72, panel_alpha: 0.93,
+	accent: "#218fb5", accent_to: "#a7a8a8", selected: "#218fb5", selected_alpha: 0.22,
+	fg: "#e8e8e8", bar_ink: "#e8e8e8", line_alpha: 0.08,
+	bar_radius: 7, panel_radius: 9, search_radius: 7, row_radius: 5, row_inset: 8,
+	bar_border: "full", bar_height: 16, bar_width: 1, bar_x: 0, bar_y: 0,
+	bar_offset_x: 7, bar_offset_y: 5, bar_trim: 14, vertical: false,
+	panel_width: 0.7, panel_top: 33, launcher_rule: "gradient", stage: false,
 };
+const island = previewStyleVars(tokens);
+assert.equal(island["--tp-bar-x"], "calc(0% + 7px)");
+assert.equal(island["--tp-bar-y"], "calc(0% + 5px)");
+assert.equal(island["--tp-bar-width"], "calc(100% - 14px)");
+assert.equal(island["--tp-bar-radius"], "7px");
+assert.equal(island["--tp-selected-bg"], "rgba(33, 143, 181, 0.22)");
+assert.equal(island["--tp-panel-bg"], "rgba(12, 12, 12, 0.93)");
+assert.equal(island["--tp-wash"], "rgba(26, 26, 26, 0.24)");
 
-const island = previewStyleVars(base);
-assert.equal(island["--tp-bar-left"], "8px");
-assert.equal(island["--tp-bar-right"], "8px");
-assert.equal(island["--tp-bar-radius"], "10px", "16px bar radius clamps to the 72px card");
-assert.equal(island["--tp-panel-radius"], "10px");
-assert.equal(island["--tp-selected-bg"], "rgba(234, 182, 114, 0.22)");
-assert.equal(island["--tp-bar-bg"], "rgba(12, 12, 12, 0.72)");
+const flush = previewStyleVars({ ...tokens, bar_border: "bottom", bar_radius: 0,
+	bar_offset_x: 0, bar_offset_y: 0, bar_trim: 0, line_alpha: 0.07 });
+assert.equal(flush["--tp-bar-width"], "calc(100% - 0px)");
+assert.equal(flush["--tp-bar-y"], "calc(0% + 0px)");
+assert.equal(flush["--tp-bar-border"], "rgba(232, 232, 232, 0.07)");
 
-const flush = previewStyleVars({ ...base, radius_bar: 0, bar_border: "bottom", panel_alpha: 0.95 });
-assert.equal(flush["--tp-bar-left"], "0", "flush bar runs edge to edge");
-assert.equal(flush["--tp-bar-right"], "0");
-assert.equal(flush["--tp-bar-top"], "0");
-assert.equal(flush["--tp-bar-radius"], "0px");
-assert.equal(flush["--tp-panel-bg"], "rgba(12, 12, 12, 0.95)");
-
-const pill = previewStyleVars({
-	...base,
-	accent: "#e8e8e8",
-	accent_to: "#e8e8e8",
-	selected: "#e8e8e8",
-	radius_bar: 999,
-	bar_alpha: 0.8,
-	bar_centered: true,
-});
-assert.equal(pill["--tp-bar-left"], "32%", "centered pill hugs the middle");
-assert.equal(pill["--tp-bar-radius"], "10px", "999px pill radius clamps to a pill at card scale");
-assert.equal(pill["--tp-accent"], "#e8e8e8", "spotlight selected fill stays the fg white");
-assert.equal(pill["--tp-bar-bg"], "rgba(12, 12, 12, 0.8)");
-
+const pill = previewStyleVars({ ...tokens, bar_x: 0.5, bar_width: 0.56, bar_trim: 0,
+	bar_offset_x: 0, selected: "#e8e8e8", selected_alpha: 0.09 });
+assert.equal(pill["--tp-bar-x"], "calc(50% + 0px)");
+assert.equal(pill["--tp-bar-shift"], "-50%, 0%");
+assert.equal(pill["--tp-selected-bg"], "rgba(232, 232, 232, 0.09)");
 console.log("themePreview ok");

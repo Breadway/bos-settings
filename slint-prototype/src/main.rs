@@ -504,18 +504,24 @@ fn main() -> anyhow::Result<()> {
 
     let theme_poll = slint::Timer::default();
     let theme_weak = window.as_weak();
-    let mut theme_stamp = theme::stamp();
+    let palette_stamp = || {
+        std::fs::metadata(bread_theme::palette_cache_path())
+            .and_then(|meta| meta.modified())
+            .ok()
+    };
+    let mut theme_stamp = (theme::stamp(), palette_stamp());
     theme_poll.start(
         slint::TimerMode::Repeated,
         std::time::Duration::from_millis(1000),
         move || {
-            let stamp = theme::stamp();
+            let stamp = (theme::stamp(), palette_stamp());
             if stamp == theme_stamp {
                 return;
             }
             theme_stamp = stamp;
             if let Some(window) = theme_weak.upgrade() {
                 apply_palette(&window);
+                apply_theme_cards(&window, &data::shell_preview::list());
             }
         },
     );
@@ -1319,65 +1325,60 @@ fn slint_color(hex: &str) -> slint::Color {
     slint::Color::from_rgb_u8(ch(0), ch(2), ch(4))
 }
 
-fn apply_extra(window: &AppWindow, extra: &data::Extra) {
-    let cards: Vec<ThemeCard> = extra
-        .themes
+fn apply_theme_cards(window: &AppWindow, themes: &[data::shell_preview::ThemeInfo]) {
+    let cards: Vec<ThemeCard> = themes
         .iter()
-        .map(|theme| {
-            // Token preview fields default to inert values when a row has
-            // no tokens (custom themes): `has-preview-tokens` gates the
-            // whole token branch in appearance.slint, so nothing renders.
-            let empty = data::PreviewTokens {
-                bar_bg: "#000000".into(),
-                bar_alpha: 0.0,
-                panel_alpha: 0.0,
-                accent: "#000000".into(),
-                accent_to: "#000000".into(),
-                selected: "#000000".into(),
-                selected_alpha: 0.0,
-                fg: "#000000".into(),
-                line: "#000000".into(),
-                line_alpha: 0.0,
-                radius_bar: 0,
-                radius_panel: 0,
-                radius_row: 0,
-                bar_border: String::new(),
-                bar_centered: false,
-                light: false,
-            };
-            let t = theme.preview_tokens.as_ref().unwrap_or(&empty);
-            ThemeCard {
-                id: theme.id.clone().into(),
-                name: theme.name.clone().into(),
-                preview: theme.preview.clone().into(),
-                sub: if theme.custom {
-                    // ShellTheme.svelte renders "Custom theme" through a
-                    // capitalize transform, so it reads as "Custom Theme".
-                    "Custom Theme".into()
-                } else {
-                    "".into()
-                },
-                has_preview_tokens: theme.preview_tokens.is_some(),
-                bar_color: slint_color(&t.bar_bg),
-                bar_alpha: t.bar_alpha as f32,
-                panel_alpha: t.panel_alpha as f32,
-                accent: slint_color(&t.accent),
-                accent_to: slint_color(&t.accent_to),
-                selected: slint_color(&t.selected),
-                selected_alpha: t.selected_alpha as f32,
-                fg: slint_color(&t.fg),
-                line_color: slint_color(&t.line),
-                line_alpha: t.line_alpha as f32,
-                bar_radius: t.radius_bar as f32,
-                panel_radius: t.radius_panel as f32,
-                row_radius: t.radius_row as f32,
-                bar_border: t.bar_border.clone().into(),
-                bar_centered: t.bar_centered,
-                preview_light: t.light,
-            }
+        .map(|theme| ThemeCard {
+            id: theme.id.clone().into(),
+            name: theme.name.clone().into(),
+            sub: if theme.source == "builtin" {
+                "".into()
+            } else {
+                "Custom Theme".into()
+            },
+            has_preview: theme.preview.is_some(),
+            preview: theme
+                .preview
+                .as_ref()
+                .map_or_else(ThemePreviewTokens::default, |t| ThemePreviewTokens {
+                    bar_bg: slint_color(&t.bar_bg),
+                    panel_bg: slint_color(&t.panel_bg),
+                    wash: slint_color(&t.wash),
+                    bar_alpha: t.bar_alpha as f32,
+                    panel_alpha: t.panel_alpha as f32,
+                    accent: slint_color(&t.accent),
+                    accent_to: slint_color(&t.accent_to),
+                    selected: slint_color(&t.selected),
+                    selected_alpha: t.selected_alpha as f32,
+                    fg: slint_color(&t.fg),
+                    bar_ink: slint_color(&t.bar_ink),
+                    line_alpha: t.line_alpha as f32,
+                    bar_radius: t.bar_radius as f32,
+                    panel_radius: t.panel_radius as f32,
+                    search_radius: t.search_radius as f32,
+                    row_radius: t.row_radius as f32,
+                    row_inset: t.row_inset as f32,
+                    bar_border: t.bar_border.clone().into(),
+                    bar_height: t.bar_height as f32,
+                    bar_width: t.bar_width as f32,
+                    bar_x: t.bar_x as f32,
+                    bar_y: t.bar_y as f32,
+                    bar_offset_x: t.bar_offset_x as f32,
+                    bar_offset_y: t.bar_offset_y as f32,
+                    bar_trim: t.bar_trim as f32,
+                    vertical: t.vertical,
+                    panel_width: t.panel_width as f32,
+                    panel_top: t.panel_top as f32,
+                    launcher_rule: t.launcher_rule.clone().into(),
+                    stage: t.stage,
+                }),
         })
         .collect();
     window.set_themes(slint::ModelRc::new(slint::VecModel::from(cards)));
+}
+
+fn apply_extra(window: &AppWindow, extra: &data::Extra) {
+    apply_theme_cards(window, &extra.themes);
     window.set_active_theme(extra.active_theme.clone().into());
     window.set_wallpaper_name(extra.wallpaper_name.clone().into());
     window.set_wallpaper_path(extra.wallpaper.clone().unwrap_or_default().into());
