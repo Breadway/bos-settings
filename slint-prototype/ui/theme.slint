@@ -13,7 +13,11 @@ export global Theme {
     in-out property <color> muted: #8b9198;
     in-out property <color> faint: #5d636a;
     in-out property <color> accent: #ce9c65;
-    in-out property <color> on-accent: #11111b;
+    in-out property <color> on-accent: #04191a;
+    // 40px gradient circle generated from the live accent in main.rs
+    // (Users.svelte:164 .av); the software renderer cannot round a
+    // linear-gradient Rectangle, so the circle mask is baked into an Image.
+    in-out property <image> avatar: @image-url("../../src/icons/128x128.png");
     in-out property <color> red: #e0736a;
     in-out property <color> line: #e9ecef14;
     in-out property <color> accent-soft: #ce9c652e;

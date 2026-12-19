@@ -178,7 +178,11 @@ pub fn restic_snapshots() -> Result<Vec<ResticSnapshot>, String> {
     if !out.status.success() {
         return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
     }
-    let Ok(rows) = serde_json::from_slice::<serde_json::Value>(&out.stdout) else {
+    parse_restic_snapshots(&out.stdout)
+}
+
+fn parse_restic_snapshots(bytes: &[u8]) -> Result<Vec<ResticSnapshot>, String> {
+    let Ok(rows) = serde_json::from_slice::<serde_json::Value>(bytes) else {
         return Err("restic returned unreadable output".into());
     };
     Ok(rows
@@ -186,11 +190,17 @@ pub fn restic_snapshots() -> Result<Vec<ResticSnapshot>, String> {
         .map(|rows| {
             rows.iter()
                 .filter_map(|row| {
-                    let id = row
-                        .get("id")
-                        .or_else(|| row.get("short_id"))?
-                        .as_str()?
-                        .to_string();
+                    let short = row
+                        .get("short_id")
+                        .and_then(|value| value.as_str())
+                        .filter(|value| !value.is_empty());
+                    let id = match short {
+                        Some(short) => short.to_string(),
+                        None => {
+                            let full = row.get("id")?.as_str()?;
+                            full.chars().take(8).collect::<String>()
+                        }
+                    };
                     if id.is_empty() || !id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
                         return None;
                     }
@@ -1041,5 +1051,20 @@ mod parity_tests {
         });
         assert_eq!(ok.state, SnapshotState::Available);
         assert!(ok.error.is_none());
+    }
+}
+
+#[cfg(test)]
+mod restic_id_tests {
+    use super::*;
+
+    #[test]
+    fn restic_snapshots_prefer_short_id_and_truncate_full_id() {
+        let rows = br#"[{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","short_id":"12345678","time":"2026-12-19T13:38:45Z","paths":["/home/breadway"]},{"id":"abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789","time":"2026-12-18T09:00:00Z","paths":["/home/breadway"]}]"#;
+        let parsed = parse_restic_snapshots(rows).unwrap();
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].id, "12345678");
+        assert_eq!(parsed[1].id, "abcdef01");
+        assert!(parse_restic_snapshots(b"not json").is_err());
     }
 }

@@ -13,6 +13,9 @@ export struct SpecRow {
     value: string,
     detail: string,
     icon: string,
+    app-icon: image,
+    has-app-icon: bool,
+    no-separator: bool,
     action: string,
     tag: string,
     avatar: string,
@@ -27,9 +30,9 @@ export struct SpecRow {
     options: [string],
     selected: int,
     placeholder: string,
-    rule: bool,
     secondary-enabled: bool,
     confirm-label: string,
+    commit-on-blur: bool,
 }
 
 // One update-everything step (the shipping app's updateRun.steps): a label
@@ -239,6 +242,10 @@ component InputBox inherits Rectangle {
     in property <bool> secret: false;
     in property <length> box-width: 150px;
     in property <length> box-height: 34px;
+    in property <length> text-size: 13px;
+    in property <bool> commit-on-blur: false;
+    out property <bool> has-focus: text-input.has-focus;
+    private property <bool> dirty: false;
     callback accepted(string);
     callback edited(string);
     height: box-height;
@@ -247,7 +254,13 @@ component InputBox inherits Rectangle {
     background: Theme.bg;
     border-width: 1px;
     border-color: Theme.line;
-    TextInput {
+    changed has-focus => {
+        if !self.has-focus && root.commit-on-blur && root.dirty {
+            root.dirty = false;
+            root.accepted(root.text);
+        }
+    }
+    text-input := TextInput {
         x: 10px;
         y: 0;
         width: parent.width - 20px;
@@ -256,11 +269,17 @@ component InputBox inherits Rectangle {
         input-type: root.secret ? InputType.password : InputType.text;
         font-family: Theme.body;
         color: Theme.fg;
-        font-size: 13px;
+        font-size: root.text-size;
         vertical-alignment: center;
         single-line: true;
-        accepted => { root.accepted(root.text); }
-        edited => { root.edited(root.text); }
+        accepted => {
+            root.dirty = false;
+            root.accepted(root.text);
+        }
+        edited => {
+            root.dirty = true;
+            root.edited(root.text);
+        }
     }
     if root.text == "" && root.placeholder != "": Text {
         x: 11px;
@@ -269,13 +288,17 @@ component InputBox inherits Rectangle {
         text: root.placeholder;
         font-family: Theme.body;
         color: Theme.faint;
-        font-size: 13px;
+        font-size: root.text-size;
         vertical-alignment: center;
     }
 }
 
 component IconTile inherits Rectangle {
     in property <string> icon;
+    // The app's real icon when the Startup resolver found one; the lucide
+    // glyph stays as the fallback so the tile never renders blank.
+    in property <image> app-icon;
+    in property <bool> has-app-icon: false;
     in property <length> tile-size: 34px;
     in property <length> tile-radius: 10px;
     in property <length> glyph-size: 18px;
@@ -287,7 +310,17 @@ component IconTile inherits Rectangle {
         alignment: center;
         HorizontalLayout {
             alignment: center;
-            VectorIcon { icon-size: glyph-size; commands: root.icon; tint: Theme.accent; }
+            if root.has-app-icon: Image {
+                width: root.tile-size - 14px;
+                height: root.tile-size - 14px;
+                source: root.app-icon;
+                image-fit: contain;
+            }
+            if !root.has-app-icon: VectorIcon {
+                icon-size: root.glyph-size;
+                commands: root.icon;
+                tint: Theme.accent;
+            }
         }
     }
 }
@@ -531,12 +564,67 @@ component HeroCard inherits Rectangle {
     }
 }
 
+// Users.svelte:164 `.row .btn` plus `.btn.dng` and Sheet's `.btn` actions.
+// Row buttons are 8px 13px, radius 9, 12.5px; sheet buttons are 8px 14px,
+// radius 10, 13px. Primary is the accent fill; dng is the red-outlined row
+// Remove; danger is the red-text confirm action.
+component AccountButton inherits Rectangle {
+    in property <string> text;
+    in property <string> icon: "";
+    in property <bool> primary: false;
+    in property <bool> dng: false;
+    in property <bool> danger: false;
+    in property <bool> compact: true;
+    in property <bool> enabled: true;
+    callback clicked;
+    opacity: enabled ? 1 : 0.5;
+    height: 36px;
+    border-radius: compact ? 9px : 10px;
+    background: primary ? Theme.accent : (dng ? transparent : Theme.surface-2);
+    border-width: primary ? 0px : 1px;
+    border-color: dng ? #e0736a66 : (primary ? transparent : Theme.line);
+    HorizontalLayout {
+        padding-left: compact ? 13px : 14px;
+        padding-right: compact ? 13px : 14px;
+        spacing: root.icon != "" ? 7px : 0px;
+        alignment: center;
+        if root.icon != "": VectorIcon {
+            icon-size: 15px;
+            commands: root.icon;
+            tint: root.primary ? Theme.on-accent : (root.dng ? #f0a39c : Theme.fg);
+        }
+        Text {
+            text: root.text;
+            font-family: Theme.body;
+            color: root.primary ? Theme.on-accent : (root.dng ? #f0a39c : (root.danger ? Theme.red : Theme.fg));
+            font-size: root.compact ? 12.5px : 13px;
+            font-weight: root.primary ? 600 : 400;
+            vertical-alignment: center;
+        }
+    }
+    TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
+}
+
+// Users.svelte:164 `.av`: 40px, 50% round (radius 20px), 135deg accent to
+// #6f5fd0, white 16px initial. clip keeps the gradient inside the circle in
+// the software renderer.
 component AvatarTile inherits Rectangle {
     in property <string> text;
     width: 40px;
     height: 40px;
     border-radius: 20px;
-    background: @linear-gradient(135deg, Theme.accent, #6f5fd0);
+    clip: true;
+    // Theme.avatar is the 40px circular 135deg accent-to-#6f5fd0 tile
+    // generated in theme.rs; an Image keeps the circle in the software
+    // renderer, which would draw a gradient Rectangle's corners square.
+    Image {
+        x: 0px;
+        y: 0px;
+        width: 100%;
+        height: 100%;
+        source: Theme.avatar;
+        image-fit: contain;
+    }
     Text {
         text: root.text;
         font-family: Theme.body;
@@ -565,7 +653,7 @@ component SpecRowView inherits VerticalLayout {
     alignment: start;
 
     if root.attention: Rectangle { height: 3px; width: 100%; background: Theme.accent; }
-    if !root.first && data.rule && data.kind != "shortcut-options": Rectangle { height: 1px; width: 100%; background: Theme.line; }
+    if !root.first && !data.no-separator && data.kind != "shortcut-options": Rectangle { height: 1px; width: 100%; background: Theme.line; }
 
     if data.kind == "item": HorizontalLayout {
         width: 100%;
@@ -578,7 +666,11 @@ component SpecRowView inherits VerticalLayout {
             horizontal-stretch: 0;
             alignment: center;
             if data.avatar != "": AvatarTile { text: data.avatar; }
-            if data.avatar == "": IconTile { icon: data.icon; }
+            if data.avatar == "": IconTile {
+                icon: data.icon;
+                app-icon: data.app-icon;
+                has-app-icon: data.has-app-icon;
+            }
         }
         VerticalLayout {
             horizontal-stretch: 1;
@@ -681,15 +773,15 @@ component SpecRowView inherits VerticalLayout {
             horizontal-stretch: 0;
             alignment: center;
             HorizontalLayout {
-                spacing: 8px;
+                spacing: 12px;
                 alignment: end;
-                PillButton {
-                    text: data.action.starts-with("open:") ? "Open" : data.action;
+                AccountButton {
+                    text: data.action;
                     clicked => { root.editing-account = !root.editing-account; }
                 }
-                if data.tag == "Remove": PillButton {
+                if data.tag == "Remove": AccountButton {
                     text: "Remove";
-                    ghost: true;
+                    dng: true;
                     clicked => { root.confirming-removal = !root.confirming-removal; }
                 }
             }
@@ -697,62 +789,200 @@ component SpecRowView inherits VerticalLayout {
     }
 
     if data.kind == "user-add": HorizontalLayout {
+        width: 100%;
         alignment: start;
-        padding: 12px;
-        PillButton {
-            text: "Add a person";
+        padding-top: 11px;
+        padding-bottom: 11px;
+        padding-left: 16px;
+        padding-right: 16px;
+        AccountButton {
+            text: data.label;
+            icon: data.icon;
             clicked => { root.editing-account = !root.editing-account; }
         }
     }
-    if root.editing-account: VerticalLayout {
-        private property <string> account-name;
-        private property <string> account-user;
-        padding: 12px;
+    if root.editing-account && data.kind == "user": VerticalLayout {
+        width: 100%;
+        padding-left: 16px;
+        padding-right: 16px;
+        padding-bottom: 12px;
         spacing: 8px;
-        if data.kind == "user-add": InputBox {
-            placeholder: "Full name (optional)";
-            edited(text) => { account-name = text; }
+        alignment: start;
+        Text {
+            text: "New password for " + data.detail;
+            font-family: Theme.display;
+            color: Theme.fg;
+            font-size: 18px;
+            font-weight: 500;
         }
-        if data.kind == "user-add": InputBox {
-            placeholder: "Username";
-            edited(text) => { account-user = text; }
-        }
-        password := InputBox { placeholder: "Password"; secret: true; }
-        confirmation := InputBox { placeholder: "Confirm password"; secret: true; }
-        HorizontalLayout {
+        VerticalLayout {
+            spacing: 6px;
             alignment: start;
+            Text {
+                text: "New password";
+                font-family: Theme.body;
+                color: Theme.fg;
+                font-size: 13px;
+            }
+            new-password := InputBox { placeholder: ""; secret: true; box-width: 320px; }
+        }
+        VerticalLayout {
+            spacing: 6px;
+            alignment: start;
+            Text {
+                text: "Type it again";
+                font-family: Theme.body;
+                color: Theme.fg;
+                font-size: 13px;
+            }
+            confirmation := InputBox { placeholder: ""; secret: true; box-width: 320px; }
+        }
+        if confirmation.text != "" && confirmation.text != new-password.text: Text {
+            text: "The two passwords don't match.";
+            font-family: Theme.body;
+            color: Theme.red;
+            font-size: 12.5px;
+        }
+        HorizontalLayout {
+            width: 100%;
+            alignment: end;
             spacing: 8px;
-            PillButton {
+            AccountButton {
                 text: "Cancel";
+                compact: false;
                 clicked => { root.editing-account = false; }
             }
-            PillButton {
-                text: data.kind == "user-add" ? "Add account" : "Change password";
-                enabled: password.text != "" && password.text == confirmation.text
-                    && (data.kind != "user-add" || account-user != "");
+            AccountButton {
+                text: "Change password";
+                compact: false;
+                primary: true;
+                enabled: new-password.text != "" && new-password.text == confirmation.text;
                 clicked => {
-                    if data.kind == "user-add" {
-                        root.act("add:" + account-user + "\n" + account-name + "\n" + password.text);
-                    } else {
-                        root.act("password:" + password.text);
-                    }
+                    root.act("password:" + new-password.text);
                     root.editing-account = false;
                 }
             }
         }
     }
-    if root.confirming-removal: HorizontalLayout {
-        alignment: start;
-        padding: 12px;
+    if root.editing-account && data.kind == "user-add": VerticalLayout {
+        width: 100%;
+        padding-left: 16px;
+        padding-right: 16px;
+        padding-bottom: 12px;
         spacing: 8px;
-        Text { text: "Delete the account and its home directory?"; color: Theme.fg; }
-        PillButton {
-            text: "Cancel";
-            clicked => { root.confirming-removal = false; }
+        alignment: start;
+        Text {
+            text: "Add a person";
+            font-family: Theme.display;
+            color: Theme.fg;
+            font-size: 18px;
+            font-weight: 500;
         }
-        PillButton {
-            text: "Remove account";
-            clicked => { root.confirming-removal = false; root.act("remove"); }
+        Text {
+            text: "They get their own home folder and settings.";
+            font-family: Theme.body;
+            color: Theme.muted;
+            font-size: 13px;
+        }
+        VerticalLayout {
+            spacing: 6px;
+            alignment: start;
+            Text {
+                text: "Name";
+                font-family: Theme.body;
+                color: Theme.fg;
+                font-size: 13px;
+            }
+            name-field := InputBox { placeholder: "Alex Smith"; box-width: 320px; }
+        }
+        VerticalLayout {
+            spacing: 6px;
+            alignment: start;
+            Text {
+                text: "Username";
+                font-family: Theme.body;
+                color: Theme.fg;
+                font-size: 13px;
+            }
+            user-field := InputBox { placeholder: "alex"; box-width: 320px; }
+            Text {
+                text: "Lowercase letters, numbers, _ and -. Used to log in.";
+                font-family: Theme.body;
+                color: Theme.muted;
+                font-size: 12px;
+            }
+        }
+        VerticalLayout {
+            spacing: 6px;
+            alignment: start;
+            Text {
+                text: "Password";
+                font-family: Theme.body;
+                color: Theme.fg;
+                font-size: 13px;
+            }
+            add-password := InputBox { placeholder: ""; secret: true; box-width: 320px; }
+        }
+        HorizontalLayout {
+            width: 100%;
+            alignment: end;
+            spacing: 8px;
+            AccountButton {
+                text: "Cancel";
+                compact: false;
+                clicked => { root.editing-account = false; }
+            }
+            AccountButton {
+                text: "Add";
+                compact: false;
+                primary: true;
+                enabled: user-field.text != "" && add-password.text != "";
+                clicked => {
+                    root.act("add:" + user-field.text + "\n" + name-field.text + "\n" + add-password.text);
+                    root.editing-account = false;
+                }
+            }
+        }
+    }
+    if root.confirming-removal && data.kind == "user": VerticalLayout {
+        width: 100%;
+        padding-left: 16px;
+        padding-right: 16px;
+        padding-bottom: 12px;
+        spacing: 6px;
+        alignment: start;
+        Text {
+            text: "Remove " + data.detail + "?";
+            font-family: Theme.display;
+            color: Theme.fg;
+            font-size: 18px;
+            font-weight: 500;
+        }
+        Text {
+            text: "Deletes the account and its home directory. This cannot be undone.";
+            font-family: Theme.body;
+            color: Theme.muted;
+            font-size: 13px;
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            width: 100%;
+            alignment: end;
+            spacing: 8px;
+            AccountButton {
+                text: "Cancel";
+                compact: false;
+                clicked => { root.confirming-removal = false; }
+            }
+            AccountButton {
+                text: "Remove";
+                compact: false;
+                danger: true;
+                clicked => {
+                    root.confirming-removal = false;
+                    root.act("remove");
+                }
+            }
         }
     }
 
@@ -836,6 +1066,68 @@ component SpecRowView inherits VerticalLayout {
         }
     }
 
+    // Startup page paragraph (p.empty): muted 12.5px, 6px 2px 8px margins.
+    if data.kind == "empty-note": VerticalLayout {
+        width: 100%;
+        padding-top: 6px;
+        padding-bottom: 8px;
+        padding-left: 2px;
+        padding-right: 2px;
+        Text {
+            text: data.label;
+            width: 100%;
+            font-family: Theme.body;
+            color: Theme.muted;
+            font-size: 12.5px;
+            wrap: word-wrap;
+            horizontal-alignment: left;
+        }
+    }
+
+    // Startup .foot: Add an app (plus glyph, normal small button) and
+    // Add a command (ghost small button), side by side with an 8px gap.
+    if data.kind == "foot": HorizontalLayout {
+        width: 100%;
+        padding-top: 6px;
+        padding-bottom: 10px;
+        spacing: 8px;
+        alignment: start;
+        PillButton {
+            text: data.label;
+            icon: data.icon;
+            small: true;
+            clicked => { root.act("action"); }
+        }
+        PillButton {
+            text: data.value;
+            small: true;
+            ghost: true;
+            clicked => { root.act("secondary"); }
+        }
+    }
+
+    // Desktop services .foot single ghost button; confirming-action below
+    // presents the same inline confirmation as other guarded rows.
+    if data.kind == "footbutton": HorizontalLayout {
+        width: 100%;
+        padding-top: 6px;
+        padding-bottom: 10px;
+        alignment: start;
+        PillButton {
+            text: data.label;
+            small: true;
+            ghost: true;
+            clicked => {
+                if data.tag == "confirm-explicit" {
+                    root.confirmation-id = data.id;
+                    root.confirming-action = true;
+                } else {
+                    root.act("action");
+                }
+            }
+        }
+    }
+
     if root.confirming-action && data.id == root.confirmation-id && data.enabled: VerticalLayout {
         padding: 12px;
         spacing: 6px;
@@ -864,6 +1156,8 @@ component SpecRowView inherits VerticalLayout {
         width: 100%;
         padding-top: 4px;
         padding-bottom: 10px;
+        padding-left: 1px;
+        padding-right: 1px;
         Rectangle {
             width: 100%;
             height: warn-layout.preferred-height;
@@ -873,10 +1167,10 @@ component SpecRowView inherits VerticalLayout {
             border-color: #d6b25e59;
             warn-layout := HorizontalLayout {
                 width: 100%;
-                padding-left: 12px;
-                padding-right: 12px;
-                padding-top: 10px;
-                padding-bottom: 10px;
+                padding-left: 13px;
+                padding-right: 11px;
+                padding-top: 11px;
+                padding-bottom: 11px;
                 spacing: 10px;
                 alignment: start;
                 VerticalLayout {
@@ -1080,6 +1374,8 @@ component SpecRowView inherits VerticalLayout {
                     secret: !root.reveal;
                     box-width: 204px;
                     box-height: 26px;
+                    text-size: 13.5px;
+                    commit-on-blur: data.commit-on-blur;
                     accepted(text) => { root.act("input:" + text); }
                 }
                 peek := Rectangle {
@@ -1138,6 +1434,8 @@ component SpecRowView inherits VerticalLayout {
                     placeholder: data.placeholder;
                     box-width: 190px;
                     box-height: 26px;
+                    text-size: 13.5px;
+                    commit-on-blur: data.commit-on-blur;
                     accepted(text) => { root.act("input:" + text); }
                 }
                 Rectangle {
@@ -1158,7 +1456,7 @@ component SpecRowView inherits VerticalLayout {
         }
     }
 
-    if data.kind == "foot": HorizontalLayout {
+    if data.kind == "backup-foot": HorizontalLayout {
         width: 100%;
         padding-top: 4px;
         padding-bottom: 12px;
@@ -1355,7 +1653,12 @@ component SpecRowView inherits VerticalLayout {
         padding-left: 2px;
         padding-right: 2px;
         spacing: 8px;
-        alignment: end;
+        alignment: start;
+        if data.label != "": PillButton {
+            text: data.label;
+            clicked => { root.act("cancel"); }
+        }
+        Rectangle { horizontal-stretch: 1; background: transparent; }
         PillButton {
             text: data.action;
             enabled: data.enabled;
@@ -1369,6 +1672,8 @@ component SpecRowView inherits VerticalLayout {
                 if data.tag == "confirm-explicit" {
                     root.confirmation-id = data.id;
                     root.confirming-action = true;
+                } else if data.tag == "home-blocked" {
+                    root.act("home-blocked");
                 } else {
                     root.act("action2");
                 }
@@ -1945,10 +2250,10 @@ component SpecRowView inherits VerticalLayout {
         }
     }
 
-    if data.kind != "item" && data.kind != "bar" && data.kind != "line" && data.kind != "detail" && data.kind != "hint" && data.kind != "error" && data.kind != "disclosure" && data.kind != "leftbutton" && data.kind != "chips" && data.kind != "tags" && data.kind != "provider" && data.kind != "place" && data.kind != "tagbutton" && data.kind != "user" && data.kind != "user-add" && data.kind != "empty" && data.kind != "volume" && data.kind != "multiline" && data.kind != "wifi-add" && data.kind != "buttons" && data.kind != "shortcut-key" && data.kind != "shortcut-options" && data.kind != "warnbox" && data.kind != "timeline" && data.kind != "older" && data.kind != "muted" && data.kind != "uiitem" && data.kind != "password" && data.kind != "filefield" && data.kind != "foot" && data.kind != "pick" && data.kind != "log" && data.kind != "sheet-title" && data.kind != "snapshot-actions" && data.kind != "delete-confirm" && data.kind != "sheet-actions" && data.kind != "errorline": HorizontalLayout {
+    if data.kind != "item" && data.kind != "bar" && data.kind != "line" && data.kind != "detail" && data.kind != "hint" && data.kind != "error" && data.kind != "disclosure" && data.kind != "leftbutton" && data.kind != "chips" && data.kind != "tags" && data.kind != "provider" && data.kind != "place" && data.kind != "tagbutton" && data.kind != "user" && data.kind != "user-add" && data.kind != "empty" && data.kind != "volume" && data.kind != "multiline" && data.kind != "wifi-add" && data.kind != "buttons" && data.kind != "shortcut-key" && data.kind != "shortcut-options" && data.kind != "empty-note" && data.kind != "foot" && data.kind != "footbutton" && data.kind != "warnbox" && data.kind != "timeline" && data.kind != "older" && data.kind != "muted" && data.kind != "uiitem" && data.kind != "password" && data.kind != "filefield" && data.kind != "backup-foot" && data.kind != "pick" && data.kind != "log" && data.kind != "sheet-title" && data.kind != "snapshot-actions" && data.kind != "delete-confirm" && data.kind != "sheet-actions" && data.kind != "errorline": HorizontalLayout {
         width: 100%;
         padding-top: 11px;
-        padding-bottom: 11px;
+        padding-bottom: data.id == "backup-kind" ? 9px : 11px;
         padding-left: 2px;
         padding-right: 2px;
         spacing: 14px;
@@ -2074,12 +2379,19 @@ component SpecRowView inherits VerticalLayout {
                         text: data.value;
                         placeholder: data.placeholder;
                         secret: data.id == "password" || data.id.ends-with("-password");
-                        box-width: 200px;
+                        commit-on-blur: data.commit-on-blur;
+                        // Sharing.svelte's hostname `.name` is 150px; other
+                        // text inputs keep the 200px default.
+                        box-width: data.amount > 0 ? data.amount * 1px : 200px;
                         accepted(text) => { root.act("input:" + text); }
                     }
                     if data.action != "": PillButton {
                         text: data.action;
                         small: true;
+                        // Sharing.svelte: Rename stays disabled while the name
+                        // is blank or unchanged from the shown hostname.
+                        enabled: data.enabled && (data.id != "hostname"
+                            || (field.text != "" && field.text != data.value));
                         clicked => { root.act("input:" + field.text); }
                     }
                     if data.kind == "shortcut-key": HorizontalLayout {
@@ -2512,6 +2824,27 @@ export component SpecPage inherits VerticalLayout {
                     first: row-index == 0;
                     attention: root.focus-label != "" && row.label == root.focus-label;
                     act(a) => { if !root.actions-locked { root.act(index, row-index, a); } }
+                }
+            }
+
+            // Users.svelte:157 `.card` has no heading or inner padding: the
+            // rows carry their own 11px 16px padding and dividers.
+            if block.kind == "usercard": Rectangle {
+                width: 100%;
+                background: Theme.surface;
+                border-width: index == root.focus-block ? 2px : 1px;
+                border-color: index == root.focus-block ? Theme.accent : Theme.line;
+                border-radius: Theme.radius;
+                VerticalLayout {
+                    width: 100%;
+                    spacing: 0px;
+                    alignment: start;
+                    for row[row-index] in block.rows: SpecRowView {
+                        data: row;
+                        first: row-index == 0;
+                        attention: root.focus-label != "" && row.label == root.focus-label;
+                        act(a) => { if !root.actions-locked { root.act(index, row-index, a); } }
+                    }
                 }
             }
 

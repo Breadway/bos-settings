@@ -19,6 +19,8 @@ pub struct Row {
     pub value: String,
     pub detail: String,
     pub icon: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub image_path: String,
     pub action: String,
     pub tag: String,
     pub avatar: String,
@@ -33,9 +35,11 @@ pub struct Row {
     pub options: Vec<String>,
     pub selected: i32,
     pub placeholder: String,
-    pub rule: bool,
     pub secondary_enabled: bool,
     pub confirm_label: String,
+    pub commit_on_blur: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub no_separator: bool,
 }
 
 impl Default for Row {
@@ -48,6 +52,7 @@ impl Default for Row {
             value: String::new(),
             detail: String::new(),
             icon: String::new(),
+            image_path: String::new(),
             action: String::new(),
             tag: String::new(),
             avatar: String::new(),
@@ -64,9 +69,10 @@ impl Default for Row {
             options: Vec::new(),
             selected: -1,
             placeholder: String::new(),
-            rule: true,
             secondary_enabled: true,
             confirm_label: String::new(),
+            commit_on_blur: false,
+            no_separator: false,
         }
     }
 }
@@ -480,47 +486,75 @@ fn policy_index(policy: &str) -> i32 {
 
 // -------------------------------------------------------------------- sharing
 
+#[derive(Clone, Debug)]
+struct SharingState {
+    hostname: String,
+    ssh_installed: bool,
+    ssh_running: bool,
+    localsend_installed: bool,
+    phone_link_installed: bool,
+}
+
+static SSH_ENABLE_PROMPT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn sharing_state() -> SharingState {
+    SharingState {
+        hostname: std::fs::read_to_string("/etc/hostname")
+            .map(|s| s.trim().to_string())
+            .unwrap_or_else(|_| "Unknown".into()),
+        ssh_installed: which("sshd"),
+        ssh_running: run("systemctl", &["is-active", "sshd.service"]).is_some(),
+        localsend_installed: which("localsend")
+            || run("flatpak", &["info", "org.localsend.localsend_app"]).is_some(),
+        phone_link_installed: which("kdeconnect-settings"),
+    }
+}
+
 fn sharing() -> Page {
+    let state = sharing_state();
+    let confirm = SSH_ENABLE_PROMPT.load(std::sync::atomic::Ordering::Relaxed);
+    sharing_with(&state, confirm)
+}
+
+fn sharing_with(state: &SharingState, ssh_confirm: bool) -> Page {
     let mut p = page(
         "sharing",
         "Connect",
         "Sharing",
         "Let nearby devices send you things, or reach this computer.",
     );
-    let hostname = std::fs::read_to_string("/etc/hostname")
-        .map(|s| s.trim().to_string())
-        .unwrap_or_else(|_| "Unknown".into());
-    let ssh_installed = which("sshd");
-    let ssh_running = run("systemctl", &["is-active", "sshd.service"]).is_some();
-    let localsend =
-        which("localsend") || run("flatpak", &["info", "org.localsend.localsend_app"]).is_some();
-    let phone_link = which("kdeconnect-settings");
 
     let mut nearby = Vec::new();
     nearby.push(Row {
         kind: "item".into(),
         id: "receive-files".into(),
+        icon: crate::icons::commands("share").into(),
         label: "Receive files".into(),
-        hint: if localsend {
+        hint: if state.localsend_installed {
             "Phones and laptops on this network can send you files with LocalSend.".into()
         } else {
             "LocalSend lets phones and laptops nearby send you files.".into()
         },
-        action: if localsend {
+        action: if state.localsend_installed {
             "Open".into()
         } else {
             "Get LocalSend".into()
         },
-        tag: if localsend { "" } else { "open:getapps" }.into(),
+        tag: if state.localsend_installed {
+            ""
+        } else {
+            "open:getapps"
+        }
+        .into(),
         ..Row::default()
     });
     let mut phone = item(
         "phone-link",
-        "",
+        crate::icons::commands("phone"),
         "Phone link",
         "Notifications, clipboard and files with your phone, through KDE Connect.",
     );
-    phone.action = if phone_link {
+    phone.action = if state.phone_link_installed {
         "Open".into()
     } else {
         "Install".into()
@@ -529,7 +563,7 @@ fn sharing() -> Page {
     p = p.rows("Nearby devices", nearby);
 
     let mut remote = Vec::new();
-    if !ssh_installed {
+    if !state.ssh_installed {
         remote.push(Row {
             kind: "hint".into(),
             id: "ssh-missing".into(),
@@ -538,20 +572,41 @@ fn sharing() -> Page {
             ..Row::default()
         });
     }
-    if ssh_installed {
-        remote.push(Row {
-            kind: "line".into(),
-            hint: "Open a terminal on this computer from another one. Asks for your password.".into(),
-            tag: if ssh_running { "" } else { "confirm-explicit" }.into(),
-            detail: "Enable remote login? Other computers can try to log in using SSH. Firewall rules still apply.".into(),
-            ..button(if ssh_running { "ssh-disable" } else { "ssh-enable" }, "Remote login (SSH)", if ssh_running { "Disable" } else { "Enable" })
-        });
+    if state.ssh_installed {
+        // Sharing.svelte line 50: SwitchField label/hint and `ssh_running` value.
+        remote.push(toggle(
+            "ssh",
+            "Remote login (SSH)",
+            "Lets you open a terminal on this computer from another one. Asks for your password.",
+            state.ssh_running,
+        ));
     }
-    let mut firewall = item("firewall", "", "Firewall", "Choose what can connect in.");
+    let mut firewall = item(
+        "firewall",
+        crate::icons::commands("shield"),
+        "Firewall",
+        "Choose what can connect in.",
+    );
     firewall.action = "open:privacy".into();
     firewall.tag = "open:privacy".into();
     remote.push(firewall);
     p = p.rows("Remote login", remote);
+
+    if ssh_confirm && state.ssh_installed && !state.ssh_running {
+        // Sharing.svelte line 32: confirmAction before enabling remote login.
+        p = p.rows(
+            "Enable remote login?",
+            vec![Row {
+                kind: "line".into(),
+                id: "ssh-confirm".into(),
+                label: "Other computers can try to log in to this computer using SSH. Firewall rules still apply."
+                    .into(),
+                action: "Enable".into(),
+                value: "Cancel".into(),
+                ..Row::default()
+            }],
+        );
+    }
 
     p = p.rows(
         "This computer",
@@ -559,9 +614,14 @@ fn sharing() -> Page {
             kind: "input".into(),
             id: "hostname".into(),
             label: "Name on the network".into(),
-            hint: format!("Others see it as {hostname}.local. Needs your password."),
-            value: hostname,
+            hint: format!(
+                "Others see it as {}.local. Needs your password.",
+                state.hostname
+            ),
+            value: state.hostname.clone(),
             action: "Rename".into(),
+            // Sharing.svelte line 62: `.name { width:150px; }`.
+            amount: 150.0,
             ..Row::default()
         }],
     );
@@ -1473,75 +1533,184 @@ fn hypr_option(name: &str) -> Option<f32> {
 
 // ----------------------------------------------------------------------- users
 
-fn users() -> Page {
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct AccountInfo {
+    username: String,
+    full_name: String,
+    admin: bool,
+}
+
+fn current_user() -> String {
+    ["USER", "LOGNAME"]
+        .iter()
+        .find_map(|key| {
+            std::env::var(key)
+                .ok()
+                .filter(|value| !value.trim().is_empty())
+        })
+        .unwrap_or_default()
+}
+
+/// Members of the groups that grant sudo (`wheel` on Arch, `sudo` on Debian),
+/// matching src/src/commands/users.rs `admin_members`.
+fn admin_members(group_text: &str) -> Vec<String> {
+    group_text
+        .lines()
+        .filter_map(|line| {
+            let fields: Vec<&str> = line.split(':').collect();
+            if fields.len() < 4 || !matches!(fields[0], "wheel" | "sudo") {
+                return None;
+            }
+            Some(
+                fields[3]
+                    .split(',')
+                    .filter(|member| !member.is_empty())
+                    .map(str::to_string)
+                    .collect::<Vec<_>>(),
+            )
+        })
+        .flatten()
+        .collect()
+}
+
+/// A shell a person can actually log in with, matching users.rs
+/// `is_login_shell`.
+fn is_login_shell(shell: &str) -> bool {
+    let shell = shell.trim();
+    !shell.is_empty()
+        && !shell.ends_with("nologin")
+        && !shell.ends_with("/false")
+        && shell != "/bin/sync"
+}
+
+/// A home directory rather than a service path, matching users.rs
+/// `has_real_home`.
+fn has_real_home(home: &str) -> bool {
+    let home = home.trim();
+    if home.is_empty() {
+        return false;
+    }
+    if home == "/" || home == "/nonexistent" || home.starts_with("/nonexistent/") {
+        return false;
+    }
+    !["/run", "/var", "/usr", "/proc", "/sys", "/dev"]
+        .iter()
+        .any(|root| home == *root || home.starts_with(&format!("{root}/")))
+}
+
+/// Human accounts are decided by shell and home, not only a UID window:
+/// BOS's live user is UID 60001 (BSET-99), above the old 1000..60000 filter.
+/// A UID floor still keeps system accounts out alongside the shell and home
+/// checks, and `nobody` (65534) never counts as a person. Mirrors users.rs
+/// `is_human_account`.
+fn is_human_account(uid: u32, shell: &str, home: &str) -> bool {
+    uid != 0 && (1000..65534).contains(&uid) && is_login_shell(shell) && has_real_home(home)
+}
+
+/// Mirrors src/src/commands/users.rs `list_accounts_from`: preserve passwd
+/// order, keep only login accounts, and always include the current account
+/// even when a UID, shell or home rule would drop it.
+fn list_accounts_from(passwd: &str, group: &str, current: &str) -> Vec<AccountInfo> {
+    let admins = admin_members(group);
+    let mut accounts: Vec<AccountInfo> = passwd
+        .lines()
+        .filter_map(|line| {
+            let fields: Vec<&str> = line.split(':').collect();
+            if fields.len() < 7 {
+                return None;
+            }
+            let uid: u32 = fields[2].parse().ok()?;
+            let username = fields[0];
+            if username != current && !is_human_account(uid, fields[6], fields[5]) {
+                return None;
+            }
+            Some(AccountInfo {
+                username: username.to_string(),
+                full_name: fields[4].split(',').next().unwrap_or("").to_string(),
+                admin: admins.iter().any(|admin| admin == username),
+            })
+        })
+        .collect();
+    if !current.is_empty() && !accounts.iter().any(|a| a.username == current) {
+        accounts.push(AccountInfo {
+            username: current.to_string(),
+            full_name: String::new(),
+            admin: admins.iter().any(|admin| admin == current),
+        });
+    }
+    accounts
+}
+
+fn users_from(passwd: &str, group: &str, current: &str) -> Page {
     let mut p = page(
         "users",
         "System",
         "Users",
         "People who can log in to this computer.",
     );
-    let current = std::env::var("USER").unwrap_or_default();
-    let passwd = std::fs::read_to_string("/etc/passwd").unwrap_or_default();
-    let mut rows = Vec::new();
-    for line in passwd.lines() {
-        let fields: Vec<&str> = line.split(':').collect();
-        if fields.len() < 7 {
-            continue;
-        }
-        let uid: u32 = fields[2].parse().unwrap_or(0);
-        if uid < 1000 || uid == 65534 {
-            continue;
-        }
-        let username = fields[0].to_string();
-        let full_name = fields[4].split(',').next().unwrap_or("").to_string();
-        let admin = run("id", &["-nG", &username])
-            .map(|g| g.split_whitespace().any(|x| x == "wheel"))
-            .unwrap_or(false);
-        let mut sub = vec![if admin {
+    let accounts = list_accounts_from(passwd, group, current);
+    let mut rows = Vec::with_capacity(accounts.len() + 1);
+    for account in accounts {
+        let mut parts = vec![if account.admin {
             "Administrator"
         } else {
             "Standard account"
         }
         .to_string()];
-        if !full_name.is_empty() && full_name != username {
-            sub.push(username.clone());
+        if !account.full_name.is_empty() && account.full_name != account.username {
+            parts.push(account.username.clone());
         }
-        if username == current {
-            sub.push("you".into());
+        if account.username == current {
+            parts.push("you".into());
         }
-        let mut row = Row {
+        let label = if account.full_name.is_empty() {
+            account.username.clone()
+        } else {
+            account.full_name.clone()
+        };
+        let shown = if account.full_name.is_empty() {
+            &account.username
+        } else {
+            &account.full_name
+        };
+        rows.push(Row {
             kind: "user".into(),
-            id: format!("user:{username}"),
-            label: if full_name.is_empty() {
-                username.clone()
-            } else {
-                full_name.clone()
-            },
-            hint: sub.join(" · "),
+            id: format!("user:{}", account.username),
+            label,
+            hint: parts.join(" · "),
+            detail: account.username.clone(),
             action: "Change password".into(),
+            tag: if account.username == current {
+                "".into()
+            } else {
+                "Remove".into()
+            },
+            avatar: shown
+                .chars()
+                .next()
+                .map(|c| c.to_uppercase().to_string())
+                .unwrap_or_default(),
             ..Row::default()
-        };
-        row.tag = if username == current {
-            "".into()
-        } else {
-            "Remove".into()
-        };
-        let shown = if full_name.is_empty() {
-            &username
-        } else {
-            &full_name
-        };
-        row.avatar = shown
-            .chars()
-            .next()
-            .map(|c| c.to_uppercase().to_string())
-            .unwrap_or_default();
-        rows.push(row);
+        });
     }
-    let mut add = row("user-add", "");
+    let mut add = row("user-add", "Add a person");
     add.id = "add-user".into();
+    add.action = "Add a person".into();
+    add.icon = crate::icons::commands("plus").into();
     rows.push(add);
-    p.rows("", rows)
+    p = p.push(Block {
+        kind: "usercard".into(),
+        rows,
+        ..Block::default()
+    });
+    p
+}
+
+fn users() -> Page {
+    let current = current_user();
+    let passwd = std::fs::read_to_string("/etc/passwd").unwrap_or_default();
+    let group = std::fs::read_to_string("/etc/group").unwrap_or_default();
+    users_from(&passwd, &group, &current)
 }
 
 fn users_action(id: &str, action: &str) -> Result<(), String> {
@@ -1708,27 +1877,43 @@ fn startup_add(command: &str) -> Result<(), String> {
     save_autostart_rows(&rows)
 }
 
-fn startup() -> Page {
+fn apply_startup_icon(row: &mut Row, icons: &crate::startup::IconResolver, command: &str) {
+    row.icon = crate::icons::commands(crate::startup::FALLBACK_GLYPH).into();
+    if let Some(path) = icons.resolve_command(command) {
+        row.image_path = path.to_string_lossy().into_owned();
+    }
+}
+
+/// Builds the Startup page from autostart rows with the Svelte layout.
+/// Anchors: frontend/src/lib/views/Autostart.svelte:61-96.
+fn build_startup(
+    rows: &[AutostartRow],
+    open: bool,
+    unlocked: bool,
+    icons: &crate::startup::IconResolver,
+) -> Page {
     let mut p = page(
         "startup",
         "Apps",
         "Startup",
         "Apps that open when you log in.",
     );
-    let rows = autostart_rows();
     let mut yours = group("Your apps");
+    // Autostart.svelte:62-70: each non-system entry is a ui-item with label,
+    // sublabel, Edit and Switch; the row's icon tile is populated below.
     for (index, entry) in rows.iter().enumerate() {
         if is_system_startup(&entry.command) {
             continue;
         }
-        yours.rows.push(Row {
+        let label = if entry.label.is_empty() {
+            startup_app_name(&entry.command)
+        } else {
+            entry.label.clone()
+        };
+        let mut row = Row {
             kind: "item".into(),
             id: format!("startup-json:{index}"),
-            label: if entry.label.is_empty() {
-                startup_app_name(&entry.command)
-            } else {
-                entry.label.clone()
-            },
+            label,
             hint: if entry.enabled {
                 "Opens at login".into()
             } else {
@@ -1738,69 +1923,100 @@ fn startup() -> Page {
             tag: "toggle".into(),
             checked: entry.enabled,
             ..Row::default()
-        });
+        };
+        apply_startup_icon(&mut row, icons, &entry.command);
+        yours.rows.push(row);
     }
+    // Autostart.svelte:71: p.empty when no user entries are present.
     if !rows.iter().any(|entry| !is_system_startup(&entry.command)) {
         yours.rows.push(Row {
-            kind: "text".into(),
+            kind: "empty-note".into(),
             id: "startup-empty".into(),
             label: "Nothing opens at login yet.".into(),
+            no_separator: true,
             ..Row::default()
         });
     }
-    let mut add_app = row("leftbutton", "Add an app");
-    add_app.id = "startup-add-app".into();
-    add_app.action = "Add an app".into();
-    add_app.icon = crate::icons::commands("plus").into();
-    let mut add_command = row("leftbutton", "Add a command");
-    add_command.id = "startup-add-command".into();
-    add_command.action = "Add a command".into();
-    yours.rows.extend([add_app, add_command]);
+    // Autostart.svelte:72-75: .foot holds Add an app (+ icon) then Add a
+    // command side by side after the list, before the card ends.
+    yours.rows.push(Row {
+        kind: "foot".into(),
+        id: "startup-add-app".into(),
+        label: "Add an app".into(),
+        value: "Add a command".into(),
+        tag: "startup-add-command".into(),
+        icon: crate::icons::commands("plus").into(),
+        no_separator: true,
+        ..Row::default()
+    });
     p = p.push(yours);
 
+    // Autostart.svelte:78-96: Desktop services card with a collapsed
+    // <details> summary, note, system rows and (when locked) Change these…
     let system: Vec<(usize, &AutostartRow)> = rows
         .iter()
         .enumerate()
         .filter(|(_, entry)| is_system_startup(&entry.command))
         .collect();
-    if !system.is_empty() {
-        let mut services = group("Desktop services");
-        let open = disclosure_open("startup-services", false);
+    let mut services = group("Desktop services");
+    services.rows.push(Row {
+        kind: "disclosure".into(),
+        id: "startup-services".into(),
+        label: format!("Started by BOS ({})", system.len()),
+        action: if open { "Hide" } else { "Show" }.into(),
+        ..Row::default()
+    });
+    if open {
         services.rows.push(Row {
-            kind: "disclosure".into(),
-            id: "startup-services".into(),
-            label: format!("Started by BOS ({})", system.len()),
-            action: if open { "Hide" } else { "Show" }.into(),
+            kind: "empty-note".into(),
+            id: "startup-services-note".into(),
+            label: "These run the bar, locking, screenshots and other parts of the desktop. Leave them on unless you are replacing one.".into(),
+            no_separator: true,
             ..Row::default()
         });
-        if open {
-            for (index, entry) in system {
-                services.rows.push(Row {
-                    kind: "item".into(),
-                    id: format!("startup-json:{index}"),
-                    label: entry.label.clone(),
-                    hint: if entry.enabled {
-                        "Runs at login".into()
-                    } else {
-                        "Turned off".into()
-                    },
-                    tag: "toggle".into(),
-                    checked: entry.enabled,
-                    enabled: startup_unlocked(),
-                    ..Row::default()
-                });
+        for (position, (index, entry)) in system.iter().enumerate() {
+            let mut row = Row {
+                kind: "item".into(),
+                id: format!("startup-json:{index}"),
+                label: if entry.label.is_empty() {
+                    entry.command.clone()
+                } else {
+                    entry.label.clone()
+                },
+                hint: if entry.enabled {
+                    "Runs at login".into()
+                } else {
+                    "Turned off".into()
+                },
+                checked: entry.enabled,
+                enabled: unlocked,
+                // The first system row follows the note paragraph, not an
+                // earlier ui-item, so it has no divider above it.
+                no_separator: position == 0,
+                ..Row::default()
+            };
+            if unlocked {
+                row.tag = "toggle".into();
             }
-            if !startup_unlocked() {
-                services.rows.push(Row {
-                    kind: "line".into(),
-                    tag: "confirm-explicit".into(),
-                    detail: "Turning one off can stop locking, screenshots, the wallpaper or other parts of the desktop.".into(),
-                    ..button("startup-unlock", "Change these…", "Change them")
-                });
-            }
+            apply_startup_icon(&mut row, icons, &entry.command);
+            services.rows.push(row);
         }
-        p = p.push(services);
+        if !unlocked {
+            services.rows.push(Row {
+                kind: "footbutton".into(),
+                id: "startup-unlock".into(),
+                label: "Change these…".into(),
+                // The inline confirmation uses `detail` as the prompt and
+                // `action` as the confirm button label.
+                action: "Change them".into(),
+                tag: "confirm-explicit".into(),
+                detail: "Turning one off can stop locking, screenshots, the wallpaper or other parts of the desktop.".into(),
+                no_separator: true,
+                ..Row::default()
+            });
+        }
     }
+    p = p.push(services);
 
     let form = *startup_form()
         .lock()
@@ -1846,6 +2062,17 @@ fn startup() -> Page {
         _ => {}
     }
     p
+}
+
+fn startup() -> Page {
+    let rows = autostart_rows();
+    let icons = crate::startup::IconResolver::system();
+    build_startup(
+        &rows,
+        disclosure_open("startup-services", false),
+        startup_unlocked(),
+        &icons,
+    )
 }
 
 // --------------------------------------------------------------------- storage
@@ -3456,19 +3683,62 @@ fn monitor_count() -> usize {
 
 // ------------------------------------------------------------------- bluetooth
 
-fn sharing_action(id: &str, action: &str, _checked: bool) -> Result<(), String> {
+#[derive(Debug, PartialEq)]
+enum SshStep {
+    Prompt,
+    CancelPrompt,
+    Run(Planned),
+    Ignore,
+}
+
+fn ssh_plan(enable: bool) -> Planned {
+    Planned {
+        program: "pkexec",
+        args: vec![
+            "systemctl".into(),
+            if enable { "enable" } else { "disable" }.into(),
+            "--now".into(),
+            "sshd.service".into(),
+        ],
+    }
+}
+
+/// Mirrors Sharing.svelte `ssh(enabled)` and `set_remote_login`: enabling
+/// asks first, disabling runs immediately; both go through
+/// `pkexec systemctl <enable|disable> --now sshd.service`.
+fn sharing_ssh_step(id: &str, action: &str, checked: bool) -> SshStep {
     match (id, action) {
-        ("ssh-enable", "confirmed") => {
-            return write("pkexec", &["systemctl", "enable", "--now", "sshd.service"])
+        ("ssh", "toggle") if !checked => SshStep::Prompt,
+        ("ssh", "toggle") => SshStep::Run(ssh_plan(false)),
+        ("ssh-confirm", "action") => SshStep::Run(ssh_plan(true)),
+        ("ssh-confirm", "action2") => SshStep::CancelPrompt,
+        _ => SshStep::Ignore,
+    }
+}
+
+fn sharing_action(id: &str, action: &str, checked: bool) -> Result<Option<String>, String> {
+    match sharing_ssh_step(id, action, checked) {
+        SshStep::Prompt => {
+            SSH_ENABLE_PROMPT.store(true, std::sync::atomic::Ordering::Relaxed);
+            return Ok(None);
         }
-        ("ssh-disable", "action") => {
-            return write("pkexec", &["systemctl", "disable", "--now", "sshd.service"])
+        SshStep::CancelPrompt => {
+            SSH_ENABLE_PROMPT.store(false, std::sync::atomic::Ordering::Relaxed);
+            return Ok(None);
         }
-        _ => {}
+        SshStep::Run(planned) => {
+            SSH_ENABLE_PROMPT.store(false, std::sync::atomic::Ordering::Relaxed);
+            return run_planned(Some(planned)).map(|_| None);
+        }
+        SshStep::Ignore => {}
     }
     if id == "hostname" && action.starts_with("input:") {
         let name = action.trim_start_matches("input:").trim();
-        return crate::data::set_hostname(name);
+        if name.is_empty() {
+            return Ok(None);
+        }
+        crate::data::set_hostname(name)?;
+        return Ok(Some(format!("This computer is now called {name}.")));
     }
     if id == "receive-files" && action == "action" {
         let flatpak = run("flatpak", &["info", "org.localsend.localsend_app"]).is_some();
@@ -3479,27 +3749,29 @@ fn sharing_action(id: &str, action: &str, _checked: bool) -> Result<(), String> 
             command.args(["run", "org.localsend.localsend_app"]);
             command
         } else {
-            return Err("install LocalSend first".into());
+            return Err("Install the sharing app first".into());
         };
         command
             .spawn()
             .map(|_| ())
             .map_err(|error| error.to_string())?;
-        return Ok(());
+        return Ok(None);
     }
     if id == "phone-link" && action == "action" {
         if !which("kdeconnect-settings") {
-            return crate::updates::pacman_install(&["kdeconnect".into()]);
+            return crate::updates::pacman_install(&["kdeconnect".into()])
+                .map(|()| None)
+                .map_err(|_| "KDE Connect couldn't be installed.".into());
         }
         return Command::new("kdeconnect-settings")
             .spawn()
-            .map(|_| ())
+            .map(|_| None)
             .map_err(|error| error.to_string());
     }
     if id == "firewall" && action == "action" {
-        return Ok(());
+        return Ok(None);
     }
-    Ok(())
+    Ok(None)
 }
 
 fn bluetooth() -> Page {
@@ -6682,7 +6954,7 @@ fn timeline_rows(rows: &mut Vec<Row>, label: &str, hint: &str, current: bool) {
         } else {
             String::new()
         },
-        rule: false,
+        no_separator: true,
         ..Row::default()
     });
 }
@@ -6707,7 +6979,7 @@ fn snapshot_page_with(fixture: &SnapshotFixture) -> Page {
                 kind: "muted".into(),
                 id: "snap-state".into(),
                 label: "Snapshots are not available in a live session. They start after you install BOS.".into(),
-                rule: false,
+                no_separator: true,
                 ..Row::default()
             });
             return p.push(timeline);
@@ -6719,7 +6991,7 @@ fn snapshot_page_with(fixture: &SnapshotFixture) -> Page {
                 label:
                     "Snapshots aren't set up on this system yet. They start after you install BOS."
                         .into(),
-                rule: false,
+                no_separator: true,
                 ..Row::default()
             });
             return p.push(timeline);
@@ -6732,7 +7004,7 @@ fn snapshot_page_with(fixture: &SnapshotFixture) -> Page {
                     "Couldn't read snapshots. {}",
                     fixture.availability.error.clone().unwrap_or_default()
                 ),
-                rule: false,
+                no_separator: true,
                 ..Row::default()
             });
             return p.push(timeline);
@@ -6744,14 +7016,14 @@ fn snapshot_page_with(fixture: &SnapshotFixture) -> Page {
             kind: "errorline".into(),
             id: "snap-state".into(),
             label: format!("Couldn't read snapshots. {}", snapshot_error_hint(error)),
-            rule: false,
+            no_separator: true,
             ..Row::default()
         }),
         Ok(snapshots) if snapshots.is_empty() => timeline.rows.push(Row {
             kind: "muted".into(),
             id: "snap-state".into(),
             label: "No snapshots yet. One is taken before every update.".into(),
-            rule: false,
+            no_separator: true,
             ..Row::default()
         }),
         Ok(snapshots) => {
@@ -6780,7 +7052,7 @@ fn snapshot_page_with(fixture: &SnapshotFixture) -> Page {
                         snapshot_when(&snapshot.date, &fixture.today)
                     ),
                     action: "Restore…".into(),
-                    rule: false,
+                    no_separator: true,
                     ..Row::default()
                 });
             }
@@ -6789,7 +7061,7 @@ fn snapshot_page_with(fixture: &SnapshotFixture) -> Page {
                     kind: "older".into(),
                     id: "snap-older".into(),
                     action: format!("Show {} older", snapshots.len() - 5),
-                    rule: false,
+                    no_separator: true,
                     ..Row::default()
                 });
             }
@@ -6800,7 +7072,7 @@ fn snapshot_page_with(fixture: &SnapshotFixture) -> Page {
         id: "snap-more".into(),
         label: "More".into(),
         action: "action".into(),
-        rule: false,
+        no_separator: true,
         ..Row::default()
     });
     if fixture.more_open {
@@ -6810,15 +7082,14 @@ fn snapshot_page_with(fixture: &SnapshotFixture) -> Page {
             label: "Take a snapshot now".into(),
             hint: "Handy before you change something by hand.".into(),
             action: "Take snapshot".into(),
-            rule: false,
+            no_separator: true,
             ..Row::default()
         });
         timeline.rows.push(Row {
             kind: "uiitem".into(),
             id: "snap-count".into(),
             label: "How many are kept".into(),
-            hint: "Up to 20 automatic snapshots and 10 important ones are kept, fewer when the disk is getting full.".into(),
-            rule: true,
+            hint: "Up to 20 automatic snapshots and 10 important ones, fewer when the disk is getting full.".into(),
             ..Row::default()
         });
     }
@@ -6830,14 +7101,14 @@ fn snapshot_page_with(fixture: &SnapshotFixture) -> Page {
                         kind: "sheet-title".into(),
                         id: "snap-sheet-title".into(),
                         label: format!("Restore snapshot #{number}?"),
-                        rule: false,
+                        no_separator: true,
                         ..Row::default()
                     });
                     timeline.rows.push(Row {
                         kind: "muted".into(),
                         id: "snap-sheet-lede".into(),
                         label: snapshot_restore_confirmation(number),
-                        rule: false,
+                        no_separator: true,
                         ..Row::default()
                     });
                     let readable = snapshot_label(&snapshot.description, &snapshot.kind);
@@ -6853,7 +7124,7 @@ fn snapshot_page_with(fixture: &SnapshotFixture) -> Page {
                             },
                             snapshot_when(&snapshot.date, &fixture.today)
                         ),
-                        rule: false,
+                        no_separator: true,
                         ..Row::default()
                     });
                     if !fixture.sheet_error.is_empty() {
@@ -6861,7 +7132,7 @@ fn snapshot_page_with(fixture: &SnapshotFixture) -> Page {
                             kind: "errorline".into(),
                             id: "snap-sheet-error".into(),
                             label: fixture.sheet_error.clone(),
-                            rule: false,
+                            no_separator: true,
                             ..Row::default()
                         });
                     }
@@ -6872,7 +7143,7 @@ fn snapshot_page_with(fixture: &SnapshotFixture) -> Page {
                             label: format!("Delete snapshot #{number}?"),
                             hint: "This can't be undone.".into(),
                             action: "Delete".into(),
-                            rule: false,
+                            no_separator: true,
                             ..Row::default()
                         });
                     } else {
@@ -6882,7 +7153,7 @@ fn snapshot_page_with(fixture: &SnapshotFixture) -> Page {
                             label: "Delete snapshot".into(),
                             value: "Cancel".into(),
                             action: "Restore and restart".into(),
-                            rule: false,
+                            no_separator: true,
                             ..Row::default()
                         });
                     }
@@ -6936,6 +7207,7 @@ static BACKUP_PANEL: std::sync::LazyLock<Mutex<BackupPanel>> =
 struct BackupFixture {
     restic_installed: bool,
     cfg: crate::backup::Config,
+    home: Option<String>,
     schedule: String,
     ssh: bool,
     repo: String,
@@ -6949,11 +7221,30 @@ struct BackupFixture {
     details_open: bool,
 }
 
-fn backup_effective_target(target: Option<&str>, snapshot: Option<&str>) -> String {
+fn restore_target_is_home_with(target: &str, home: &str) -> bool {
+    !home.is_empty() && (target == home || target == format!("{home}/"))
+}
+
+fn restore_target_is_home(target: &str) -> bool {
+    restore_target_is_home_with(target, &crate::backup::home_dir_string())
+}
+
+fn backup_effective_target_with_home(
+    target: Option<&str>,
+    snapshot: Option<&str>,
+    home: &str,
+) -> String {
     if let Some(target) = target.map(str::trim).filter(|target| !target.is_empty()) {
         return target.to_string();
     }
+    if !home.is_empty() {
+        return format!("{home}/bos-restore-{}", snapshot.unwrap_or("latest"));
+    }
     crate::backup::default_restore_dir(snapshot.unwrap_or("latest"))
+}
+
+fn backup_effective_target(target: Option<&str>, snapshot: Option<&str>) -> String {
+    backup_effective_target_with_home(target, snapshot, &crate::backup::home_dir_string())
 }
 
 fn file_backup_page_with(fixture: &BackupFixture) -> Page {
@@ -6961,7 +7252,7 @@ fn file_backup_page_with(fixture: &BackupFixture) -> Page {
         kind: "warnbox".into(),
         id: "backup-warning".into(),
         label: "Snapshots protect the system, not your home folder. Backups keep copies of your files somewhere else.".into(),
-        rule: false,
+        no_separator: true,
         ..Row::default()
     }];
     if !fixture.restic_installed {
@@ -6972,7 +7263,7 @@ fn file_backup_page_with(fixture: &BackupFixture) -> Page {
             hint: "Installs the backup tool (restic). Needs your password.".into(),
             action: "Set up".into(),
             primary: true,
-            rule: false,
+            no_separator: true,
             ..Row::default()
         });
     } else {
@@ -6982,7 +7273,7 @@ fn file_backup_page_with(fixture: &BackupFixture) -> Page {
             label: "Back up to".into(),
             options: vec!["A folder or drive".into(), "Another computer".into()],
             selected: i32::from(fixture.ssh),
-            rule: false,
+            no_separator: true,
             ..Row::default()
         });
         if fixture.ssh {
@@ -6993,7 +7284,7 @@ fn file_backup_page_with(fixture: &BackupFixture) -> Page {
                 hint: "Over SSH, like you@server:/backups/laptop".into(),
                 value: fixture.repo.trim_start_matches("sftp:").into(),
                 placeholder: "you@server:/backups/laptop".into(),
-                rule: true,
+                commit_on_blur: true,
                 ..Row::default()
             });
         } else {
@@ -7004,7 +7295,7 @@ fn file_backup_page_with(fixture: &BackupFixture) -> Page {
                 value: fixture.repo.clone(),
                 placeholder: "Pick a folder, for example on a USB drive".into(),
                 icon: crate::icons::commands("folder").into(),
-                rule: true,
+                commit_on_blur: true,
                 ..Row::default()
             });
         }
@@ -7016,14 +7307,14 @@ fn file_backup_page_with(fixture: &BackupFixture) -> Page {
             } else {
                 "Backup password".into()
             },
-            rule: true,
+            commit_on_blur: true,
             ..Row::default()
         });
         rows.push(Row {
             kind: "muted".into(),
             id: "backup-password-hint".into(),
             label: "Backups are encrypted with this password. Keep it somewhere safe: without it they can't be read.".into(),
-            rule: false,
+            no_separator: true,
             ..Row::default()
         });
         let schedule = match fixture.schedule.as_str() {
@@ -7042,18 +7333,18 @@ fn file_backup_page_with(fixture: &BackupFixture) -> Page {
                 "Every week".into(),
             ],
             selected: schedule,
-            rule: false,
+            no_separator: true,
             ..Row::default()
         });
         let repo_without_sftp = fixture.repo.trim_start_matches("sftp:");
         rows.push(Row {
-            kind: "foot".into(),
+            kind: "backup-foot".into(),
             id: "backup-now".into(),
             action: "Back up now".into(),
             value: "Restore files…".into(),
             enabled: !repo_without_sftp.trim().is_empty(),
             secondary_enabled: !fixture.repo.trim().is_empty(),
-            rule: false,
+            no_separator: true,
             ..Row::default()
         });
         if !fixture.message.is_empty() {
@@ -7066,7 +7357,7 @@ fn file_backup_page_with(fixture: &BackupFixture) -> Page {
                 } else {
                     String::new()
                 },
-                rule: false,
+                no_separator: true,
                 ..Row::default()
             });
         }
@@ -7077,7 +7368,7 @@ fn file_backup_page_with(fixture: &BackupFixture) -> Page {
             id: "backup-details".into(),
             label: "Details".into(),
             action: "action".into(),
-            rule: false,
+            no_separator: true,
             ..Row::default()
         });
         if fixture.details_open {
@@ -7085,7 +7376,7 @@ fn file_backup_page_with(fixture: &BackupFixture) -> Page {
                 kind: "log".into(),
                 id: "backup-log".into(),
                 label: fixture.output.clone(),
-                rule: false,
+                no_separator: true,
                 ..Row::default()
             });
         }
@@ -7093,6 +7384,15 @@ fn file_backup_page_with(fixture: &BackupFixture) -> Page {
     let mut p = page("backup", "System", "Backup", "");
     p = p.rows("Back up your files", rows);
     if fixture.restore_open && fixture.restic_installed {
+        let home = fixture
+            .home
+            .clone()
+            .unwrap_or_else(crate::backup::home_dir_string);
+        let target_display = backup_effective_target_with_home(
+            fixture.target.as_deref(),
+            fixture.snapshot.as_deref(),
+            &home,
+        );
         let mut restore: Vec<Row> = Vec::new();
         let mut complete = false;
         match &fixture.snapshots {
@@ -7110,7 +7410,7 @@ fn file_backup_page_with(fixture: &BackupFixture) -> Page {
                         hint: snapshot.paths.join(", "),
                         checked: selected.as_deref() == Some(snapshot.id.as_str()),
                         action: "action".into(),
-                        rule: false,
+                        no_separator: true,
                         ..Row::default()
                     });
                 }
@@ -7118,23 +7418,33 @@ fn file_backup_page_with(fixture: &BackupFixture) -> Page {
                     kind: "filefield".into(),
                     id: "restic-target".into(),
                     label: "Put them in".into(),
-                    value: fixture.target.clone().unwrap_or_default(),
+                    value: target_display.clone(),
                     icon: crate::icons::commands("folder").into(),
-                    rule: false,
+                    commit_on_blur: true,
+                    no_separator: true,
                     ..Row::default()
                 });
-                let target =
-                    backup_effective_target(fixture.target.as_deref(), fixture.snapshot.as_deref());
+                let target = target_display.clone();
+                let home_blocked = restore_target_is_home_with(&target, &home);
                 restore.push(Row {
                     kind: "sheet-actions".into(),
                     id: "restic-actions".into(),
+                    label: "Cancel".into(),
                     action: "Preview".into(),
                     value: "Restore".into(),
-                    detail: format!("Copy the files from this backup into {target}?"),
+                    detail: if home_blocked {
+                        String::new()
+                    } else {
+                        format!("Copy the files from this backup into {target}?")
+                    },
                     confirm_label: "Restore".into(),
-                    tag: "confirm-explicit".into(),
+                    tag: if home_blocked {
+                        "home-blocked".into()
+                    } else {
+                        "confirm-explicit".into()
+                    },
                     enabled: !snapshots.is_empty(),
-                    rule: false,
+                    no_separator: true,
                     ..Row::default()
                 });
             }
@@ -7154,7 +7464,7 @@ fn file_backup_page_with(fixture: &BackupFixture) -> Page {
                 kind: "muted".into(),
                 id: "restic-message".into(),
                 label: message,
-                rule: false,
+                no_separator: true,
                 ..Row::default()
             });
         }
@@ -7177,6 +7487,7 @@ fn file_backup_page() -> Page {
     file_backup_page_with(&BackupFixture {
         restic_installed,
         cfg,
+        home: None,
         schedule: crate::backup::schedule(),
         ssh,
         repo,
@@ -7415,13 +7726,24 @@ fn backup_panel_action(id: &str, action: &str) -> Result<Option<String>, String>
             state.target = Some(target);
             state.revision += 1;
         }
+    } else if id == "restic-actions" && action == "cancel" {
+        let mut state = BACKUP_PANEL.lock().unwrap();
+        state.restore_open = false;
+        state.snapshots = None;
+        state.snapshot = None;
+        state.target = None;
+        state.last_auto_target.clear();
+        state.revision += 1;
+    } else if id == "restic-actions" && action == "home-blocked" {
+        let mut state = BACKUP_PANEL.lock().unwrap();
+        state.message =
+            "Pick a new folder, not your home folder itself, so nothing gets overwritten.".into();
     } else if id == "restic-actions" && matches!(action, "action" | "confirmed") {
         let dry_run = action == "action";
         let mut state = BACKUP_PANEL.lock().unwrap();
         let snapshot = state.snapshot.clone().unwrap_or_else(|| "latest".into());
         let target = backup_effective_target(state.target.as_deref(), Some(&snapshot));
-        let home = backup::home_dir_string();
-        if !dry_run && !home.is_empty() && (target == home || target == format!("{home}/")) {
+        if !dry_run && restore_target_is_home(&target) {
             state.message =
                 "Pick a new folder, not your home folder itself, so nothing gets overwritten."
                     .into();
@@ -10599,46 +10921,60 @@ pub fn spec_blocks(blocks: Vec<Block>) -> Vec<crate::SpecBlock> {
                     block
                         .rows
                         .into_iter()
-                        .map(|r| crate::SpecRow {
-                            kind: r.kind.into(),
-                            id: r.id.into(),
-                            label: r.label.into(),
-                            hint: r.hint.into(),
-                            value: r.value.into(),
-                            detail: r.detail.into(),
-                            icon: r.icon.into(),
-                            action: r.action.into(),
-                            tag: r.tag.into(),
-                            avatar: r.avatar.into(),
-                            badges: slint::ModelRc::new(slint::VecModel::from(
-                                r.badges
-                                    .into_iter()
-                                    .map(slint::SharedString::from)
-                                    .collect::<Vec<_>>(),
-                            )),
-                            chip_icons: slint::ModelRc::new(slint::VecModel::from(
-                                r.chip_icons
-                                    .into_iter()
-                                    .map(slint::SharedString::from)
-                                    .collect::<Vec<_>>(),
-                            )),
-                            checked: r.checked,
-                            primary: r.primary,
-                            enabled: r.enabled,
-                            amount: r.amount,
-                            min: r.min,
-                            max: r.max,
-                            options: slint::ModelRc::new(slint::VecModel::from(
-                                r.options
-                                    .into_iter()
-                                    .map(slint::SharedString::from)
-                                    .collect::<Vec<_>>(),
-                            )),
-                            selected: r.selected,
-                            placeholder: r.placeholder.into(),
-                            rule: r.rule,
-                            secondary_enabled: r.secondary_enabled,
-                            confirm_label: r.confirm_label.into(),
+                        .map(|r| {
+                            let app_icon = if r.image_path.is_empty() {
+                                None
+                            } else {
+                                crate::startup::load_icon_image(
+                                    std::path::Path::new(&r.image_path),
+                                    48,
+                                )
+                            };
+                            let has_app_icon = app_icon.is_some();
+                            crate::SpecRow {
+                                kind: r.kind.into(),
+                                id: r.id.into(),
+                                label: r.label.into(),
+                                hint: r.hint.into(),
+                                value: r.value.into(),
+                                detail: r.detail.into(),
+                                icon: r.icon.into(),
+                                app_icon: app_icon.unwrap_or_default(),
+                                has_app_icon,
+                                no_separator: r.no_separator,
+                                action: r.action.into(),
+                                tag: r.tag.into(),
+                                avatar: r.avatar.into(),
+                                badges: slint::ModelRc::new(slint::VecModel::from(
+                                    r.badges
+                                        .into_iter()
+                                        .map(slint::SharedString::from)
+                                        .collect::<Vec<_>>(),
+                                )),
+                                chip_icons: slint::ModelRc::new(slint::VecModel::from(
+                                    r.chip_icons
+                                        .into_iter()
+                                        .map(slint::SharedString::from)
+                                        .collect::<Vec<_>>(),
+                                )),
+                                checked: r.checked,
+                                primary: r.primary,
+                                enabled: r.enabled,
+                                amount: r.amount,
+                                min: r.min,
+                                max: r.max,
+                                options: slint::ModelRc::new(slint::VecModel::from(
+                                    r.options
+                                        .into_iter()
+                                        .map(slint::SharedString::from)
+                                        .collect::<Vec<_>>(),
+                                )),
+                                selected: r.selected,
+                                placeholder: r.placeholder.into(),
+                                secondary_enabled: r.secondary_enabled,
+                                confirm_label: r.confirm_label.into(),
+                                commit_on_blur: r.commit_on_blur,
+                            }
                         })
                         .collect::<Vec<_>>(),
                 )),
@@ -10993,10 +11329,15 @@ fn dispatch_action(page: &str, block: usize, row: usize, action: &str, current: 
             .and_then(|b| b.rows.get(row))
             .map(|r| r.checked)
             .unwrap_or(false);
-        let error = sharing_action(&id, action, checked).err();
+        let outcome = sharing_action(&id, action, checked);
         let mut reloaded = load(page);
-        if let Some(message) = error {
-            reloaded.status = format!("Could not apply that setting: {message}");
+        match outcome {
+            Ok(Some(message)) => reloaded.status = message,
+            Ok(None) => {}
+            Err(message) if id == "hostname" => {
+                reloaded.status = format!("Couldn't rename it: {message}");
+            }
+            Err(message) => reloaded.status = message,
         }
         return reloaded;
     }
@@ -11332,13 +11673,21 @@ fn dispatch_action(page: &str, block: usize, row: usize, action: &str, current: 
         return reloaded;
     }
     if page == "startup" {
-        let id = current
-            .blocks
-            .get(block)
-            .and_then(|b| b.rows.get(row))
-            .map(|r| r.id.clone())
-            .unwrap_or_default();
-        let action_name = action.to_string();
+        let row_data = current.blocks.get(block).and_then(|b| b.rows.get(row));
+        // The side-by-side footer row holds two buttons: action is the first
+        // (row.id) and secondary is the second (row.tag, the old
+        // startup-add-command id).
+        let (id, action_name) = if action == "secondary" {
+            (
+                row_data.map(|r| r.tag.clone()).unwrap_or_default(),
+                "action".to_string(),
+            )
+        } else {
+            (
+                row_data.map(|r| r.id.clone()).unwrap_or_default(),
+                action.to_string(),
+            )
+        };
         let error = startup_action(&id, &action_name).err();
         let mut reloaded = load(page);
         if let Some(message) = error {
@@ -11803,6 +12152,325 @@ mod startup_tests {
         assert_eq!(again[1].enabled, false);
         assert!(super::parse_autostart("not json").is_empty());
     }
+
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static FIXTURE_NEXT: AtomicUsize = AtomicUsize::new(0);
+    const FIXTURE_SVG: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"48\" height=\"48\"><rect width=\"48\" height=\"48\" fill=\"#ff0000\"/></svg>";
+
+    fn fixture_root(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "bos-settings-startup-page-{name}-{}-{}",
+            std::process::id(),
+            FIXTURE_NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    fn write_fixture(root: &Path, relative: &str, content: &str) -> PathBuf {
+        let path = root.join(relative);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, content).unwrap();
+        path
+    }
+
+    fn fixture_resolver(
+        root: &Path,
+        with_generic: bool,
+    ) -> (crate::startup::IconResolver, PathBuf) {
+        let icons = root.join("icons");
+        write_fixture(
+            &icons,
+            "fixture-theme/index.theme",
+            "[Icon Theme]\nName=Fixture\nDirectories=48x48/apps,48x48/mimetypes\n",
+        );
+        let themed = write_fixture(
+            &icons,
+            "fixture-theme/48x48/apps/themed-app.svg",
+            FIXTURE_SVG,
+        );
+        if with_generic {
+            write_fixture(
+                &icons,
+                "fixture-theme/48x48/mimetypes/application-x-executable.svg",
+                FIXTURE_SVG,
+            );
+        }
+        let apps = root.join("applications");
+        write_fixture(
+            &apps,
+            "themed.desktop",
+            "[Desktop Entry]\nName=Themed\nExec=themed-bin\nIcon=themed-app\n",
+        );
+        let abs_icon = write_fixture(root, "abs-icon.png", "fixture path sentinel");
+        write_fixture(
+            &apps,
+            "abs.desktop",
+            &format!(
+                "[Desktop Entry]\nName=Absolute\nExec=abs-bin\nIcon={}\n",
+                abs_icon.display()
+            ),
+        );
+        write_fixture(
+            &apps,
+            "missing.desktop",
+            "[Desktop Entry]\nName=Missing\nExec=missing-bin\n",
+        );
+        write_fixture(
+            &apps,
+            "bogus.desktop",
+            "[Desktop Entry]\nName=Bogus\nExec=bogus-bin\nIcon=no-such-themed-icon\n",
+        );
+        let autostart = root.join("autostart");
+        write_fixture(
+            &autostart,
+            "xdg.desktop",
+            "[Desktop Entry]\nName=Xdg\nExec=xdg-tool --slow %U\nIcon=themed-app\n",
+        );
+        let sources = crate::startup::IconSources {
+            applications_dirs: vec![apps],
+            autostart_dirs: vec![autostart],
+            icon_roots: vec![icons.clone()],
+            pixmap_dirs: vec![root.join("pixmaps")],
+            theme: "fixture-theme".into(),
+        };
+        (crate::startup::IconResolver::new(sources), themed)
+    }
+
+    fn generic_fixture(root: &Path) -> PathBuf {
+        root.join("icons/fixture-theme/48x48/mimetypes/application-x-executable.svg")
+    }
+
+    #[test]
+    fn startup_rows_follow_the_svelte_inventory_and_footer_order() {
+        let root = fixture_root("inventory");
+        let (icons, themed) = fixture_resolver(&root, true);
+        let generic = generic_fixture(&root);
+        let rows = super::parse_autostart(
+            r#"{"extra": [
+                {"command": "breadbar", "label": "Bar (breadbar)", "enabled": true},
+                {"command": "gtk-launch themed.desktop", "label": "Files", "enabled": true},
+                {"command": "custom --flag", "label": "Sync notes", "enabled": false},
+                {"command": "breadhelp --autostart", "label": "BOS Help", "enabled": true}
+            ]}"#,
+        );
+        // Anchors: frontend/src/lib/views/Autostart.svelte:59 ViewScaffold;
+        // :61 Group "Your apps"; :62-70 ui-item (label, Opens at login/Off,
+        // Edit, Switch); :72-75 .foot (Add an app, Add a command);
+        // :78-80 Desktop services and Started by BOS count.
+        let page = super::build_startup(&rows, false, false, &icons);
+        assert_eq!(page.id, "startup");
+        assert_eq!(page.crumb, "Apps");
+        assert_eq!(page.title, "Startup");
+        assert_eq!(page.lede, "Apps that open when you log in.");
+        let titles: Vec<&str> = page.blocks.iter().map(|b| b.title.as_str()).collect();
+        assert_eq!(titles, ["Your apps", "Desktop services"]);
+
+        let yours = &page.blocks[0];
+        let inventory: Vec<(&str, &str, &str, &str)> = yours
+            .rows
+            .iter()
+            .map(|row| {
+                (
+                    row.kind.as_str(),
+                    row.label.as_str(),
+                    row.hint.as_str(),
+                    row.action.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            inventory,
+            vec![
+                ("item", "Files", "Opens at login", "Edit"),
+                ("item", "Sync notes", "Off", "Edit"),
+                ("foot", "Add an app", "", ""),
+            ]
+        );
+        assert_eq!(yours.rows[0].tag, "toggle");
+        assert!(yours.rows[0].checked);
+        assert_eq!(yours.rows[1].tag, "toggle");
+        assert!(!yours.rows[1].checked);
+        let foot = &yours.rows[2];
+        assert_eq!(foot.value, "Add a command");
+        assert_eq!(foot.id, "startup-add-app");
+        assert_eq!(foot.tag, "startup-add-command");
+        assert_eq!(foot.icon, crate::icons::commands("plus"));
+        assert!(foot.no_separator);
+        assert_eq!(yours.rows[0].image_path, themed.to_string_lossy());
+        assert_eq!(
+            yours.rows[0].icon,
+            crate::icons::commands(crate::startup::FALLBACK_GLYPH)
+        );
+        assert_eq!(yours.rows[1].image_path, generic.to_string_lossy());
+        assert_eq!(yours.rows[1].id, "startup-json:2");
+
+        let services = &page.blocks[1];
+        assert_eq!(services.rows.len(), 1);
+        assert_eq!(services.rows[0].kind, "disclosure");
+        assert_eq!(services.rows[0].id, "startup-services");
+        assert_eq!(services.rows[0].label, "Started by BOS (2)");
+        assert_eq!(services.rows[0].action, "Show");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn startup_empty_state_and_services_details_match_svelte() {
+        let root = fixture_root("empty-open");
+        let (icons, _themed) = fixture_resolver(&root, true);
+        let generic = generic_fixture(&root);
+        let rows = super::parse_autostart(
+            r#"{"extra": [
+                {"command": "breadbar", "label": "Bar (breadbar)", "enabled": true},
+                {"command": "breadhelp --autostart", "label": "BOS Help", "enabled": false}
+            ]}"#,
+        );
+        let note = "These run the bar, locking, screenshots and other parts of the desktop. Leave them on unless you are replacing one.";
+        let closed = super::build_startup(&rows, false, false, &icons);
+        let yours = &closed.blocks[0];
+        // Autostart.svelte:71 p.empty, then :72-75 .foot.
+        let empty_order: Vec<(&str, &str)> = yours
+            .rows
+            .iter()
+            .map(|row| (row.kind.as_str(), row.label.as_str()))
+            .collect();
+        assert_eq!(
+            empty_order,
+            vec![
+                ("empty-note", "Nothing opens at login yet."),
+                ("foot", "Add an app"),
+            ]
+        );
+        assert!(yours.rows[0].no_separator);
+        let closed_services = &closed.blocks[1];
+        assert_eq!(closed_services.rows.len(), 1);
+        assert_eq!(closed_services.rows[0].label, "Started by BOS (2)");
+        assert_eq!(closed_services.rows[0].action, "Show");
+
+        // Autostart.svelte:79-94 open <details>: summary, note, rows and
+        // (while editSystem is off) the Change these… foot button.
+        let locked = super::build_startup(&rows, true, false, &icons);
+        let services = &locked.blocks[1];
+        let kinds: Vec<&str> = services.rows.iter().map(|row| row.kind.as_str()).collect();
+        assert_eq!(
+            kinds,
+            ["disclosure", "empty-note", "item", "item", "footbutton"]
+        );
+        assert_eq!(services.rows[0].action, "Hide");
+        assert_eq!(services.rows[1].label, note);
+        assert_eq!(services.rows[2].label, "Bar (breadbar)");
+        assert_eq!(services.rows[2].hint, "Runs at login");
+        assert_eq!(services.rows[2].tag, "");
+        assert!(services.rows[2].no_separator);
+        assert_eq!(services.rows[3].label, "BOS Help");
+        assert_eq!(services.rows[3].hint, "Turned off");
+        assert!(!services.rows[3].no_separator);
+        assert_eq!(services.rows[2].image_path, generic.to_string_lossy());
+        assert_eq!(services.rows[3].image_path, generic.to_string_lossy());
+        let change = &services.rows[4];
+        assert_eq!(change.id, "startup-unlock");
+        assert_eq!(change.label, "Change these…");
+        assert_eq!(change.action, "Change them");
+        assert_eq!(change.tag, "confirm-explicit");
+        assert_eq!(
+            change.detail,
+            "Turning one off can stop locking, screenshots, the wallpaper or other parts of the desktop."
+        );
+        assert!(change.no_separator);
+
+        let unlocked = super::build_startup(&rows, true, true, &icons);
+        let services = &unlocked.blocks[1];
+        let kinds: Vec<&str> = services.rows.iter().map(|row| row.kind.as_str()).collect();
+        assert_eq!(kinds, ["disclosure", "empty-note", "item", "item"]);
+        assert_eq!(services.rows[2].tag, "toggle");
+        assert_eq!(services.rows[3].tag, "toggle");
+        assert!(services.rows[2].checked);
+        assert!(!services.rows[3].checked);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn startup_icon_resolution_keeps_every_desktop_entry_and_falls_back() {
+        let root = fixture_root("icons");
+        let (icons, themed) = fixture_resolver(&root, true);
+        let generic = generic_fixture(&root);
+        let rows = super::parse_autostart(
+            r#"{"extra": [
+                {"command": "gtk-launch themed.desktop", "label": "Themed", "enabled": true},
+                {"command": "gtk-launch abs.desktop", "label": "Absolute", "enabled": true},
+                {"command": "gtk-launch missing.desktop", "label": "Missing icon", "enabled": true},
+                {"command": "gtk-launch bogus.desktop", "label": "Bogus icon", "enabled": true},
+                {"command": "xdg-tool --slow", "label": "Xdg autostart", "enabled": true},
+                {"command": "unknown-cmd --x", "label": "Unknown", "enabled": true}
+            ]}"#,
+        );
+        let page = super::build_startup(&rows, false, false, &icons);
+        let items: Vec<&super::Row> = page.blocks[0]
+            .rows
+            .iter()
+            .filter(|row| row.kind == "item")
+            .collect();
+        assert_eq!(items.len(), 6, "every autostart entry stays enumerated");
+        let labels: Vec<&str> = items.iter().map(|row| row.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            [
+                "Themed",
+                "Absolute",
+                "Missing icon",
+                "Bogus icon",
+                "Xdg autostart",
+                "Unknown"
+            ]
+        );
+        let abs_icon = root.join("abs-icon.png");
+        let expected = [
+            themed.to_string_lossy().into_owned(),
+            abs_icon.to_string_lossy().into_owned(),
+            generic.to_string_lossy().into_owned(),
+            generic.to_string_lossy().into_owned(),
+            themed.to_string_lossy().into_owned(),
+            generic.to_string_lossy().into_owned(),
+        ];
+        for (row, path) in items.iter().zip(expected) {
+            assert_eq!(row.image_path, path, "unexpected icon for {}", row.label);
+            assert_eq!(
+                row.icon,
+                crate::icons::commands(crate::startup::FALLBACK_GLYPH),
+                "the built-in glyph must always be set for {}",
+                row.label
+            );
+            assert!(!row.icon.is_empty());
+        }
+        assert_eq!(page.blocks[0].rows.last().unwrap().kind, "foot");
+
+        // Without a themed generic icon, missing/bogus/unknown tiles fall back
+        // to the built-in glyph (empty image_path, non-empty icon commands).
+        std::fs::remove_file(&generic).unwrap();
+        let (icons, themed_without_generic) = fixture_resolver(&root, false);
+        assert_eq!(themed_without_generic, themed);
+        let page = super::build_startup(&rows, false, false, &icons);
+        let items: Vec<&super::Row> = page.blocks[0]
+            .rows
+            .iter()
+            .filter(|row| row.kind == "item")
+            .collect();
+        assert_eq!(items.len(), 6);
+        assert_eq!(items[0].image_path, themed.to_string_lossy());
+        assert_eq!(items[1].image_path, abs_icon.to_string_lossy());
+        for index in [2, 3, 5] {
+            assert!(items[index].image_path.is_empty(), "{}", items[index].label);
+            assert_eq!(
+                items[index].icon,
+                crate::icons::commands(crate::startup::FALLBACK_GLYPH)
+            );
+        }
+        assert_eq!(items[4].image_path, themed.to_string_lossy());
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
 
 #[cfg(test)]
@@ -11861,6 +12529,253 @@ mod display_tests {
                 .unwrap();
             assert!(arrangement_index < night_index);
         }
+    }
+}
+
+#[cfg(test)]
+mod users_tests {
+    use super::*;
+
+    // Mirrors frontend/src/lib/views/Users.svelte rows 112-126 and the
+    // account rules in src/src/commands/users.rs:
+    //   Users.svelte:38-42  subtitle parts: role, username, "you"
+    //   Users.svelte:115    avatar initial from full_name || username
+    //   Users.svelte:121-122 Change password, Remove only for non-current
+    //   Users.svelte:125    Add a person button with a 15px Plus icon
+    //   Users.svelte:157-172 card/row/avatar/button CSS
+    //   commands/users.rs:85-123 list_accounts_from
+    const PASSWD: &str = "root:x:0:0:root:/root:/bin/bash\n\
+systemd-network:x:990:990::/:/usr/bin/nologin\n\
+svc:x:1005:1005:Service:/home/svc:/usr/bin/nologin\n\
+ghost:x:1006:1006:Ghost:/:/bin/bash\n\
+alice:x:1000:1000:Alice Adams:/home/alice:/bin/zsh\n\
+bob:x:1001:1001:Bob Brown:/home/bob:/bin/bash\n\
+carol:x:1002:1002:Carol Clark:/home/carol:/bin/bash\n\
+dave:x:1003:1003::/home/dave:/bin/bash\n\
+nobody:x:65534:65534:nobody:/:/usr/bin/nologin\n";
+    const GROUP: &str = "root:x:0:\n\
+wheel:x:998:alice\n\
+sudo:x:27:bob\n\
+extra:x:1000:carol\n";
+
+    fn rows_for(current: &str) -> Vec<Row> {
+        let page = super::users_from(PASSWD, GROUP, current);
+        assert_eq!(page.id, "users");
+        assert_eq!(page.crumb, "System");
+        assert_eq!(page.title, "Users");
+        assert_eq!(page.lede, "People who can log in to this computer.");
+        assert_eq!(page.blocks.len(), 1);
+        assert_eq!(page.blocks[0].kind, "usercard");
+        page.blocks[0].rows.clone()
+    }
+
+    fn assert_user_row(row: &Row, id: &str, label: &str, hint: &str, avatar: &str, tag: &str) {
+        assert_eq!(row.kind, "user");
+        assert_eq!(row.id, id);
+        assert_eq!(row.label, label);
+        assert_eq!(row.hint, hint);
+        assert_eq!(row.avatar, avatar);
+        assert_eq!(row.tag, tag, "Remove only for non-current users");
+        assert_eq!(row.action, "Change password");
+        assert_eq!(row.detail, id.strip_prefix("user:").unwrap());
+    }
+
+    fn assert_add_row(row: &Row) {
+        assert_eq!(row.kind, "user-add");
+        assert_eq!(row.id, "add-user");
+        assert_eq!(row.label, "Add a person");
+        assert_eq!(row.action, "Add a person");
+        assert_eq!(row.icon.as_str(), crate::icons::commands("plus"));
+        assert_eq!(row.tag, "");
+    }
+
+    #[test]
+    fn current_admin_and_additional_users_match_the_svelte_inventory() {
+        let rows = rows_for("alice");
+        let labels: Vec<(&str, &str)> = rows
+            .iter()
+            .map(|row| (row.kind.as_str(), row.label.as_str()))
+            .collect();
+        assert_eq!(
+            labels,
+            vec![
+                ("user", "Alice Adams"),
+                ("user", "Bob Brown"),
+                ("user", "Carol Clark"),
+                ("user", "dave"),
+                ("user-add", "Add a person"),
+            ],
+            "passwd order, current user marked you, service accounts filtered"
+        );
+        assert_user_row(
+            &rows[0],
+            "user:alice",
+            "Alice Adams",
+            "Administrator · alice · you",
+            "A",
+            "",
+        );
+        assert_user_row(
+            &rows[1],
+            "user:bob",
+            "Bob Brown",
+            "Administrator · bob",
+            "B",
+            "Remove",
+        );
+        assert_user_row(
+            &rows[2],
+            "user:carol",
+            "Carol Clark",
+            "Standard account · carol",
+            "C",
+            "Remove",
+        );
+        assert_user_row(
+            &rows[3],
+            "user:dave",
+            "dave",
+            "Standard account",
+            "D",
+            "Remove",
+        );
+        assert_add_row(&rows[4]);
+    }
+
+    #[test]
+    fn current_standard_account_matches_the_svelte_inventory() {
+        let rows = rows_for("carol");
+        assert_eq!(rows.len(), 5);
+        assert_user_row(
+            &rows[0],
+            "user:alice",
+            "Alice Adams",
+            "Administrator · alice",
+            "A",
+            "Remove",
+        );
+        assert_user_row(
+            &rows[1],
+            "user:bob",
+            "Bob Brown",
+            "Administrator · bob",
+            "B",
+            "Remove",
+        );
+        assert_user_row(
+            &rows[2],
+            "user:carol",
+            "Carol Clark",
+            "Standard account · carol · you",
+            "C",
+            "",
+        );
+        assert_user_row(
+            &rows[3],
+            "user:dave",
+            "dave",
+            "Standard account",
+            "D",
+            "Remove",
+        );
+        assert_add_row(&rows[4]);
+    }
+
+    #[test]
+    fn current_user_missing_from_passwd_is_appended_like_svelte() {
+        let rows = rows_for("parity");
+        assert_eq!(
+            rows.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
+            vec![
+                "user:alice",
+                "user:bob",
+                "user:carol",
+                "user:dave",
+                "user:parity",
+                "add-user",
+            ]
+        );
+        assert_user_row(
+            &rows[4],
+            "user:parity",
+            "parity",
+            "Standard account · you",
+            "P",
+            "",
+        );
+        assert_add_row(&rows[5]);
+
+        let admin_group = "wheel:x:998:alice,parity\n";
+        let rows = super::users_from(PASSWD, admin_group, "parity").blocks[0]
+            .rows
+            .clone();
+        assert_user_row(
+            &rows[4],
+            "user:parity",
+            "parity",
+            "Administrator · you",
+            "P",
+            "",
+        );
+    }
+
+    #[test]
+    fn avatar_shape_and_row_tokens_match_the_svelte_css() {
+        let spec = include_str!("../ui/spec.slint");
+        let avatar = spec
+            .split("component AvatarTile inherits Rectangle {")
+            .nth(1)
+            .expect("AvatarTile component")
+            .split("\n}\n")
+            .next()
+            .unwrap();
+        for token in [
+            "width: 40px;",
+            "height: 40px;",
+            "border-radius: 20px;",
+            "source: Theme.avatar;",
+            "color: #ffffff;",
+            "font-size: 16px;",
+        ] {
+            assert!(
+                avatar.contains(token),
+                "AvatarTile missing {token}: {avatar}"
+            );
+        }
+        // Users.svelte:158 `.row { gap:12px; padding:11px 16px }`; add row
+        // uses the same .row padding instead of the old user-add 12px block.
+        let user_start = spec
+            .split("if data.kind == \"user\": HorizontalLayout {")
+            .nth(1)
+            .unwrap();
+        let user = user_start
+            .split("if data.kind == \"user-add\"")
+            .next()
+            .unwrap();
+        for token in [
+            "padding-top: 11px;",
+            "padding-bottom: 11px;",
+            "padding-left: 16px;",
+            "padding-right: 16px;",
+            "spacing: 12px;",
+        ] {
+            assert!(user.contains(token), "user row missing {token}");
+        }
+        let add_start = spec
+            .split("if data.kind == \"user-add\": HorizontalLayout {")
+            .nth(1)
+            .unwrap();
+        let add = add_start.split("if root.editing-account").next().unwrap();
+        for token in [
+            "padding-top: 11px;",
+            "padding-bottom: 11px;",
+            "padding-left: 16px;",
+            "padding-right: 16px;",
+        ] {
+            assert!(add.contains(token), "add row missing {token}");
+        }
+        assert!(add.contains("text: data.label;"));
+        assert!(add.contains("icon: data.icon;"));
     }
 }
 
@@ -12163,7 +13078,7 @@ mod backup_views_tests {
         assert_eq!(more[1].label, "How many are kept");
         assert_eq!(
             more[1].hint,
-            "Up to 20 automatic snapshots and 10 important ones are kept, fewer when the disk is getting full."
+            "Up to 20 automatic snapshots and 10 important ones, fewer when the disk is getting full."
         );
         assert_eq!(more[1].action, "");
     }
@@ -12296,6 +13211,7 @@ mod backup_views_tests {
         BackupFixture {
             restic_installed,
             cfg: Config::fixture(repo, has_password.then_some("secret")),
+            home: Some("/home/breadway".into()),
             schedule: schedule.into(),
             ssh,
             repo: repo.into(),
@@ -12353,7 +13269,7 @@ mod backup_views_tests {
             vec!["password".into(), "backup-password".into(), "Backup password".into(), "".into(), "".into(), "".into(), "".into(), "-1".into(), "true".into(), "true".into(), "".into(), "".into()],
             vec!["muted".into(), "backup-password-hint".into(), "Backups are encrypted with this password. Keep it somewhere safe: without it they can't be read.".into(), "".into(), "".into(), "".into(), "".into(), "-1".into(), "true".into(), "true".into(), "".into(), "".into()],
             vec!["seg".into(), "backup-schedule".into(), "How often".into(), "Missed backups run when you next log in.".into(), "".into(), "".into(), "Only when I ask|Every day|Every week".into(), "0".into(), "true".into(), "true".into(), "".into(), "".into()],
-            vec!["foot".into(), "backup-now".into(), "".into(), "".into(), "Back up now".into(), "Restore files…".into(), "".into(), "-1".into(), "false".into(), "false".into(), "".into(), "".into()],
+            vec!["backup-foot".into(), "backup-now".into(), "".into(), "".into(), "Back up now".into(), "Restore files…".into(), "".into(), "-1".into(), "false".into(), "false".into(), "".into(), "".into()],
         ];
         let actual: Vec<Vec<String>> = rows.iter().map(row_view).collect();
         assert_eq!(actual, expected);
@@ -12366,7 +13282,9 @@ mod backup_views_tests {
             file_backup_page_with(&backup_fixture(true, "/mnt/backup", true, false, "daily"));
         let rows = &page.blocks[0].rows;
         assert_eq!(rows[2].value, "/mnt/backup");
+        assert!(rows[2].commit_on_blur);
         assert_eq!(rows[3].label, "Backup password (saved)");
+        assert!(rows[3].commit_on_blur);
         assert_eq!(rows[5].selected, 1);
         assert!(rows[6].enabled && rows[6].secondary_enabled);
         assert_eq!(rows[6].action, "Back up now");
@@ -12387,6 +13305,7 @@ mod backup_views_tests {
         assert_eq!(rows[2].value, "me@host:/backups");
         assert_eq!(rows[2].placeholder, "you@server:/backups/laptop");
         assert_eq!(rows[2].action, "");
+        assert!(rows[2].commit_on_blur);
         assert!(rows.iter().all(|row| row.kind != "filefield"));
         assert_eq!(rows[5].selected, 2);
         assert!(rows[6].enabled && rows[6].secondary_enabled);
@@ -12443,13 +13362,66 @@ mod backup_views_tests {
             .find(|row| row.id == "restic-actions")
             .unwrap();
         assert_eq!(actions.kind, "sheet-actions");
+        assert_eq!(actions.label, "Cancel");
         assert_eq!(actions.action, "Preview");
         assert_eq!(actions.value, "Restore");
         assert_eq!(actions.confirm_label, "Restore");
+        assert_eq!(actions.tag, "confirm-explicit");
         assert_eq!(
             actions.detail,
             "Copy the files from this backup into /home/breadway/bos-restore-bbbbbbbb?"
         );
+        assert!(target.commit_on_blur);
+
+        // Svelte checks the home-folder target before opening the confirm.
+        fixture.target = Some("/home/breadway".into());
+        let page = file_backup_page_with(&fixture);
+        let blocked = page
+            .blocks
+            .iter()
+            .find(|block| block.title == "Restore files")
+            .unwrap()
+            .rows
+            .iter()
+            .find(|row| row.id == "restic-actions")
+            .unwrap();
+        assert_eq!(blocked.tag, "home-blocked");
+        assert_eq!(blocked.detail, "");
+
+        // Default restore target uses the short restic id.
+        fixture.target = None;
+        fixture.snapshot = Some("12345678".into());
+        fixture.snapshots = Some(Ok(vec![ResticSnapshot {
+            id: "12345678".into(),
+            time: "2026-12-19T13:38:45Z".into(),
+            paths: vec!["/home/breadway".into()],
+        }]));
+        let default_target = "/home/breadway/bos-restore-12345678".to_string();
+        let page = file_backup_page_with(&fixture);
+        let restore = page
+            .blocks
+            .iter()
+            .find(|block| block.title == "Restore files")
+            .unwrap();
+        assert_eq!(
+            restore
+                .rows
+                .iter()
+                .find(|row| row.id == "restic-target")
+                .unwrap()
+                .value,
+            default_target
+        );
+        assert_eq!(
+            restore
+                .rows
+                .iter()
+                .find(|row| row.id == "restic-actions")
+                .unwrap()
+                .detail,
+            format!("Copy the files from this backup into {default_target}?")
+        );
+        fixture.target = Some("/home/breadway/bos-restore-bbbbbbbb".into());
 
         fixture.snapshots = Some(Ok(Vec::new()));
         fixture.message = "No snapshots in this repo yet.".into();
@@ -12473,6 +13445,39 @@ mod backup_views_tests {
     }
 
     #[test]
+    fn restore_files_cancel_and_home_block_clear_transient_state() {
+        {
+            let mut state = super::BACKUP_PANEL.lock().unwrap();
+            *state = super::BackupPanel {
+                restore_open: true,
+                snapshots: Some(Ok(vec![ResticSnapshot {
+                    id: "aaaaaaaa".into(),
+                    time: "2026-12-19T13:38:45Z".into(),
+                    paths: vec!["/home/breadway".into()],
+                }])),
+                snapshot: Some("aaaaaaaa".into()),
+                target: Some("/home/breadway/bos-restore-aaaaaaaa".into()),
+                last_auto_target: "/home/breadway/bos-restore-aaaaaaaa".into(),
+                message: String::new(),
+                ..super::BackupPanel::default()
+            };
+        }
+        super::backup_panel_action("restic-actions", "home-blocked").unwrap();
+        assert_eq!(
+            super::BACKUP_PANEL.lock().unwrap().message,
+            "Pick a new folder, not your home folder itself, so nothing gets overwritten."
+        );
+        super::backup_panel_action("restic-actions", "cancel").unwrap();
+        let state = super::BACKUP_PANEL.lock().unwrap().clone();
+        assert!(!state.restore_open);
+        assert!(state.snapshots.is_none());
+        assert!(state.snapshot.is_none());
+        assert!(state.target.is_none());
+        assert!(state.last_auto_target.is_empty());
+        *super::BACKUP_PANEL.lock().unwrap() = super::BackupPanel::default();
+    }
+
+    #[test]
     fn backup_message_and_details_rows_match_svelte_output_area() {
         let mut fixture = backup_fixture(true, "/mnt/backup", true, false, "off");
         fixture.message = "The backup didn't finish. Open Details to see why.".into();
@@ -12490,5 +13495,451 @@ mod backup_views_tests {
         assert_eq!(details.label, "Details");
         let log = rows.iter().find(|row| row.kind == "log").unwrap();
         assert_eq!(log.label, "restic backup failed");
+    }
+}
+
+#[cfg(test)]
+mod sharing_tests {
+    use super::{
+        sharing_ssh_step, sharing_with, ssh_plan, Page, Planned, Row, SharingState, SshStep,
+    };
+
+    fn state(
+        localsend_installed: bool,
+        phone_link_installed: bool,
+        ssh_installed: bool,
+        ssh_running: bool,
+    ) -> SharingState {
+        SharingState {
+            hostname: "hermes".into(),
+            ssh_installed,
+            ssh_running,
+            localsend_installed,
+            phone_link_installed,
+        }
+    }
+
+    fn row<'a>(page: &'a Page, block: &str, id: &str) -> &'a Row {
+        page.blocks
+            .iter()
+            .find(|entry| entry.title == block)
+            .and_then(|entry| entry.rows.iter().find(|row| row.id == id))
+            .unwrap_or_else(|| panic!("missing row {id} in {block}"))
+    }
+
+    #[test]
+    fn sharing_fixture_states_cover_row_inventory_tiles_and_controls() {
+        for localsend in [false, true] {
+            for phone in [false, true] {
+                for (ssh_installed, ssh_running) in [(true, true), (true, false), (false, false)] {
+                    let page =
+                        sharing_with(&state(localsend, phone, ssh_installed, ssh_running), false);
+                    assert_eq!(page.id, "sharing");
+                    assert_eq!(page.crumb, "Connect");
+                    assert_eq!(page.title, "Sharing");
+                    assert_eq!(
+                        page.blocks
+                            .iter()
+                            .map(|block| block.title.as_str())
+                            .collect::<Vec<_>>(),
+                        ["Nearby devices", "Remote login", "This computer"]
+                    );
+
+                    let nearby = &page.blocks[0];
+                    assert_eq!(
+                        nearby
+                            .rows
+                            .iter()
+                            .map(|row| row.id.as_str())
+                            .collect::<Vec<_>>(),
+                        ["receive-files", "phone-link"]
+                    );
+                    let receive = &nearby.rows[0];
+                    assert_eq!(receive.kind, "item");
+                    assert_eq!(receive.label, "Receive files");
+                    assert_eq!(receive.icon, crate::icons::commands("share"));
+                    assert!(!receive.icon.is_empty());
+                    assert_eq!(
+                        receive.hint,
+                        if localsend {
+                            "Phones and laptops on this network can send you files with LocalSend."
+                        } else {
+                            "LocalSend lets phones and laptops nearby send you files."
+                        }
+                    );
+                    assert_eq!(
+                        receive.action,
+                        if localsend { "Open" } else { "Get LocalSend" }
+                    );
+                    assert_eq!(receive.tag, if localsend { "" } else { "open:getapps" });
+
+                    let phone_row = &nearby.rows[1];
+                    assert_eq!(phone_row.kind, "item");
+                    assert_eq!(phone_row.label, "Phone link");
+                    assert_eq!(
+                        phone_row.hint,
+                        "Notifications, clipboard and files with your phone, through KDE Connect."
+                    );
+                    assert_eq!(phone_row.icon, crate::icons::commands("phone"));
+                    assert!(!phone_row.icon.is_empty());
+                    assert_eq!(phone_row.action, if phone { "Open" } else { "Install" });
+                    assert_eq!(phone_row.tag, "");
+
+                    let remote = &page.blocks[1];
+                    let remote_ids: Vec<&str> =
+                        remote.rows.iter().map(|row| row.id.as_str()).collect();
+                    assert_eq!(
+                        remote_ids,
+                        if ssh_installed {
+                            vec!["ssh", "firewall"]
+                        } else {
+                            vec!["ssh-missing", "firewall"]
+                        }
+                    );
+                    if ssh_installed {
+                        let ssh = &remote.rows[0];
+                        assert_eq!(ssh.kind, "toggle");
+                        assert_eq!(ssh.label, "Remote login (SSH)");
+                        assert_eq!(
+                            ssh.hint,
+                            "Lets you open a terminal on this computer from another one. Asks for your password."
+                        );
+                        assert_eq!(ssh.checked, ssh_running);
+                        assert_eq!(ssh.icon, "");
+                        assert_eq!(ssh.action, "");
+                    } else {
+                        let missing = &remote.rows[0];
+                        assert_eq!(missing.kind, "hint");
+                        assert_eq!(
+                            missing.label,
+                            "The SSH server isn't installed, so this computer can't be reached remotely."
+                        );
+                        assert_eq!(missing.icon, "");
+                    }
+
+                    let firewall = row(&page, "Remote login", "firewall");
+                    assert_eq!(firewall.kind, "item");
+                    assert_eq!(firewall.label, "Firewall");
+                    assert_eq!(firewall.hint, "Choose what can connect in.");
+                    assert_eq!(firewall.icon, crate::icons::commands("shield"));
+                    assert!(!firewall.icon.is_empty());
+                    assert_eq!(firewall.action, "open:privacy");
+                    assert_eq!(firewall.tag, "open:privacy");
+
+                    let this = &page.blocks[2];
+                    assert_eq!(this.rows.len(), 1);
+                    let host = &this.rows[0];
+                    assert_eq!(host.kind, "input");
+                    assert_eq!(host.id, "hostname");
+                    assert_eq!(host.label, "Name on the network");
+                    assert_eq!(
+                        host.hint,
+                        "Others see it as hermes.local. Needs your password."
+                    );
+                    assert_eq!(host.value, "hermes");
+                    assert_eq!(host.action, "Rename");
+                    assert_eq!(host.amount, 150.0);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn sharing_tiles_use_three_distinct_real_glyphs_and_ssh_stays_tileless() {
+        let page = sharing_with(&state(true, true, true, true), false);
+        let receive = row(&page, "Nearby devices", "receive-files");
+        let phone = row(&page, "Nearby devices", "phone-link");
+        let firewall = row(&page, "Remote login", "firewall");
+        let ssh = row(&page, "Remote login", "ssh");
+        assert_eq!(receive.icon, crate::icons::SHARE);
+        assert_eq!(phone.icon, crate::extra_icons::PHONE);
+        assert_eq!(firewall.icon, crate::icons::SHIELD);
+        assert_ne!(receive.icon, phone.icon);
+        assert_ne!(phone.icon, firewall.icon);
+        assert_eq!(ssh.kind, "toggle");
+        assert_eq!(ssh.icon, "");
+    }
+
+    #[test]
+    fn ssh_state_machine_matches_svelte_confirmation_and_tauri_plans() {
+        // Sharing.svelte lines 30-35: enabling asks ConfirmHost first,
+        // disabling runs immediately; set_remote_login runs pkexec systemctl
+        // <enable|disable> --now sshd.service.
+        assert_eq!(sharing_ssh_step("ssh", "toggle", false), SshStep::Prompt);
+        assert_eq!(
+            sharing_ssh_step("ssh", "toggle", true),
+            SshStep::Run(Planned {
+                program: "pkexec",
+                args: vec![
+                    "systemctl".into(),
+                    "disable".into(),
+                    "--now".into(),
+                    "sshd.service".into(),
+                ],
+            })
+        );
+        assert_eq!(
+            sharing_ssh_step("ssh-confirm", "action", false),
+            SshStep::Run(Planned {
+                program: "pkexec",
+                args: vec![
+                    "systemctl".into(),
+                    "enable".into(),
+                    "--now".into(),
+                    "sshd.service".into(),
+                ],
+            })
+        );
+        assert_eq!(
+            sharing_ssh_step("ssh-confirm", "action2", false),
+            SshStep::CancelPrompt
+        );
+        assert_eq!(
+            sharing_ssh_step("firewall", "action", false),
+            SshStep::Ignore
+        );
+        assert_eq!(
+            ssh_plan(true),
+            Planned {
+                program: "pkexec",
+                args: vec![
+                    "systemctl".into(),
+                    "enable".into(),
+                    "--now".into(),
+                    "sshd.service".into(),
+                ],
+            }
+        );
+    }
+
+    #[test]
+    fn ssh_unknown_probe_is_off_and_missing_sshd_has_no_control() {
+        // get_sharing_status maps a failed is-active probe to false, so an
+        // unknown query renders the same unchecked toggle as stopped.
+        let off = sharing_with(&state(true, true, true, false), false);
+        let unknown = sharing_with(&state(true, true, true, false), false);
+        assert!(!row(&off, "Remote login", "ssh").checked);
+        assert!(!row(&unknown, "Remote login", "ssh").checked);
+        assert_eq!(row(&off, "Remote login", "ssh").kind, "toggle");
+        assert_eq!(row(&unknown, "Remote login", "ssh").kind, "toggle");
+        // sshd not found: hint row, no toggle at all.
+        let missing = sharing_with(&state(true, true, false, false), false);
+        assert_eq!(missing.blocks[1].rows[0].id, "ssh-missing");
+        assert_eq!(missing.blocks[1].rows[0].kind, "hint");
+    }
+
+    #[test]
+    fn ssh_confirmation_prompt_matches_confirm_action() {
+        let page = sharing_with(&state(false, false, true, false), true);
+        assert_eq!(
+            page.blocks
+                .iter()
+                .map(|block| block.title.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "Nearby devices",
+                "Remote login",
+                "Enable remote login?",
+                "This computer"
+            ]
+        );
+        let prompt = &page.blocks[2].rows[0];
+        assert_eq!(prompt.kind, "line");
+        assert_eq!(prompt.id, "ssh-confirm");
+        assert_eq!(
+            prompt.label,
+            "Other computers can try to log in to this computer using SSH. Firewall rules still apply."
+        );
+        assert_eq!(prompt.action, "Enable");
+        assert_eq!(prompt.value, "Cancel");
+        // No prompt when SSH is already running.
+        let running = sharing_with(&state(false, false, true, true), true);
+        assert_eq!(running.blocks.len(), 3);
+    }
+
+    #[test]
+    fn copy_matches_svelte_sharing_source_with_anchors() {
+        let svelte = include_str!("../../frontend/src/lib/views/Sharing.svelte");
+        let confirm_host = include_str!("../../frontend/src/lib/components/ConfirmHost.svelte");
+        let page = sharing_with(&state(false, false, true, true), false);
+        let receive = row(&page, "Nearby devices", "receive-files");
+        let phone = row(&page, "Nearby devices", "phone-link");
+        let ssh = row(&page, "Remote login", "ssh");
+        let firewall = row(&page, "Remote login", "firewall");
+        let host = row(&page, "This computer", "hostname");
+
+        // (anchor, expected copy, actual Slint value)
+        let table: Vec<(&str, &str, String)> = vec![
+            (
+                "Sharing.svelte:38 ViewScaffold title",
+                "Sharing",
+                page.title.clone(),
+            ),
+            (
+                "Sharing.svelte:38 ViewScaffold lede",
+                "Let nearby devices send you things, or reach this computer.",
+                page.lede.clone(),
+            ),
+            (
+                "Sharing.svelte:40 Group title",
+                "Nearby devices",
+                page.blocks[0].title.clone(),
+            ),
+            (
+                "Sharing.svelte:41 Row label",
+                "Receive files",
+                receive.label.clone(),
+            ),
+            (
+                "Sharing.svelte:41 hint (not installed)",
+                "LocalSend lets phones and laptops nearby send you files.",
+                receive.hint.clone(),
+            ),
+            (
+                "Sharing.svelte:42 button (not installed)",
+                "Get LocalSend",
+                receive.action.clone(),
+            ),
+            (
+                "Sharing.svelte:44 Row label",
+                "Phone link",
+                phone.label.clone(),
+            ),
+            (
+                "Sharing.svelte:44 Row hint",
+                "Notifications, clipboard and files with your phone, through KDE Connect.",
+                phone.hint.clone(),
+            ),
+            (
+                "Sharing.svelte:46 button (not installed)",
+                "Install",
+                phone.action.clone(),
+            ),
+            (
+                "Sharing.svelte:49 Group title",
+                "Remote login",
+                page.blocks[1].title.clone(),
+            ),
+            (
+                "Sharing.svelte:50 SwitchField label",
+                "Remote login (SSH)",
+                ssh.label.clone(),
+            ),
+            (
+                "Sharing.svelte:50 SwitchField hint",
+                "Lets you open a terminal on this computer from another one. Asks for your password.",
+                ssh.hint.clone(),
+            ),
+            (
+                "Sharing.svelte:50 missing SSH server text",
+                "The SSH server isn't installed, so this computer can't be reached remotely.",
+                "The SSH server isn't installed, so this computer can't be reached remotely."
+                    .to_string(),
+            ),
+            (
+                "Sharing.svelte:51 Row label",
+                "Firewall",
+                firewall.label.clone(),
+            ),
+            (
+                "Sharing.svelte:51 Row hint",
+                "Choose what can connect in.",
+                firewall.hint.clone(),
+            ),
+            (
+                "Sharing.svelte:51 button",
+                "Open",
+                "Open".to_string(),
+            ),
+            (
+                "Sharing.svelte:53 Group title",
+                "This computer",
+                page.blocks[2].title.clone(),
+            ),
+            (
+                "Sharing.svelte:54 Row label",
+                "Name on the network",
+                host.label.clone(),
+            ),
+            (
+                "Sharing.svelte:56 button",
+                "Rename",
+                host.action.clone(),
+            ),
+            (
+                "Sharing.svelte:32 confirm title",
+                "Enable remote login?",
+                "Enable remote login?".to_string(),
+            ),
+            (
+                "Sharing.svelte:32 confirm message",
+                "Other computers can try to log in to this computer using SSH. Firewall rules still apply.",
+                row(&sharing_with(&state(false, false, true, false), true), "Enable remote login?", "ssh-confirm")
+                    .label
+                    .clone(),
+            ),
+            (
+                "Sharing.svelte:32 confirm label",
+                "Enable",
+                row(&sharing_with(&state(false, false, true, false), true), "Enable remote login?", "ssh-confirm")
+                    .action
+                    .clone(),
+            ),
+        ];
+        for (anchor, expected, actual) in &table {
+            assert_eq!(actual, expected, "{anchor}");
+            assert!(
+                svelte.contains(expected) || confirm_host.contains(expected),
+                "{anchor}: expected copy is not present in Svelte source"
+            );
+        }
+
+        // Installed LocalSend branch copy.
+        let installed = sharing_with(&state(true, true, true, true), false);
+        let receive = row(&installed, "Nearby devices", "receive-files");
+        assert_eq!(
+            receive.hint,
+            "Phones and laptops on this network can send you files with LocalSend."
+        );
+        assert!(svelte
+            .contains("Phones and laptops on this network can send you files with LocalSend."));
+        assert_eq!(receive.action, "Open");
+        assert_eq!(
+            row(&installed, "Nearby devices", "phone-link").action,
+            "Open"
+        );
+
+        // Dynamic hostname hint template (`status.hostname` -> hermes).
+        assert!(svelte.contains("Others see it as ${status.hostname}.local. Needs your password."));
+        assert_eq!(
+            host.hint,
+            "Others see it as hermes.local. Needs your password."
+        );
+
+        // ConfirmHost default cancel label.
+        assert!(confirm_host.contains("Cancel"));
+
+        // Group titles render uppercase via spec_blocks, like Group.svelte CSS.
+        let rendered = super::spec_blocks(page.blocks.clone());
+        assert_eq!(rendered[0].title.as_str(), "NEARBY DEVICES");
+        assert_eq!(rendered[1].title.as_str(), "REMOTE LOGIN");
+        assert_eq!(rendered[2].title.as_str(), "THIS COMPUTER");
+    }
+
+    #[test]
+    fn hostname_validation_matches_tauri_set_hostname() {
+        // Mirrors src/src/commands/about.rs tests.
+        assert!(crate::data::valid_hostname("bos"));
+        assert!(crate::data::valid_hostname("bos.local"));
+        assert!(crate::data::valid_hostname("a1-b"));
+        assert!(crate::data::valid_hostname("1host"));
+        assert!(!crate::data::valid_hostname(""));
+        assert!(!crate::data::valid_hostname("-bos"));
+        assert!(!crate::data::valid_hostname("bos-"));
+        assert!(!crate::data::valid_hostname("-foo.bar"));
+        assert!(!crate::data::valid_hostname("foo_bar"));
+        assert!(!crate::data::valid_hostname("bos\n-set-hostname evil"));
+        assert!(!crate::data::valid_hostname("--help"));
+        assert!(!crate::data::valid_hostname(&"a".repeat(65)));
     }
 }
