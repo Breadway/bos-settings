@@ -34,6 +34,7 @@ mod pagedata;
 mod power_settings;
 mod prefs;
 mod search;
+mod secureboot;
 mod service;
 mod shortcuts;
 mod sound;
@@ -880,6 +881,7 @@ fn operation_stage(page: &str, id: &str) -> Option<&'static str> {
                     | "update-without-snapshot"
                     | "firmware-check"
                     | "firmware-install"
+                    | "secureboot-enable"
                     | "channel"
                     | "channel-update"
             );

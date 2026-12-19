@@ -1,6 +1,6 @@
 # Port status
 
-Views: 63. Command functions: 287.
+Views: 63. Command functions: 290.
 
 Status: [ ] todo, [~] partial, [-] unused by Svelte, [x] ported.
 
@@ -165,6 +165,8 @@ an empty note on [~], or an entry the original app does not have.
 - [x] command `printing::get_printers` -> slint-prototype/src/pagedata.rs
 - [x] command `printing::open_printer_settings` -> slint-prototype/src/pagedata.rs
 - [x] command `printing::set_default_printer` -> slint-prototype/src/pagedata.rs
+- [x] command `secureboot::enable_secure_boot` -> slint-prototype/src/secureboot.rs
+- [x] command `secureboot::get_secure_boot_status` -> slint-prototype/src/secureboot.rs
 - [x] view `Printing` -> slint-prototype/src/pagedata.rs
 
 ## Lock screen

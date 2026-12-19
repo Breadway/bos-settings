@@ -9204,14 +9204,22 @@ fn packages() -> Page {
 }
 
 fn firmware() -> Page {
+    let result = crate::updates::firmware();
+    let devices = result.as_deref().unwrap_or_default();
+    let secure_boot = crate::secureboot::get_secure_boot_status();
+    firmware_page(devices, &secure_boot)
+}
+
+fn firmware_page(
+    devices: &[crate::updates::Firmware],
+    secure_boot: &crate::secureboot::SecureBootStatus,
+) -> Page {
     let mut p = page(
         "firmware",
         "System",
         "Firmware",
         "Updates for the computer itself: the BIOS, camera, dock and other parts that support it.",
     );
-    let result = crate::updates::firmware();
-    let devices = result.as_deref().unwrap_or_default();
     let regular: Vec<&crate::updates::Firmware> = devices
         .iter()
         .filter(|device| !device.security_database)
@@ -9279,7 +9287,56 @@ fn firmware() -> Page {
             ..Row::default()
         });
     }
-    p.push(block)
+    p = p.push(block);
+    p.push(secure_boot_block(secure_boot))
+}
+
+fn secure_boot_block(status: &crate::secureboot::SecureBootStatus) -> Block {
+    let mut block = group("Secure Boot");
+    block.rows.push(Row {
+        kind: "hint".into(),
+        id: "secureboot-state".into(),
+        label: crate::secureboot::plain_language(status),
+        ..Row::default()
+    });
+    if status.state == "off" {
+        for (index, step) in crate::secureboot::OFF_GUIDANCE_STEPS.iter().enumerate() {
+            block.rows.push(Row {
+                kind: "hint".into(),
+                id: format!("secureboot-step-{index}"),
+                label: (*step).to_string(),
+                ..Row::default()
+            });
+        }
+    }
+    let note = crate::secureboot::hint_note(status);
+    if !note.is_empty() {
+        block.rows.push(Row {
+            kind: "hint".into(),
+            id: "secureboot-hint".into(),
+            label: note,
+            ..Row::default()
+        });
+    }
+    if status.state == "unknown" && !status.error.is_empty() {
+        block.rows.push(Row {
+            kind: "hint".into(),
+            id: "secureboot-error".into(),
+            label: format!("Could not check Secure Boot: {}", status.error),
+            ..Row::default()
+        });
+    }
+    block.rows.push(Row {
+        kind: "button".into(),
+        id: "secureboot-enable".into(),
+        label: "Secure Boot".into(),
+        hint: crate::secureboot::enable_hint(&status.state).into(),
+        action: "Enable Secure Boot".into(),
+        enabled: status.can_enable,
+        primary: true,
+        ..Row::default()
+    });
+    block
 }
 
 fn channel() -> Page {
@@ -10998,6 +11055,8 @@ fn dispatch_action(page: &str, block: usize, row: usize, action: &str, current: 
                     crate::updates::firmware_refresh().err()
                 } else if id == "firmware-install" {
                     crate::updates::update("firmware", "").err()
+                } else if id == "secureboot-enable" && action == "action" {
+                    crate::secureboot::enable_secure_boot().err()
                 } else {
                     None
                 }
@@ -12383,6 +12442,152 @@ mod link_tests {
             assert!(linked.contains(&id), "no link reaches {id}");
         }
         assert!(ids.contains("nightlight"), "nightlight is not a page");
+    }
+}
+
+#[cfg(test)]
+mod secure_boot_page_tests {
+    use super::*;
+    use crate::secureboot::SecureBootStatus;
+
+    fn status(state: &str) -> SecureBootStatus {
+        SecureBootStatus {
+            state: state.into(),
+            setup_mode: "false".into(),
+            secure_boot: "false".into(),
+            keys_present: "false".into(),
+            signed: "unknown".into(),
+            source: "live".into(),
+            hint_message: String::new(),
+            hint_command: String::new(),
+            offered_at: String::new(),
+            error: String::new(),
+            can_enable: matches!(state, "setup-mode" | "signing-failed"),
+        }
+    }
+
+    fn card(status: &SecureBootStatus) -> Block {
+        let page = firmware_page(&[], status);
+        assert_eq!(page.id, "firmware");
+        assert_eq!(
+            page.blocks.first().map(|block| block.title.as_str()),
+            Some("Device firmware")
+        );
+        page.blocks
+            .into_iter()
+            .find(|block| block.title == "Secure Boot")
+            .expect("Secure Boot card")
+    }
+
+    #[test]
+    fn firmware_page_has_secure_boot_card_and_state_text() {
+        for (state, needle) in [
+            ("enrolled", "signed and protected"),
+            ("off", "Secure Boot is off"),
+            ("setup-mode", "can be enrolled now"),
+            ("bios", "does not apply"),
+            ("signing-failed", "did not finish"),
+            ("unknown", "unknown"),
+        ] {
+            let block = card(&status(state));
+            let state_row = block
+                .rows
+                .iter()
+                .find(|row| row.id == "secureboot-state")
+                .expect("state row");
+            assert!(
+                state_row.label.contains(needle),
+                "{state}: {}",
+                state_row.label
+            );
+        }
+    }
+
+    #[test]
+    fn enable_button_is_disabled_per_state() {
+        for (state, enabled) in [
+            ("enrolled", false),
+            ("off", false),
+            ("setup-mode", true),
+            ("bios", false),
+            ("signing-failed", true),
+            ("unknown", false),
+        ] {
+            let block = card(&status(state));
+            let button = block
+                .rows
+                .iter()
+                .find(|row| row.id == "secureboot-enable")
+                .expect("enable button");
+            assert_eq!(button.action, "Enable Secure Boot");
+            assert_eq!(button.enabled, enabled, "{state} enablement");
+            assert!(!button.hint.is_empty(), "{state} hint");
+        }
+    }
+
+    #[test]
+    fn off_state_surfaces_helper_guidance_steps() {
+        let block = card(&status("off"));
+        let steps: Vec<&str> = block
+            .rows
+            .iter()
+            .filter(|row| row.id.starts_with("secureboot-step-"))
+            .map(|row| row.label.as_str())
+            .collect();
+        assert_eq!(steps.len(), crate::secureboot::OFF_GUIDANCE_STEPS.len());
+        assert!(steps
+            .iter()
+            .any(|step| step.contains("clear/erase the Secure Boot keys")));
+        assert!(steps
+            .iter()
+            .any(|step| step.contains("bos-secureboot-enable")));
+        assert!(steps.iter().any(|step| step.contains("Enabled")));
+    }
+
+    #[test]
+    fn hint_off_from_skipped_install_shows_off_message_and_disabled_button() {
+        let mut hint = status("off");
+        hint.source = "hint".into();
+        hint.hint_message =
+            "BOS installed with Secure Boot off because the firmware still has factory keys."
+                .into();
+        let block = card(&hint);
+        let state_row = block
+            .rows
+            .iter()
+            .find(|row| row.id == "secureboot-state")
+            .expect("state row");
+        assert!(state_row.label.contains("Secure Boot is off"));
+        assert!(state_row.label.contains("Setup Mode"));
+        let note = block
+            .rows
+            .iter()
+            .find(|row| row.id == "secureboot-hint")
+            .expect("hint note");
+        assert!(note.label.contains("factory keys"));
+        let button = block
+            .rows
+            .iter()
+            .find(|row| row.id == "secureboot-enable")
+            .expect("enable button");
+        assert!(!button.enabled);
+        assert!(block
+            .rows
+            .iter()
+            .any(|row| row.id.starts_with("secureboot-step-")));
+    }
+
+    #[test]
+    fn unknown_state_shows_probe_error_for_troubleshooting() {
+        let mut unknown = status("unknown");
+        unknown.error = "pkexec: No such file or directory".into();
+        let block = card(&unknown);
+        let detail = block
+            .rows
+            .iter()
+            .find(|row| row.id == "secureboot-error")
+            .expect("probe error row");
+        assert!(detail.label.contains("No such file or directory"));
     }
 }
 
