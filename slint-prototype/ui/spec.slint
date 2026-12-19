@@ -311,6 +311,9 @@ component InputBox inherits Rectangle {
     callback focus-lost();
     height: box-height;
     width: box-width;
+    // Clip long placeholder and typed text at the box edge like a native
+    // input; without this the placeholder Text paints past the border.
+    clip: true;
     border-radius: root.native ? 4px : (root.text-field ? 10px : 9px);
     background: root.native ? #2d2d2d : Theme.bg;
     border-width: 1px;
@@ -1576,20 +1579,25 @@ component SpecRowView inherits VerticalLayout {
         width: 100%;
         height: timeline-row.preferred-height;
         if !root.first: Rectangle {
-            x: 7px;
+            x: 5px;
             y: 0px;
             width: 2px;
             height: 22px;
             background: Theme.line;
         }
+        // Snapshots.svelte .event is padding:10px 0 inside the group card's
+        // 16px side padding, with .lbl flex:1 pushing Restore to the card's
+        // right content edge. No alignment here: alignment:start packs the
+        // row at preferred widths so the label never flexes and Restore
+        // hugs the label text instead of the right padding (uiitem below
+        // uses the same no-alignment + stretch-wrapper pattern).
         timeline-row := HorizontalLayout {
             width: 100%;
             padding-top: 10px;
             padding-bottom: 10px;
-            padding-left: 2px;
-            padding-right: 2px;
+            padding-left: 0px;
+            padding-right: 0px;
             spacing: 12px;
-            alignment: start;
             VerticalLayout {
                 horizontal-stretch: 0;
                 alignment: center;
@@ -1622,25 +1630,34 @@ component SpecRowView inherits VerticalLayout {
                     horizontal-alignment: left;
                 }
             }
-            if data.action != "": PillButton {
-                text: data.action;
-                small: true;
-                ghost: false;
-                clicked => { root.act("action"); }
+            if data.action != "": VerticalLayout {
+                horizontal-stretch: 0;
+                alignment: center;
+                PillButton {
+                    text: data.action;
+                    small: true;
+                    ghost: false;
+                    clicked => { root.act("action"); }
+                }
             }
         }
     }
 
+    // Snapshots.svelte .older is a .rows flex item (cross-axis stretch to
+    // the row width) with margin:0 0 8px 22px, so the ghost button spans
+    // from the label inset to the card's right content edge, text centred.
     if data.kind == "older": HorizontalLayout {
         width: 100%;
         padding-left: 22px;
         padding-bottom: 8px;
-        alignment: start;
-        PillButton {
-            text: data.action;
-            small: true;
-            ghost: true;
-            clicked => { root.act("action"); }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            PillButton {
+                text: data.action;
+                small: true;
+                ghost: true;
+                clicked => { root.act("action"); }
+            }
         }
     }
 
@@ -1943,7 +1960,6 @@ component SpecRowView inherits VerticalLayout {
         padding-left: 2px;
         padding-right: 2px;
         spacing: 8px;
-        alignment: start;
         Rectangle {
             height: 34px;
             border-radius: Theme.radius-sm;
@@ -2030,7 +2046,6 @@ component SpecRowView inherits VerticalLayout {
         padding-left: 2px;
         padding-right: 2px;
         spacing: 8px;
-        alignment: start;
         if data.label != "": PillButton {
             text: data.label;
             clicked => { root.act("cancel"); }
