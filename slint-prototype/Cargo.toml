@@ -30,7 +30,10 @@ slint = { version = "1.18", default-features = false, features = [
     "backend-winit",
     "renderer-software",
 ] }
-tokio = { version = "1", features = ["rt", "macros", "process"] }
+# Only for inotify in theme::watch_changes; already in Cargo.lock as a
+# transitive dependency, so declaring it adds no new binary code. (The
+# previously declared tokio dependency was unused and has been removed.)
+libc = "0.2"
 
 # Wallpaper thumbnails decode in the prototype; image decoding in an
 # unoptimised debug build takes seconds per 4K file.

@@ -320,11 +320,23 @@ pub fn load_home_slow() -> HomeSlow {
     }
 }
 
-/// The full Home load used by tile refreshes: fast phase, then the slow
-/// update check and cache scans merged in.
+/// The full Home load used by tile refreshes: the slow phase (update
+/// check and cache scans) runs beside the fast phase instead of after
+/// it, then merges in. The phases touch disjoint fields, so the result
+/// is the same as running them in sequence, minus the fast phase's
+/// duration on the critical path.
 pub fn load_home() -> Home {
-    let mut home = load_home_fast();
-    let slow = load_home_slow();
+    let (mut home, slow) = std::thread::scope(|scope| {
+        let slow = scope.spawn(load_home_slow);
+        let home = load_home_fast();
+        let slow = slow.join().unwrap_or(HomeSlow {
+            cache_bytes: None,
+            update_count: 0,
+            update_error: true,
+            note: Some("Updates: update check failed.".into()),
+        });
+        (home, slow)
+    });
     home.cache_bytes = slow.cache_bytes;
     home.update_count = slow.update_count;
     home.update_error = slow.update_error;
@@ -1102,13 +1114,25 @@ pub fn set_airplane(enabled: bool) -> Result<(), String> {
 }
 
 fn cache_bytes() -> Option<u64> {
-    let package = dir_size_allocated(Path::new("/var/cache/pacman/pkg"));
-    let app = absolute_env("XDG_CACHE_HOME")
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))
-        .and_then(|path| dir_size_allocated(&path));
-    let trash = absolute_env("XDG_DATA_HOME")
+    // The three du scans are independent subprocesses; run them side by
+    // side instead of in sequence (measured sequential total about
+    // 480ms on hermes, dominated by the largest tree).
+    let package_dir = Path::new("/var/cache/pacman/pkg");
+    let app_dir = absolute_env("XDG_CACHE_HOME")
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")));
+    let trash_dir = absolute_env("XDG_DATA_HOME")
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")))
-        .and_then(|path| dir_size_allocated(&path.join("Trash")));
+        .map(|path| path.join("Trash"));
+    let (package, app, trash) = std::thread::scope(|scope| {
+        let package = scope.spawn(move || dir_size_allocated(package_dir));
+        let app = scope.spawn(move || app_dir.as_deref().and_then(dir_size_allocated));
+        let trash = scope.spawn(move || trash_dir.as_deref().and_then(dir_size_allocated));
+        (
+            package.join().ok().flatten(),
+            app.join().ok().flatten(),
+            trash.join().ok().flatten(),
+        )
+    });
     match (package, app, trash) {
         (None, None, None) => None,
         (package, app, trash) => Some(package.unwrap_or(0) + app.unwrap_or(0) + trash.unwrap_or(0)),
