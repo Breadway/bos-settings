@@ -216,6 +216,10 @@ fn main() -> anyhow::Result<()> {
     display_rescue::recover_at_start();
     display_rescue::revert_on_signal();
     let window = AppWindow::new()?;
+    // Wayland app_id so class-based Hyprland window rules written for the
+    // shipping app match this window too (BSET-184). Set before the window
+    // is shown; the winit adapter reads it when creating the surface.
+    let _ = slint::set_xdg_app_id("bos-settings");
     let _instance_lock = instance.map(|(lock, listener)| {
         let weak = window.as_weak();
         std::thread::spawn(move || {
