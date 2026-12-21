@@ -8,14 +8,21 @@ static WATCHING: AtomicBool = AtomicBool::new(false);
 static CHANGED: AtomicBool = AtomicBool::new(false);
 
 /// Follows `pactl subscribe` in the background and marks the sound data
-/// stale after a quiet gap. The page timer reloads the Sound page when it
-/// sees the mark, so a volume key or another app changing a stream shows up
-/// without pressing anything.
-pub fn watch_sound() {
+/// stale after a quiet gap. The first relevant event of a batch calls
+/// `notify` (which pokes the UI thread) so the Sound page reloads as soon
+/// as the event lands; further events while the mark is outstanding are
+/// coalesced into that one reload, and the reload's completion re-checks
+/// the mark so events during the load are not lost. Nothing runs
+/// periodically: the thread blocks reading the pactl pipe.
+pub fn watch_sound<F>(notify: F)
+where
+    F: Fn() + Send + Sync + 'static,
+{
     if WATCHING.swap(true, Ordering::SeqCst) {
         return;
     }
-    std::thread::spawn(|| loop {
+    let notify = std::sync::Arc::new(notify);
+    std::thread::spawn(move || loop {
         if let Ok(mut child) = Command::new("pactl")
             .arg("subscribe")
             .stdin(std::process::Stdio::null())
@@ -26,8 +33,8 @@ pub fn watch_sound() {
             if let Some(stdout) = child.stdout.take() {
                 for line in std::io::BufReader::new(stdout).lines() {
                     let Ok(line) = line else { break };
-                    if is_relevant_event(&line) {
-                        CHANGED.store(true, Ordering::SeqCst);
+                    if is_relevant_event(&line) && !CHANGED.swap(true, Ordering::SeqCst) {
+                        notify();
                     }
                 }
             }
