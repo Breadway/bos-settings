@@ -28,6 +28,10 @@ slint = { version = "1.18", default-features = false, features = [
     "compat-1-2",
     "std",
     "backend-winit",
+    # femtovg (GL) is the default when compiled in, with the software
+    # renderer kept as the winit backend's automatic fallback when GL
+    # context creation fails (and selectable via SLINT_BACKEND).
+    "renderer-femtovg",
     "renderer-software",
 ] }
 # Only for inotify in theme::watch_changes; already in Cargo.lock as a
@@ -42,10 +46,14 @@ opt-level = 2
 
 # A shipped settings binary is one-shot: pay the build time for a smaller,
 # faster executable instead of the default fat debug-info release.
+# panic stays "unwind": data.rs joins worker threads with unwrap_or
+# fallbacks (updates/cache checks), which only work when a panicking
+# thread unwinds instead of aborting the process.
 [profile.release]
-lto = "thin"
+opt-level = 3
+lto = "fat"
 codegen-units = 1
-strip = "debuginfo"
+strip = true
 
 [build-dependencies]
 slint-build = "1.18"
