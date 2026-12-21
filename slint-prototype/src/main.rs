@@ -57,6 +57,39 @@ mod tests {
     }
 
     #[test]
+    fn operation_stage_covers_stacked_and_standalone_update_rows() {
+        // Every long-running row id on the update pages must begin an
+        // update (busy lock plus stage), standalone and stacked alike:
+        // missing ids ran unlocked with no progress state at all.
+        for id in [
+            "upd-fw-foot",
+            "firmware-foot",
+            "upd-channel-update",
+            "channel-update",
+            "nvidia-setup",
+            "secureboot-enable",
+            "upd:bakery:bos-settings",
+            "upd-one-pacman",
+            "upd-one-bakery",
+        ] {
+            assert_eq!(
+                super::operation_stage("updates", id, "action"),
+                Some("Working…"),
+                "{id} on updates"
+            );
+        }
+        assert_eq!(
+            super::operation_stage("firmware", "firmware-foot", "secondary"),
+            Some("Working…")
+        );
+        assert_eq!(
+            super::operation_stage("updates", "upd-one-firmware", "action"),
+            None,
+            "navigation to the Firmware section is not a long operation"
+        );
+    }
+
+    #[test]
     fn attention_rows_pending_match_svelte_preload_home() {
         // Home.svelte with every read still pending: cache null, updates
         // null, backup null.
@@ -1108,6 +1141,11 @@ fn is_progress_page(page: &str) -> bool {
 /// The stage line shown while a long operation runs, by page and row id.
 fn operation_stage(page: &str, id: &str, action: &str) -> Option<&'static str> {
     if is_update_page(page) {
+        // Every long-running row id on the update pages, standalone and
+        // stacked: the firmware foot row exists under both its standalone
+        // id and the stacked upd- prefix, as do the channel update
+        // buttons, and the NVIDIA setup streams like an update. Missing
+        // any of them left that action running unlocked and unstaged.
         let known = id.starts_with("upd:bakery:")
             || matches!(
                 id,
@@ -1116,9 +1154,14 @@ fn operation_stage(page: &str, id: &str, action: &str) -> Option<&'static str> {
                     | "update-without-snapshot"
                     | "firmware-check"
                     | "firmware-install"
+                    | "firmware-foot"
+                    | "upd-fw-foot"
                     | "secureboot-enable"
                     | "channel"
                     | "channel-update"
+                    | "upd-channel"
+                    | "upd-channel-update"
+                    | "nvidia-setup"
             );
         return known.then_some("Working…");
     }

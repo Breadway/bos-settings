@@ -10,6 +10,8 @@ name: check
 # BSET-147; dev-deps stays rooted at src because a root-level
 # patch config breaks the slint --locked parity build.
 on:
+  pull_request:
+    branches: ['main']
   push:
     branches: ['feature/**', 'fix/**', 'main']
   workflow_dispatch:

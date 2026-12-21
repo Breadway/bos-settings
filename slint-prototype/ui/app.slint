@@ -344,6 +344,7 @@ export component AppWindow inherits Window {
                                 lede: root.page-lede;
                                 status: root.page-status;
                                 operation-stage: page == "updates" || page == "firmware" || page == "channel" || page == "restore" ? root.update-stage : "";
+                                operation-stage-visible: page != "updates";
                                 operation-steps: page == "updates" ? root.update-steps : [];
                                 operation-log: page == "updates" || page == "firmware" || page == "channel" || page == "restore" ? root.update-log : "";
                                 actions-locked: (page == "updates" || page == "firmware" || page == "channel" || page == "restore") && root.update-busy;
