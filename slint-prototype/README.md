@@ -1,7 +1,7 @@
 # BOS Settings Slint port
 
-Slint is a separate binary. BOS still ships the Tauri/Svelte frontend until
-the remaining capability differences are resolved and verified.
+This is the app that BOS ships, as `bos-settings`. The Tauri and Svelte app it
+replaces is still in `src/` and `frontend/`, for comparison.
 
 ```sh
 cargo build --locked --manifest-path slint-prototype/Cargo.toml
@@ -59,14 +59,3 @@ tolerates glyph antialiasing but still penalizes a moved or missing control; it
 rejects blank captures outright, since SSIM alone rewards two empty pages.
 Compare the masks and measure the affected controls before attributing a
 failure to different WebKit and Slint text rasterization.
-
-## Known replacement gaps
-
-- The shortcut editor still lacks the Svelte layout and media-key editors,
-  key capture, conflict resolution, and advanced action fields (BSET-134).
-- The two frontends differ visually, particularly at narrow widths (BSET-135).
-- Update and restore logs, some destructive-action confirmations, and
-  breadbug report settings still differ (BSET-136).
-- Settings search and exact hub or control destinations are missing (BSET-137).
-  Launch aliases route to the page or hub. A second Slint launch forwards to
-  the running window; compositor focus is not verified.

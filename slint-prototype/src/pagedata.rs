@@ -303,7 +303,43 @@ fn item(id: &str, icon: &str, label: &str, hint: &str) -> Row {
 
 // ---------------------------------------------------------------- notifications
 
+/// Settings that Knead has nothing for yet. A switch that does nothing is worse
+/// than none. A name ending in `:` stands for everything that starts with it.
+const NOT_IN_KNEAD: [&str; 10] = [
+    "turn:",
+    "vrr:",
+    "night-light",
+    "night-enabled",
+    "zoom",
+    "zoom-level",
+    "cursor-size",
+    "follow-mouse",
+    "stronger-borders",
+    "reduce-motion",
+];
+
+fn leave_out_for_knead(page: &mut Page) {
+    let missing = |row: &Row| {
+        NOT_IN_KNEAD
+            .iter()
+            .any(|id| row.id == *id || (id.ends_with(':') && row.id.starts_with(id)))
+    };
+    page.blocks.retain_mut(|block| {
+        let had = block.rows.len();
+        block.rows.retain(|row| !missing(row));
+        had == 0 || !block.rows.is_empty()
+    });
+}
+
 pub fn load(id: &str) -> Page {
+    let mut page = load_any(id);
+    if crate::desktop::is_knead() {
+        leave_out_for_knead(&mut page);
+    }
+    page
+}
+
+fn load_any(id: &str) -> Page {
     match id {
         "notifications" => notifications(),
         "sharing" => sharing(),
@@ -541,6 +577,7 @@ struct NotifPrefs {
 fn notification_prefs() -> Option<NotifPrefs> {
     let out = Command::new("busctl")
         .args([
+            "--timeout=2",
             "--user",
             "--json=short",
             "call",
@@ -4923,6 +4960,7 @@ fn timeout_label(seconds: u32) -> String {
         1200 => "20 minutes".into(),
         1800 => "30 minutes".into(),
         3600 => "1 hour".into(),
+        other if other % 60 == 0 => format!("{} minutes", other / 60),
         other => format!("{other} seconds"),
     }
 }
@@ -5022,10 +5060,9 @@ fn power_action(id: &str, action: &str) -> Result<(), String> {
                     .cloned()
                     .ok_or("Unknown timeout")?;
                 let seconds = TIMEOUTS
-                    .iter()
-                    .copied()
+                    .into_iter()
+                    .chain([current])
                     .find(|value| timeout_label(*value) == label)
-                    .or_else(|| label.strip_suffix(" seconds")?.parse().ok())
                     .ok_or("Unknown timeout")?;
                 match id {
                     "dim" => idle.dim = seconds,
@@ -5481,10 +5518,10 @@ fn stage_row(layout: &[crate::displays::Monitor], selected: &str) -> (Row, bool)
         .iter()
         .map(|group| {
             let source = group.source;
-            let mut label = source.name.clone();
+            let mut label = crate::displays::plain_name(&source.name);
             for mirror in &group.mirrors {
                 label.push_str(" + ");
-                label.push_str(&mirror.name);
+                label.push_str(&crate::displays::plain_name(&mirror.name));
             }
             StageMonitor {
                 name: source.name.clone(),
@@ -5602,14 +5639,17 @@ fn displays_page(
             .iter()
             .find(|monitor| monitor.name == selected_name)
             .unwrap_or(&layout[0]);
-        let mut block = group(&live.name);
+        let mut block = group(&crate::displays::plain_name(&live.name));
         block.preserve_title = true;
         if layout.len() > 1 {
             block.rows.push(Row {
                 kind: "seg".into(),
                 id: "display-select".into(),
                 label: "Display".into(),
-                options: layout.iter().map(|monitor| monitor.name.clone()).collect(),
+                options: layout
+                    .iter()
+                    .map(|monitor| crate::displays::plain_name(&monitor.name))
+                    .collect(),
                 selected: layout
                     .iter()
                     .position(|monitor| monitor.name == live.name)
@@ -5699,7 +5739,9 @@ fn displays_page(
             } else {
                 let choices = mirror_choices(layout, &live.name);
                 let mut options = vec!["Use as a separate display".to_string()];
-                options.extend(choices.iter().map(|name| format!("Mirror {name}")));
+                let mirror =
+                    |name: &String| format!("Mirror {}", crate::displays::plain_name(name));
+                options.extend(choices.iter().map(mirror));
                 let selected_index = if live.mirror_of.is_empty() {
                     0
                 } else {
@@ -6712,7 +6754,6 @@ fn network_page_from(data: NetworkData, view: NetworkView) -> Page {
             ));
         }
     }
-    p = p.push(places_block);
 
     let mut nearby = group(if view.scanning {
         "Nearby networks · scanning…"
@@ -6874,6 +6915,7 @@ fn network_page_from(data: NetworkData, view: NetworkView) -> Page {
         });
     }
     p = p.push(nearby);
+    p = p.push(places_block);
 
     let mut vpn = group("VPN");
     match &data.vpns {
@@ -7281,6 +7323,14 @@ fn network_editing() -> Option<String> {
         .clone()
 }
 
+/// Leaving a page answers its open questions with no.
+pub fn close_questions() {
+    *network_pending_cell()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = None;
+    *SNAPSHOT_PANEL.lock().unwrap_or_else(|e| e.into_inner()) = Default::default();
+}
+
 fn network_pending_cell() -> &'static Mutex<Option<String>> {
     static PENDING: OnceLock<Mutex<Option<String>>> = OnceLock::new();
     PENDING.get_or_init(|| Mutex::new(None))
@@ -7591,6 +7641,12 @@ fn network_action(id: &str, action: &str, checked: bool) -> Result<(), String> {
             }
             _ => {}
         }
+    }
+    if id == "password" && action == "cancel" {
+        *network_pending_cell()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
+        return Ok(());
     }
     if id == "password" && action.starts_with("input:") {
         let password = action.trim_start_matches("input:");
@@ -10003,14 +10059,15 @@ fn snapshot_page_with(fixture: &SnapshotFixture) -> Page {
         if let Ok(snapshots) = &fixture.snapshots {
             if let Some(number) = &fixture.picked {
                 if let Some(snapshot) = snapshots.iter().find(|snap| &snap.number == number) {
-                    timeline.rows.push(Row {
+                    let mut sheet = Vec::new();
+                    sheet.push(Row {
                         kind: "sheet-title".into(),
                         id: "snap-sheet-title".into(),
                         label: format!("Restore snapshot #{number}?"),
                         no_separator: true,
                         ..Row::default()
                     });
-                    timeline.rows.push(Row {
+                    sheet.push(Row {
                         kind: "muted".into(),
                         id: "snap-sheet-lede".into(),
                         label: snapshot_restore_confirmation(number),
@@ -10018,7 +10075,7 @@ fn snapshot_page_with(fixture: &SnapshotFixture) -> Page {
                         ..Row::default()
                     });
                     let readable = snapshot_label(&snapshot.description, &snapshot.kind);
-                    timeline.rows.push(Row {
+                    sheet.push(Row {
                         kind: "muted".into(),
                         id: "snap-sheet-desc".into(),
                         label: format!(
@@ -10034,7 +10091,7 @@ fn snapshot_page_with(fixture: &SnapshotFixture) -> Page {
                         ..Row::default()
                     });
                     if !fixture.sheet_error.is_empty() {
-                        timeline.rows.push(Row {
+                        sheet.push(Row {
                             kind: "errorline".into(),
                             id: "snap-sheet-error".into(),
                             label: fixture.sheet_error.clone(),
@@ -10043,7 +10100,7 @@ fn snapshot_page_with(fixture: &SnapshotFixture) -> Page {
                         });
                     }
                     if fixture.delete_confirm.as_deref() == Some(number.as_str()) {
-                        timeline.rows.push(Row {
+                        sheet.push(Row {
                             kind: "delete-confirm".into(),
                             id: format!("snap-delete:{number}"),
                             label: format!("Delete snapshot #{number}?"),
@@ -10053,7 +10110,7 @@ fn snapshot_page_with(fixture: &SnapshotFixture) -> Page {
                             ..Row::default()
                         });
                     } else {
-                        timeline.rows.push(Row {
+                        sheet.push(Row {
                             kind: "snapshot-actions".into(),
                             id: format!("snap-actions:{number}"),
                             label: "Delete snapshot".into(),
@@ -10063,6 +10120,10 @@ fn snapshot_page_with(fixture: &SnapshotFixture) -> Page {
                             ..Row::default()
                         });
                     }
+                    let id = format!("snap-pick:{number}");
+                    let under = timeline.rows.iter().position(|row| row.id == id);
+                    let at = under.map_or(timeline.rows.len(), |index| index + 1);
+                    timeline.rows.splice(at..at, sheet);
                 }
             }
         }
@@ -10780,9 +10841,7 @@ fn memory() -> Page {
         .unwrap_or(false);
 
     let mut right = group("Right now");
-    right.hint =
-        "What the memory daemon is doing. Nothing here needs the daemon running to open this page."
-            .into();
+    right.hint = "How much memory is free, and whether Bread OS is freeing some up for you.".into();
     if present {
         let memory = live.get("memory");
         let device = memory
@@ -10840,7 +10899,7 @@ fn memory() -> Page {
             Row {
                 kind: "value".into(),
                 id: "version".into(),
-                label: "Daemon version".into(),
+                label: "Memory manager version".into(),
                 value: json_text(live.get("version")),
                 ..Row::default()
             },
@@ -10858,9 +10917,9 @@ fn memory() -> Page {
         right.rows = vec![Row {
             kind: "value".into(),
             id: "daemon".into(),
-            label: "Daemon".into(),
-            hint: "breadram is not running. Settings below still open and save.".into(),
-            value: "Unavailable".into(),
+            label: "Memory manager".into(),
+            hint: "It is not running. You can still change the settings below.".into(),
+            value: "Off".into(),
             ..Row::default()
         }];
     }
@@ -10884,9 +10943,9 @@ fn memory() -> Page {
         kind: "buttons".into(),
         id: "profile".into(),
         label: "Profile".into(),
-        hint: "Monitor watches only. The other two act automatically with different caution."
+        hint: "Watch only never changes anything. The other two free up memory by themselves."
             .into(),
-        options: vec!["Monitor".into(), "Desktop".into(), "Headless server".into()],
+        options: vec!["Watch only".into(), "Desktop".into(), "Server".into()],
         selected: memory_profile_index(&cfg),
         ..Row::default()
     }];
@@ -12164,7 +12223,7 @@ fn preferences_action(page: &str, id: &str, action: &str) -> Result<(), String> 
                     "scroll-factor" => prefs.scroll_factor = value,
                     _ => return Ok(()),
                 }
-                return crate::prefs::save(&prefs);
+                return crate::desktop::save_preferences(&prefs);
             }
             if action == "toggle" {
                 match id {
@@ -12173,7 +12232,7 @@ fn preferences_action(page: &str, id: &str, action: &str) -> Result<(), String> 
                     "disable-typing" => prefs.disable_while_typing = !prefs.disable_while_typing,
                     _ => return Ok(()),
                 }
-                return crate::prefs::save(&prefs);
+                return crate::desktop::save_preferences(&prefs);
             }
             if action == "select" && id == "click-method" {
                 prefs.click_method = if prefs.click_method == "clickfinger" {
@@ -12181,7 +12240,7 @@ fn preferences_action(page: &str, id: &str, action: &str) -> Result<(), String> 
                 } else {
                     "clickfinger".into()
                 };
-                return crate::prefs::save(&prefs);
+                return crate::desktop::save_preferences(&prefs);
             }
             if let Some(index) = action
                 .strip_prefix("seg:")
@@ -12195,7 +12254,7 @@ fn preferences_action(page: &str, id: &str, action: &str) -> Result<(), String> 
                             "clickfinger"
                         }
                         .into();
-                        return crate::prefs::save(&prefs);
+                        return crate::desktop::save_preferences(&prefs);
                     }
                     "follow-mouse" => {
                         let (value, _) =
@@ -12240,7 +12299,7 @@ fn preferences_action(page: &str, id: &str, action: &str) -> Result<(), String> 
                     }
                     _ => return Ok(()),
                 }
-                return crate::prefs::save(&prefs);
+                return crate::desktop::save_preferences(&prefs);
             }
             if action == "action" && id == "kmag" {
                 return Command::new("kmag")
@@ -12265,11 +12324,11 @@ fn preferences_action(page: &str, id: &str, action: &str) -> Result<(), String> 
                 match id {
                     "text-size" => {
                         prefs.text_size = [14, 16, 18].get(index).copied().unwrap_or(14);
-                        return crate::prefs::save(&prefs);
+                        return crate::desktop::save_preferences(&prefs);
                     }
                     "cursor-size" => {
                         prefs.cursor_size = [24, 32, 48].get(index).copied().unwrap_or(24);
-                        return crate::prefs::save(&prefs);
+                        return crate::desktop::save_preferences(&prefs);
                     }
                     _ => return Ok(()),
                 }
@@ -12744,6 +12803,12 @@ fn getapps_from(
             .unwrap_or(0) as i32,
         tag: "buttons primary".into(),
         ..Row::default()
+    }, Row {
+        kind: "hint".into(),
+        id: "app-source-help".into(),
+        label: "BOS repositories are checked and updated with the system. Flathub has most well-known apps. AUR is shared by the community, so only install what you trust.".into(),
+        tag: "plain".into(),
+        ..Row::default()
     }]);
     if search.searched {
         let mut block = group("Results");
@@ -12810,7 +12875,7 @@ fn getapps_from(
             action: "Recommended apps".into(),
             value: "recommended-apps".into(),
             tag: "open".into(),
-            ..group("Recommended")
+            ..group("")
         };
         recommended.hint = "Popular extras that aren't installed by default.".into();
         for item in optional {
@@ -13813,19 +13878,41 @@ fn keyboard() -> Page {
 
 /// Turns page data into Slint models, moving strings and vectors instead of
 /// cloning them: the whole page is transient, so peak memory is one copy.
+/// Headings are written as sentences, whatever the page data uses.
+fn sentence(title: &str) -> String {
+    let shouted = title.chars().any(char::is_alphabetic) && title == title.to_uppercase();
+    let text = if shouted {
+        title
+            .split(' ')
+            .map(|word| match word {
+                "VPN" | "USB" | "AUR" | "DNS" | "SSH" | "BOS" | "CSS" => word.to_string(),
+                other => other.to_lowercase(),
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    } else {
+        title.to_string()
+    };
+    let mut chars = text.chars();
+    chars.next().map_or_else(String::new, |first| {
+        first.to_uppercase().collect::<String>() + chars.as_str()
+    })
+}
+
 pub fn spec_blocks(blocks: Vec<Block>) -> Vec<crate::SpecBlock> {
     blocks
         .into_iter()
         .map(|block| {
             let title: slint::SharedString =
                 if (block.kind == "group" && !block.preserve_title) || block.kind == "picks" {
-                    block.title.to_uppercase().into()
+                    sentence(&block.title).into()
                 } else {
                     block.title.into()
                 };
             crate::SpecBlock {
                 kind: block.kind.into(),
                 title,
+                advanced: false,
                 literal: block.preserve_title,
                 hint: block.hint.into(),
                 icon: block.icon.into(),
@@ -15038,6 +15125,7 @@ mod action_tests {
             super::timeout_options(470).last().map(String::as_str),
             Some("470 seconds")
         );
+        assert_eq!(super::timeout_label(480), "8 minutes");
     }
 
     #[test]
@@ -15403,7 +15491,7 @@ mod sound_tests {
                 .iter()
                 .map(|block| block.title.to_string())
                 .collect::<Vec<_>>(),
-            vec!["OUTPUT", "INPUT", "APPS"]
+            vec!["Output", "Input", "Apps"]
         );
         assert_eq!(
             page.blocks
@@ -15820,7 +15908,7 @@ mod sound_tests {
                 .iter()
                 .map(|block| block.title.to_string())
                 .collect::<Vec<_>>(),
-            vec!["OUTPUT", "INPUT", "APPS"]
+            vec!["Output", "Input", "Apps"]
         );
     }
 }
@@ -16286,8 +16374,8 @@ mod display_tests {
         assert!(!night.rows[0].checked);
 
         let spec = super::spec_blocks(page.blocks.clone());
-        assert_eq!(spec[0].title, "ARRANGEMENT");
-        assert_eq!(spec[1].title, "NIGHT LIGHT");
+        assert_eq!(spec[0].title, "Arrangement");
+        assert_eq!(spec[1].title, "Night light");
     }
 
     #[test]
@@ -16299,7 +16387,7 @@ mod display_tests {
         assert_eq!(layout[0].available_modes.len(), 2);
         let page = displays_page(&layout, Some("eDP-1"), Pending::default(), false);
         let titles: Vec<&str> = page.blocks.iter().map(|b| b.title.as_str()).collect();
-        assert_eq!(titles, ["Arrangement", "eDP-1", "NIGHT LIGHT"]);
+        assert_eq!(titles, ["Arrangement", "Built-in screen", "NIGHT LIGHT"]);
 
         let arrangement = &page.blocks[0];
         assert_eq!(arrangement.kind, "group");
@@ -16310,7 +16398,7 @@ mod display_tests {
         assert_eq!(stage.stage.len(), 1);
         let panel = &stage.stage[0];
         assert_eq!(panel.name, "eDP-1");
-        assert_eq!(panel.label, "eDP-1");
+        assert_eq!(panel.label, "Built-in screen");
         assert_eq!((panel.x as i32, panel.y as i32), (0, 0));
         assert_eq!(
             (panel.box_width as u32, panel.box_height as u32),
@@ -16331,7 +16419,7 @@ mod display_tests {
 
         let display = &page.blocks[1];
         assert_eq!(display.kind, "group");
-        assert_eq!(display.title, "eDP-1");
+        assert_eq!(display.title, "Built-in screen");
         assert!(display.preserve_title);
         assert_eq!(display.hint, "", "no monitor size subline in Svelte");
         let rows = &display.rows;
@@ -16402,14 +16490,17 @@ mod display_tests {
 
         let spec = super::spec_blocks(page.blocks.clone());
         use slint::Model;
-        assert_eq!(spec[0].title, "ARRANGEMENT");
-        assert_eq!(spec[1].title, "eDP-1", "preserveTitleCase keeps eDP-1");
+        assert_eq!(spec[0].title, "Arrangement");
+        assert_eq!(spec[1].title, "Built-in screen");
         assert!(spec[1].literal);
         let stage = spec[0].rows.row_data(0).expect("stage row");
         assert_eq!(stage.kind, "monitor-stage");
         assert_eq!(stage.stage.row_count(), 1);
-        assert_eq!(stage.stage.row_data(0).expect("stage panel").label, "eDP-1");
-        assert_eq!(spec[2].title, "NIGHT LIGHT");
+        assert_eq!(
+            stage.stage.row_data(0).expect("stage panel").label,
+            "Built-in screen"
+        );
+        assert_eq!(spec[2].title, "Night light");
     }
 
     #[test]
@@ -16417,7 +16508,7 @@ mod display_tests {
         let layout = two_monitors();
         let page = displays_page(&layout, Some("eDP-1"), Pending::default(), false);
         let display = &page.blocks[1];
-        assert_eq!(display.title, "eDP-1");
+        assert_eq!(display.title, "Built-in screen");
         let labels: Vec<&str> = display.rows.iter().map(|r| r.label.as_str()).collect();
         assert_eq!(
             labels,
@@ -16431,12 +16522,12 @@ mod display_tests {
             ]
         );
         assert_eq!(display.rows[0].kind, "seg");
-        assert_eq!(display.rows[0].options, ["eDP-1", "HDMI-A-1"]);
+        assert_eq!(display.rows[0].options, ["Built-in screen", "HDMI 1"]);
         assert_eq!(display.rows[0].selected, 0);
         assert_eq!(display.rows[5].kind, "choice");
         assert_eq!(
             display.rows[5].options,
-            ["Use as a separate display", "Mirror HDMI-A-1"]
+            ["Use as a separate display", "Mirror HDMI 1"]
         );
         assert_eq!(display.rows[5].value, "Use as a separate display");
         assert_eq!(display.rows[5].selected, 0);
@@ -16470,7 +16561,7 @@ mod display_tests {
         assert_eq!(hint_ids, ["arrangement-mirrors-hint", "arrangement-hint"]);
         let stage = &arrangement.rows[0];
         assert_eq!(stage.stage.len(), 1);
-        assert_eq!(stage.stage[0].label, "eDP-1 + HDMI-A-1");
+        assert_eq!(stage.stage[0].label, "Built-in screen + HDMI 1");
         assert!(stage.stage[0].mirrored);
         let source = &page.blocks[1];
         let row = source.rows.last().expect("mirror row");
@@ -16481,11 +16572,11 @@ mod display_tests {
 
         let page = displays_page(&mirrored, Some("HDMI-A-1"), Pending::default(), false);
         let mirror = &page.blocks[1];
-        assert_eq!(mirror.title, "HDMI-A-1");
+        assert_eq!(mirror.title, "HDMI 1");
         let row = mirror.rows.last().expect("mirror row");
         assert_eq!(row.label, "Mirroring");
         assert_eq!(row.hint, "Showing the same picture as eDP-1.");
-        assert_eq!(row.value, "Mirror eDP-1");
+        assert_eq!(row.value, "Mirror Built-in screen");
         assert_eq!(row.selected, 1);
     }
 }
@@ -17204,7 +17295,7 @@ system default destination: Canon-TS6360a\n";
         assert_eq!(opened.blocks.len(), 6);
         let fold = &opened.blocks[4];
         assert_eq!(fold.kind, "foldgroup");
-        assert_eq!(fold.title, "Recommended");
+        assert_eq!(fold.title, "");
         assert_eq!(fold.action, "Recommended apps");
         assert_eq!(fold.value, "recommended-apps");
         assert_eq!(fold.tag, "open");
@@ -17301,7 +17392,7 @@ system default destination: Canon-TS6360a\n";
         });
         let blocks = crate::shortcuts::blocks_from(&root, "", "", &|_| false);
         let titles: Vec<&str> = blocks.iter().map(|block| block.title.as_str()).collect();
-        assert_eq!(titles, vec!["Find a shortcut", "Defaults", "Bindings"]);
+        assert_eq!(titles, vec!["Find a shortcut", "Defaults", "Shortcuts"]);
         let find = &blocks[0].rows;
         assert_eq!(find.len(), 2);
         assert_eq!(find[0].kind, "input");
@@ -17342,8 +17433,8 @@ system default destination: Canon-TS6360a\n";
         assert_eq!(bindings[2].options, ["Super", "/"]);
         assert_eq!(bindings[3].label, "Options");
         assert_eq!(bindings[4].kind, "leftbutton");
-        assert_eq!(bindings[4].label, "Add bind");
-        assert_eq!(bindings[4].action, "Add bind");
+        assert_eq!(bindings[4].label, "Add a shortcut");
+        assert_eq!(bindings[4].action, "Add a shortcut");
 
         // Query and group filters hide non-matching binds and show the
         // svelte empty line inside the group.
@@ -17365,7 +17456,7 @@ system default destination: Canon-TS6360a\n";
             .any(|row| row.kind == "hint" && row.label == "No matching shortcuts."));
         assert!(bindings
             .iter()
-            .any(|row| row.kind == "leftbutton" && row.label == "Add bind"));
+            .any(|row| row.kind == "leftbutton" && row.label == "Add a shortcut"));
 
         // Options disclosure adds the editing rows under the option summary.
         let opened = crate::shortcuts::blocks_from(&root, "", "", &|_| true);
@@ -17429,7 +17520,7 @@ system default destination: Canon-TS6360a\n";
                 "Keyboard layout",
                 "Find a shortcut",
                 "Defaults",
-                "Bindings",
+                "Shortcuts",
                 "fcitx5",
                 "Packages"
             ]
@@ -17476,7 +17567,7 @@ mod link_tests {
         let mut ids = HashSet::new();
         let mut inside = false;
         for line in src.lines() {
-            if line.starts_with("pub fn load(id: &str)") {
+            if line.starts_with("fn load_any(id: &str)") {
                 inside = true;
                 continue;
             }
@@ -17665,8 +17756,8 @@ mod connect_parity_tests {
                 .collect::<Vec<_>>(),
             vec![
                 "NCC",
-                "Places",
                 "Nearby networks",
+                "Places",
                 "VPN",
                 "Advanced network settings"
             ]
@@ -18881,7 +18972,7 @@ mod connect_parity_tests {
         // primary Start button plus Check again.
         let spec = include_str!("../ui/spec.slint");
         assert!(spec.contains("if root.action != \"\" && root.busy-mode != 2: PillButton"));
-        assert!(spec.contains("if root.toggle-visible: Toggle"));
+        assert!(spec.contains("if root.toggle-visible: VerticalLayout"));
         assert!(spec.contains("if block.action != \"\": PillButton"));
         assert!(spec.contains("if block.value != \"\": PillButton"));
         assert!(spec.contains("ghost: root.primary") || spec.contains("primary: block.primary"));
@@ -20213,9 +20304,9 @@ mod sharing_tests {
 
         // Group titles render uppercase via spec_blocks, like Group.svelte CSS.
         let rendered = super::spec_blocks(page.blocks.clone());
-        assert_eq!(rendered[0].title.as_str(), "NEARBY DEVICES");
-        assert_eq!(rendered[1].title.as_str(), "REMOTE LOGIN");
-        assert_eq!(rendered[2].title.as_str(), "THIS COMPUTER");
+        assert_eq!(rendered[0].title.as_str(), "Nearby devices");
+        assert_eq!(rendered[1].title.as_str(), "Remote login");
+        assert_eq!(rendered[2].title.as_str(), "This computer");
     }
 
     #[test]
@@ -20659,6 +20750,28 @@ mod updates_storage_tests {
 #[cfg(test)]
 mod shell_tests {
     use super::*;
+
+    #[test]
+    fn knead_only_shows_what_it_has() {
+        let block = |title: &str, ids: &[&str]| Block {
+            title: title.into(),
+            rows: ids.iter().map(|id| toggle(id, id, "", false)).collect(),
+            ..Block::default()
+        };
+        let mut page = Page::default();
+        page.blocks = vec![
+            block("screen", &["scale:eDP-1", "turn:eDP-1", "vrr:eDP-1"]),
+            block("night", &["night-light"]),
+            block("empty", &[]),
+        ];
+        leave_out_for_knead(&mut page);
+        let left: Vec<_> = page
+            .blocks
+            .iter()
+            .map(|b| (b.title.as_str(), b.rows.len()))
+            .collect();
+        assert_eq!(left, [("screen", 1), ("empty", 0)]);
+    }
 
     #[test]
     fn network_shell_is_the_svelte_scanning_state() {

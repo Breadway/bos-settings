@@ -7,7 +7,14 @@ use serde_json::Value;
 
 fn call(method: &str, argument: Option<&str>) -> Result<Value, String> {
     let mut command = Command::new("busctl");
+    // busctl waits 25s by default, which held up all of Home whenever the
+    // bar did not answer (BSET-190). Writes get longer than reads.
     command.args([
+        if argument.is_some() {
+            "--timeout=5"
+        } else {
+            "--timeout=2"
+        },
         "--user",
         "--json=short",
         "call",

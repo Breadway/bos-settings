@@ -24,24 +24,103 @@ pub struct Palette {
     pub accent: Rgba,
     pub on_accent: Rgba,
     pub red: Rgba,
+    pub amber: Rgba,
+}
+
+const RED: Rgba = Rgba {
+    r: 0xe0,
+    g: 0x73,
+    b: 0x6a,
+};
+const AMBER: Rgba = Rgba {
+    r: 0xe2,
+    g: 0xb9,
+    b: 0x5b,
+};
+
+/// How much things have to stand out from what is behind them.
+const TEXT: f32 = 4.5;
+const SHAPES: f32 = 3.0;
+
+fn brightness(color: Rgba) -> f32 {
+    let part = |v: u8| {
+        let v = f32::from(v) / 255.0;
+        if v <= 0.04 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * part(color.r) + 0.7152 * part(color.g) + 0.0722 * part(color.b)
+}
+
+fn contrast(a: Rgba, b: Rgba) -> f32 {
+    let (a, b) = (brightness(a), brightness(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+/// The colour, moved towards the text colour until it can be seen on all of
+/// what `behind` says it is shown on.
+fn readable(color: Rgba, fg: Rgba, least: f32, behind: impl Fn(Rgba) -> [Rgba; 2]) -> Rgba {
+    (0..=20)
+        .map(|step| mix(color, fg, step as f32 / 20.0))
+        .find(|made| behind(*made).iter().all(|b| contrast(*made, *b) >= least))
+        .unwrap_or(fg)
+}
+
+/// Whatever the wallpaper made of the colours, everything can be read.
+fn adapt(bg: Rgba, surface: Rgba, fg: Rgba, accent: Rgba, on_accent: Option<Rgba>) -> Palette {
+    let accent = readable(accent, fg, SHAPES, |made| [bg, mix(bg, made, 0.16)]);
+    let (dark, light) = (
+        Rgba { r: 4, g: 25, b: 26 },
+        Rgba {
+            r: 255,
+            g: 255,
+            b: 255,
+        },
+    );
+    let best = if contrast(dark, accent) >= contrast(light, accent) {
+        dark
+    } else {
+        light
+    };
+    let on_accent = on_accent.filter(|color| contrast(*color, accent) >= TEXT);
+    let raised = mix(bg, accent, 0.16);
+    Palette {
+        bg,
+        surface,
+        fg,
+        accent,
+        on_accent: on_accent.unwrap_or(best),
+        red: readable(RED, fg, TEXT, |_| [bg, raised]),
+        amber: readable(AMBER, fg, TEXT, |_| [bg, raised]),
+    }
+}
+
+/// Knead's own colours, which follow its wallpaper and can be light.
+fn from_knead(look: &serde_json::Value) -> Option<Palette> {
+    let named = |name: &str| parse_hex(look[name].as_str()?.strip_prefix("rgba(")?);
+    let (bg, fg) = (named("panel_colour")?, named("text_colour")?);
+    Some(adapt(bg, bg, fg, named("active_border")?, None))
 }
 
 pub fn load() -> Option<Palette> {
+    if crate::desktop::is_knead() {
+        let look = crate::desktop::ask(&serde_json::json!({ "request": "settings" }));
+        if let Some(palette) = look.ok().as_ref().and_then(from_knead) {
+            return Some(palette);
+        }
+    }
     let css = runtime_dir()
         .and_then(|dir| std::fs::read_to_string(dir.join("bread/theme.css")).ok())
         .unwrap_or_else(|| DEFAULT_CSS.into());
-    Some(Palette {
-        bg: color(&css, "bg")?,
-        surface: color(&css, "surface").or_else(|| color(&css, "color0"))?,
-        fg: color(&css, "fg").or_else(|| color(&css, "foreground"))?,
-        accent: color(&css, "accent")?,
-        on_accent: color(&css, "on-accent").unwrap_or(Rgba { r: 4, g: 25, b: 26 }),
-        red: color(&css, "red").unwrap_or(Rgba {
-            r: 224,
-            g: 115,
-            b: 106,
-        }),
-    })
+    Some(adapt(
+        color(&css, "bg")?,
+        color(&css, "surface").or_else(|| color(&css, "color0"))?,
+        color(&css, "fg").or_else(|| color(&css, "foreground"))?,
+        color(&css, "accent")?,
+        color(&css, "on-accent"),
+    ))
 }
 
 // Same fresh-install palette as bread-theme when no wallpaper palette exists.
@@ -258,6 +337,47 @@ mod tests {
         let css = "@define-color color4 #624f64;\n@define-color accent #ce9c65;\n@define-color bg #11111b;\n@define-color fg #e9ecef;\n@define-color surface #17191c;\n";
         assert_eq!(color(css, "accent").unwrap().r, 0xce);
         assert_eq!(color(css, "bg").unwrap().b, 0x1b);
+    }
+
+    #[test]
+    fn everything_can_be_read_whatever_the_wallpaper() {
+        let hex = |text| parse_hex(text).unwrap();
+        for (bg, fg) in [
+            ("0c0c0c", "e8e8e8"),
+            ("efe9dc", "201a12"),
+            ("e4edf2", "10181c"),
+        ] {
+            let (bg, fg) = (hex(bg), hex(fg));
+            for n in 0..216u32 {
+                let part = |v: u32| (v % 6 * 51) as u8;
+                let accent = Rgba {
+                    r: part(n),
+                    g: part(n / 6),
+                    b: part(n / 36),
+                };
+                let made = adapt(bg, bg, fg, accent, Some(hex("11111b")));
+                let raised = mix(bg, made.accent, 0.16);
+                assert!(contrast(made.accent, bg) >= SHAPES, "{n}");
+                assert!(contrast(made.on_accent, made.accent) >= 4.0, "{n}");
+                for warning in [made.red, made.amber] {
+                    assert!(contrast(warning, raised) >= TEXT, "{n}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn knead_colours_are_read() {
+        let look = serde_json::json!({
+            "panel_colour": "rgba(efe9dcff)", "text_colour": "rgba(201a12ff)",
+            "active_border": "rgba(8a5a10ff)",
+        });
+        let palette = from_knead(&look).unwrap();
+        assert_eq!(
+            (palette.bg.r, palette.fg.r, palette.accent.r),
+            (0xef, 0x20, 0x8a)
+        );
+        assert!(from_knead(&serde_json::Value::Null).is_none());
     }
 
     #[test]

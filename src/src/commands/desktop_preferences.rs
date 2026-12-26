@@ -155,7 +155,7 @@ mod tests {
                 };
                 let slint_prefs = serde_json::from_value(serde_json::to_value(&prefs)?)?;
                 save_to(&prefs, &svelte).map_err(std::io::Error::other)?;
-                slint_prefs::save_to(&slint_prefs, &slint).map_err(std::io::Error::other)?;
+                slint_prefs::save_to(&slint_prefs, &slint, false).map_err(std::io::Error::other)?;
                 for file in [
                     "hypr/hyprland.lua",
                     "hypr/bos-settings-v2.lua",

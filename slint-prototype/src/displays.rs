@@ -83,6 +83,10 @@ pub fn load() -> Vec<Monitor> {
         };
         return parse_monitors(&value);
     }
+    if crate::desktop::is_knead() {
+        let found = crate::desktop::ask(&serde_json::json!({ "request": "monitors" }));
+        return parse_monitors(&found.unwrap_or_default());
+    }
     let Some(text) = text("hyprctl", &["monitors", "all", "-j"]) else {
         return Vec::new();
     };
@@ -90,6 +94,19 @@ pub fn load() -> Vec<Monitor> {
         return Vec::new();
     };
     parse_monitors(&rows)
+}
+
+/// What people call a screen, instead of the name of its socket.
+pub fn plain_name(output: &str) -> String {
+    let (kind, number) = output.rsplit_once('-').unwrap_or((output, ""));
+    let kind = match kind {
+        "eDP" | "LVDS" | "DSI" => return "Built-in screen".into(),
+        "HDMI-A" | "HDMI-B" => "HDMI",
+        "DP" => "DisplayPort",
+        "DVI-I" | "DVI-D" => "DVI",
+        _ => return output.into(),
+    };
+    format!("{kind} {number}")
 }
 
 /// The enabled outputs, matching Svelte's get_live_monitors: disabled outputs
@@ -450,12 +467,95 @@ pub fn save_monitor_rules(rules: &[MonitorRule]) -> Result<(), String> {
     Ok(())
 }
 
+/// A screen has to be set up before the ones that mirror it.
+fn sources_first(layout: &[Monitor]) -> Vec<&Monitor> {
+    let mut ordered: Vec<&Monitor> = layout.iter().collect();
+    ordered.sort_by_key(|monitor| !monitor.mirror_of.is_empty());
+    ordered
+}
+
+/// Put the layout into the saved rules. Rules for screens that are not here,
+/// and keys this app does not know, stay as they are. A rule for every screen
+/// (`output = ""`) goes first, so that the others win.
+fn merge_rules(
+    mut rules: Vec<serde_json::Map<String, serde_json::Value>>,
+    layout: &[Monitor],
+) -> Vec<serde_json::Map<String, serde_json::Value>> {
+    for monitor in layout {
+        let known = |rule: &serde_json::Map<String, serde_json::Value>| {
+            rule["output"].as_str() == Some(monitor.name.as_str())
+        };
+        let index = rules.iter().position(known).unwrap_or_else(|| {
+            let mut rule = serde_json::Map::new();
+            rule.insert("output".into(), monitor.name.clone().into());
+            rules.push(rule);
+            rules.len() - 1
+        });
+        let rule = &mut rules[index];
+        if monitor.disabled {
+            rule.insert("disabled".into(), true.into());
+            continue;
+        }
+        rule.remove("disabled");
+        rule.insert("mode".into(), current_mode(monitor).into());
+        let position = format!("{}x{}", monitor.x, monitor.y);
+        rule.insert("position".into(), position.into());
+        let scale = format!("{:.2}", monitor.scale);
+        let scale = scale.trim_end_matches('0').trim_end_matches('.');
+        rule.insert("scale".into(), scale.into());
+        rule.insert("transform".into(), monitor.transform.min(7).into());
+        // hyprctl only says on or off, not "only in fullscreen".
+        let saved = rule.get("vrr").and_then(serde_json::Value::as_u64);
+        let vrr = if monitor.vrr > 0 && saved == Some(2) {
+            2
+        } else {
+            monitor.vrr.min(2)
+        };
+        rule.insert("vrr".into(), vrr.into());
+        if monitor.mirror_of.is_empty() {
+            rule.remove("mirror");
+        } else {
+            rule.insert("mirror".into(), monitor.mirror_of.clone().into());
+        }
+    }
+    rules.sort_by_key(|rule| rule["output"] != "");
+    rules
+}
+
+fn save_rules(layout: &[Monitor]) -> Result<(), String> {
+    let path = rules_path();
+    if let Ok(text) = std::fs::read_to_string(&path) {
+        serde_json::from_str::<serde_json::Value>(&text)
+            .map_err(|error| format!("{} has a mistake in it: {error}", path.display()))?;
+    }
+    let root = serde_json::json!({ "monitors": merge_rules(read_rule_objects(), layout) });
+    let text = serde_json::to_string_pretty(&root).map_err(|error| error.to_string())?;
+    crate::config::atomic_write(&path, &text).map_err(|error| error.to_string())
+}
+
+const OVERRIDES: &str = "bos-settings-display-overrides.lua";
+
+/// Use the layout at the next login too.
+fn persist(layout: &[Monitor]) -> Result<(), String> {
+    validate(layout)?;
+    if !crate::desktop::is_knead() {
+        let mut lua = String::from("-- Managed by BOS Settings.\n");
+        for monitor in sources_first(layout).iter().filter(|m| !m.disabled) {
+            lua += &(statement(monitor)? + "\n");
+        }
+        crate::prefs::include_lua(OVERRIDES, &lua)?;
+    }
+    save_rules(layout)
+}
+
 pub fn write_layout(layout: &[Monitor]) -> Result<(), String> {
     refuse_fixture_write()?;
     validate(layout)?;
-    let mut ordered: Vec<&Monitor> = layout.iter().collect();
-    ordered.sort_by_key(|monitor| !monitor.mirror_of.is_empty());
-    for monitor in ordered {
+    if crate::desktop::is_knead() {
+        // Knead uses the file as soon as it is saved.
+        return save_rules(layout);
+    }
+    for monitor in sources_first(layout) {
         let code = statement(monitor)?;
         let out = Command::new("hyprctl")
             .args(["eval", &code])
@@ -548,7 +648,10 @@ pub fn keep(id: u64) -> Result<(), String> {
             if let Some(path) = crate::display_rescue::record_path() {
                 crate::display_rescue::clear_record(&path, id);
             }
-            Ok(())
+            drop(state);
+            persist(&load_live()).map_err(|error| {
+                format!("The layout is in use but could not be saved for next login: {error}")
+            })
         }
         _ => Err("That display change is no longer waiting.".into()),
     }
@@ -616,6 +719,33 @@ mod tests {
             disabled: false,
             available_modes: vec!["1920x1080@60.00".into()],
         }
+    }
+
+    #[test]
+    fn saving_a_layout_keeps_what_it_does_not_know() {
+        let rule = |value: serde_json::Value| value.as_object().cloned().unwrap();
+        let rules = vec![
+            rule(serde_json::json!({ "output": "DP-9", "mode": "800x600@60" })),
+            rule(serde_json::json!({ "output": "eDP-1", "vrr": 2, "bitdepth": 10, "mirror": "x" })),
+            rule(serde_json::json!({ "output": "", "mode": "preferred" })),
+        ];
+        let mut screen = monitor("eDP-1");
+        (screen.scale, screen.vrr) = (1.25, 1);
+        let mut beside = monitor("HDMI-A-1");
+        beside.mirror_of = "eDP-1".into();
+        let made = merge_rules(rules, &[screen, beside]);
+        assert_eq!(made[0]["output"], "");
+        assert_eq!(made[1]["mode"], "800x600@60");
+        assert_eq!(made[2]["scale"], "1.25");
+        assert_eq!(
+            (&made[2]["vrr"], &made[2]["bitdepth"]),
+            (&2.into(), &10.into())
+        );
+        assert!(!made[2].contains_key("mirror"));
+        assert_eq!(
+            (&made[3]["mirror"], &made[3]["scale"]),
+            (&"eDP-1".into(), &"1".into())
+        );
     }
 
     #[test]

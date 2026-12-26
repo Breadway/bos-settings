@@ -84,7 +84,7 @@ fn layouts(root: &Value) -> Vec<String> {
 
 fn groups(root: &Value) -> Vec<(String, String)> {
     if !multi(root) {
-        return vec![("/bindings".into(), "Bindings".into())];
+        return vec![("/bindings".into(), "Shortcuts".into())];
     }
     let mut groups = vec![
         ("/globals".into(), "Media and function keys".into()),
@@ -960,7 +960,7 @@ fn differential_fixtures_cover_flat_and_every_named_list() {
     assert!(multi(&flat) == false);
     assert_eq!(
         groups(&flat),
-        vec![("/bindings".to_string(), "Bindings".to_string())]
+        vec![("/bindings".to_string(), "Shortcuts".to_string())]
     );
     let q = signature(&flat["bindings"][0], "/bindings", 0);
     assert!(combo(&flat, &q, "F2", &["SUPER".into()]).is_none());
@@ -1212,8 +1212,8 @@ pub(crate) fn blocks_from(
         group.rows.push(Row {
             kind: "leftbutton".into(),
             id: format!("shortcut-add:{list}"),
-            label: "Add bind".into(),
-            action: "Add bind".into(),
+            label: "Add a shortcut".into(),
+            action: "Add a shortcut".into(),
             tag: "solid".into(),
             ..Row::default()
         });

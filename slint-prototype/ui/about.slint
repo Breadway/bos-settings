@@ -24,7 +24,7 @@ component InfoRow inherits Rectangle {
                 width: 100%;
                 font-family: Theme.body;
                 color: Theme.fg;
-                font-size: 13.5px;
+                font-size: Theme.text;
                 vertical-alignment: center;
                 horizontal-alignment: left;
                 overflow: elide;
@@ -35,7 +35,7 @@ component InfoRow inherits Rectangle {
             width: parent.width * 0.58;
             font-family: Theme.body;
             color: Theme.muted;
-            font-size: 12px;
+            font-size: Theme.text-small;
             wrap: word-wrap;
             vertical-alignment: center;
             horizontal-alignment: right;
@@ -56,13 +56,13 @@ component CheckRow inherits Rectangle {
                 text: root.check.name;
                 font-family: Theme.body;
                 color: Theme.fg;
-                font-size: 13px;
+                font-size: Theme.text-small;
                 horizontal-stretch: 1;
                 vertical-alignment: center;
             }
             Rectangle {
                 border-radius: 5px;
-                background: root.check.ok ? Theme.accent-soft : #d6b25e24;
+                background: root.check.ok ? Theme.accent-soft : Theme.amber.with-alpha(0.14);
                 height: 18px;
                 horizontal-stretch: 0;
                 HorizontalLayout {
@@ -72,8 +72,8 @@ component CheckRow inherits Rectangle {
                     Text {
                         text: root.check.ok ? "OK" : "Attention";
                         font-family: Theme.body;
-                        color: root.check.ok ? Theme.accent : #d6b25e;
-                        font-size: 10.5px;
+                        color: root.check.ok ? Theme.accent : Theme.amber;
+                        font-size: Theme.text-tiny;
                         vertical-alignment: center;
                     }
                 }
@@ -83,7 +83,7 @@ component CheckRow inherits Rectangle {
             text: root.check.output;
             font-family: "DejaVu Sans Mono";
             color: Theme.muted;
-            font-size: 11.5px;
+            font-size: Theme.text-tiny;
             wrap: word-wrap;
             horizontal-alignment: left;
         }
@@ -110,14 +110,6 @@ export component AboutPage inherits VerticalLayout {
     callback navigate(string);
     spacing: 0px;
     alignment: start;
-    HorizontalLayout {
-        spacing: 6px;
-        alignment: start;
-        Text { text: "System"; font-family: Theme.body; color: Theme.faint; font-size: 12px; }
-        Text { text: "›"; font-family: Theme.body; color: Theme.faint; font-size: 12px; }
-        Text { text: "About"; font-family: Theme.body; color: Theme.muted; font-size: 12px; }
-    }
-    Rectangle { height: 8px; }
     PageTitle { text: "About"; }
     Rectangle { height: 18px; }
 
@@ -156,14 +148,14 @@ export component AboutPage inherits VerticalLayout {
                     text: root.version == "" ? root.os : root.os + " " + root.version;
                     font-family: Theme.body;
                     color: Theme.fg;
-                    font-size: 18px;
+                    font-size: Theme.text-heading;
                     horizontal-alignment: left;
                 }
                 Text {
                     text: root.channel + " channel · " + root.uptime;
                     font-family: Theme.body;
                     color: Theme.muted;
-                    font-size: 13px;
+                    font-size: Theme.text-small;
                     horizontal-alignment: left;
                 }
             }
@@ -173,7 +165,7 @@ export component AboutPage inherits VerticalLayout {
     Rectangle { height: 14px; }
 
     GroupBox {
-        title: "THIS COMPUTER";
+        title: "This computer";
         InfoRow { label: "Processor"; value: root.cpu; first: true; }
         InfoRow { label: "Graphics"; value: root.gpu; }
         InfoRow { label: "Memory"; value: root.memory; }
@@ -193,28 +185,22 @@ export component AboutPage inherits VerticalLayout {
                     horizontal-stretch: 0;
                     alignment: center;
                     // Disclosure triangle, as the shipping <summary> draws it.
-                    if !root.details-open: Path {
-                        width: 7px;
-                        height: 9px;
-                        viewbox-width: 1;
-                        viewbox-height: 1;
-                        commands: "M 0 0 L 1 0.5 L 0 1 Z";
-                        fill: Theme.muted;
+                    if !root.details-open: VectorIcon {
+                        icon-size: 17px;
+                        commands: "M9 6 L15 12 L9 18";
+                        tint: Theme.muted;
                     }
-                    if root.details-open: Path {
-                        width: 9px;
-                        height: 7px;
-                        viewbox-width: 1;
-                        viewbox-height: 1;
-                        commands: "M 0 0 L 1 0 L 0.5 1 Z";
-                        fill: Theme.muted;
+                    if root.details-open: VectorIcon {
+                        icon-size: 17px;
+                        commands: "M6 9 L12 15 L18 9";
+                        tint: Theme.muted;
                     }
                 }
                 Text {
                     text: "Technical details";
                     font-family: Theme.body;
                     color: Theme.muted;
-                    font-size: 13px;
+                    font-size: Theme.text-small;
                     vertical-alignment: center;
                 }
             }
@@ -229,7 +215,7 @@ export component AboutPage inherits VerticalLayout {
     Rectangle { height: 14px; }
 
     GroupBox {
-        title: "HELP";
+        title: "Help";
         SettingRow { label: "Copy system info"; hint: "Paste it into a bug report."; first: true;
             PillButton { text: "Copy"; small: true; clicked => { root.copy-info(); } }
         }
@@ -243,7 +229,7 @@ export component AboutPage inherits VerticalLayout {
             text: root.status;
             font-family: Theme.body;
             color: Theme.muted;
-            font-size: 12.5px;
+            font-size: Theme.text-small;
             wrap: word-wrap;
             horizontal-alignment: left;
         }

@@ -1,6 +1,7 @@
 //! PipeWire sound control through pactl.
 
 use std::io::BufRead;
+use std::os::unix::process::CommandExt;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -23,7 +24,16 @@ where
     }
     let notify = std::sync::Arc::new(notify);
     std::thread::spawn(move || loop {
-        if let Ok(mut child) = Command::new("pactl")
+        let mut subscribe = Command::new("pactl");
+        // SAFETY: prctl is safe to call between fork and exec.
+        unsafe {
+            // Otherwise it outlives the app and keeps a sound connection.
+            subscribe.pre_exec(|| {
+                libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
+                Ok(())
+            });
+        }
+        if let Ok(mut child) = subscribe
             .arg("subscribe")
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())

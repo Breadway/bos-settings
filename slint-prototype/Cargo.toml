@@ -1,7 +1,7 @@
 [package]
 name = "bos-settings-slint"
-version = "0.1.0"
-description = "Slint prototype of bos-settings. Not the shipping app."
+version = "0.11.0"
+description = "System settings app for BOS (Bread Operating System)"
 authors = ["Breadway"]
 edition = "2021"
 publish = false
@@ -11,6 +11,8 @@ anyhow = "1"
 # Token-derived theme previews call the same registry the shipping app
 # links (src/Cargo.toml pins the same tag); the shell module is gtk-free.
 bread-theme = { git = "https://git.breadway.dev/Breadway/bread-ecosystem", tag = "v0.8.2" }
+# Crash reports, as every other bread app sends them.
+bread-utils = { git = "https://git.breadway.dev/Breadway/bread-ecosystem", tag = "v0.8.2", features = ["bread-client"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
 # App icons on Linux are usually SVG; the image crate has no SVG decoder.
 # 0.48 is already in Cargo.lock for Slint's build-time SVG support.
@@ -53,7 +55,9 @@ opt-level = 2
 opt-level = 3
 lto = "fat"
 codegen-units = 1
-strip = true
+# Stripped by the release workflow, once the symbols that breadbug needs to
+# read a crash have been kept.
+debug = "line-tables-only"
 
 [build-dependencies]
 slint-build = "1.18"

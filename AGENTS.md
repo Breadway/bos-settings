@@ -2,13 +2,14 @@
 
 Scope: this file covers *repo hygiene*: branching, remotes, CI, cleanup. It is not project documentation.
 
-This repo is a **Tauri 2 + Svelte 5** settings app, bakery-distributed. It follows the branch/release workflow in `CONTRIBUTING.md`; read and follow it for any git, branch, or release work here (the single-trunk model, `feature/x`/`fix/x` branch naming, how RC tags work, etc). Don't improvise a different workflow. The short version: there is one long-lived branch, `main`; no `dev` or `beta` branch exists. `main` auto-publishes a bakery **dev-track** build on every push. "Beta" and "stable" are both just tags, not branches: push a `vX.Y.Z-rc.N` tag to publish a beta-track build, push a plain `vX.Y.Z` tag to cut the signed stable release. "Freezing" for stabilization means pausing pushes to `main`, not moving a branch.
+This repo is a **Rust + Slint** settings app (`slint-prototype/`), bakery-distributed. It follows the branch/release workflow in `CONTRIBUTING.md`; read and follow it for any git, branch, or release work here (the single-trunk model, `feature/x`/`fix/x` branch naming, how RC tags work, etc). Don't improvise a different workflow. The short version: there is one long-lived branch, `main`; no `dev` or `beta` branch exists. `main` auto-publishes a bakery **dev-track** build on every push. "Beta" and "stable" are both just tags, not branches: push a `vX.Y.Z-rc.N` tag to publish a beta-track build, push a plain `vX.Y.Z` tag to cut the signed stable release. "Freezing" for stabilization means pausing pushes to `main`, not moving a branch.
 
 This is not a GTK4 app. There is no `package.yml` pacman workflow here; bakery is the distribution channel.
 
 ## Layout
 
-- `frontend/`: Svelte 5 + SvelteKit (static adapter) + TypeScript
+- `slint-prototype/`: the app that ships, installed as `bos-settings`.
+- `frontend/`: the earlier app, no longer shipped. Svelte 5 + SvelteKit (static adapter) + TypeScript
 - `src/`: Tauri 2 Rust crate (`bos-settings`). Commands live in `src/src/commands/`.
 - Config edits are non-destructive (`toml_edit` / `bread_utils::tomlcfg`) except for JSON files that have no comments to preserve.
 

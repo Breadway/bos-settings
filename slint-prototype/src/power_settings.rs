@@ -8,8 +8,13 @@ use crate::util;
 
 pub const BATTERY_SLEEP: &str =
     "if ! grep -q '^1$' /sys/class/power_supply/*/online 2>/dev/null; then systemctl suspend; fi";
-const DPMS_OFF: &str = "hyprctl eval \"hl.dispatch(hl.dsp.dpms({ action = 'off' }))\"";
-const DPMS_ON: &str = "hyprctl eval \"hl.dispatch(hl.dsp.dpms({ action = 'on' }))\"";
+/// One file serves both desktops, so whichever is running answers.
+const DPMS_OFF: &str =
+    "knead screen off 2>/dev/null || hyprctl eval \"hl.dispatch(hl.dsp.dpms({ action = 'off' }))\"";
+const DPMS_ON: &str =
+    "knead screen on 2>/dev/null || hyprctl eval \"hl.dispatch(hl.dsp.dpms({ action = 'on' }))\"";
+const HYPR_OFF: &str = "hyprctl eval \"hl.dispatch(hl.dsp.dpms({ action = 'off' }))\"";
+const HYPR_ON: &str = "hyprctl eval \"hl.dispatch(hl.dsp.dpms({ action = 'on' }))\"";
 const DIM: &str = "brightnessctl -c backlight -s set 10%";
 const UNDIM: &str = "brightnessctl -c backlight -r";
 const LEGACY_DIM: &str = "brightnessctl -s set 10%";
@@ -61,8 +66,12 @@ fn power_button_lua() -> PathBuf {
 
 fn migrate(text: &str) -> String {
     let text = text
-        .replace("hyprctl dispatch dpms off", DPMS_OFF)
-        .replace("hyprctl dispatch dpms on", DPMS_ON)
+        .replace("knead screen off 2>/dev/null || ", "")
+        .replace("knead screen on 2>/dev/null || ", "")
+        .replace("hyprctl dispatch dpms off", HYPR_OFF)
+        .replace("hyprctl dispatch dpms on", HYPR_ON)
+        .replace(HYPR_OFF, DPMS_OFF)
+        .replace(HYPR_ON, DPMS_ON)
         .replace(LEGACY_DIM, DIM)
         .replace(LEGACY_UNDIM, UNDIM);
     let lock = regex::Regex::new(
@@ -630,6 +639,8 @@ mod tests {
         let rendered = render_idle(text, &Settings::default());
         assert!(rendered.contains("hl.dsp.dpms"));
         assert!(!rendered.contains("dispatch dpms"));
+        assert_eq!(migrate(&rendered), rendered, "only once");
+        assert_eq!(rendered.matches("knead screen off").count(), 1);
     }
 
     #[test]

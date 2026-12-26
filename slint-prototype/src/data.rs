@@ -142,7 +142,7 @@ pub fn load_home_fast() -> Home {
     let power = load_power();
     let (storage, storage_note) = storage();
     let night = crate::nightlight::load();
-    let night_installed = command_exists("hyprsunset");
+    let night_installed = !crate::desktop::is_knead() && command_exists("hyprsunset");
     let dnd = notification_state();
     let automatic_power = automatic_power();
     let modes = power_modes();
@@ -182,6 +182,8 @@ pub fn load_home_fast() -> Home {
         } else {
             "Off"
         }
+    } else if crate::desktop::is_knead() {
+        "Not in Knead yet"
     } else {
         "Not installed"
     };
@@ -294,6 +296,7 @@ pub fn load_home_fast() -> Home {
 /// The slow half of Home: the package update check (pacman plus the
 /// bakery dry run) and the cache sizes, in parallel: the two
 /// `du` scans do not wait for the bakery dry run.
+#[derive(Clone)]
 pub struct HomeSlow {
     pub cache_bytes: Option<u64>,
     pub update_count: usize,
@@ -320,28 +323,34 @@ pub fn load_home_slow() -> HomeSlow {
     }
 }
 
-/// The full Home load used by tile refreshes: the slow phase (update
-/// check and cache scans) runs beside the fast phase instead of after
-/// it, then merges in. The phases touch disjoint fields, so the result
-/// is the same as running them in sequence, minus the fast phase's
-/// duration on the critical path.
-pub fn load_home() -> Home {
-    let (mut home, slow) = std::thread::scope(|scope| {
-        let slow = scope.spawn(load_home_slow);
-        let home = load_home_fast();
-        let slow = slow.join().unwrap_or(HomeSlow {
-            cache_bytes: None,
-            update_count: 0,
-            update_error: true,
-            note: Some("Updates: update check failed.".into()),
-        });
-        (home, slow)
-    });
-    home.cache_bytes = slow.cache_bytes;
-    home.update_count = slow.update_count;
-    home.update_error = slow.update_error;
-    home.update_note = slow.note;
-    home
+impl Home {
+    /// Merge in the slow half. The two phases touch disjoint fields.
+    pub fn merge_slow(&mut self, slow: HomeSlow) {
+        self.cache_bytes = slow.cache_bytes;
+        self.update_count = slow.update_count;
+        self.update_error = slow.update_error;
+        self.update_note = slow.note;
+    }
+}
+
+/// Single-setting reads for the Home tiles, so a click does not wait for
+/// the update check before it toggles.
+pub fn wifi_on() -> bool {
+    wifi().on
+}
+
+pub fn bluetooth_on() -> bool {
+    matches!(bluetooth().status, BtStatus::On)
+}
+
+pub fn airplane_on() -> bool {
+    airplane_state().1
+}
+
+/// Whether power mode is automatic, the current mode, and the choices.
+pub fn power_choice() -> (bool, String, Vec<String>) {
+    let modes = power_modes();
+    (automatic_power(), modes.current, modes.profiles)
 }
 
 /// The six quick tiles in their pre-data state, matching Home.svelte's
@@ -1502,10 +1511,29 @@ fn settings_path() -> PathBuf {
 }
 
 pub fn load_appearance() -> Appearance {
-    std::fs::read_to_string(settings_path())
+    let mut all: serde_json::Value = std::fs::read_to_string(settings_path())
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+        .unwrap_or_else(|| serde_json::json!({}));
+    if crate::desktop::is_knead() {
+        // What is in use, which can come from the wallpaper instead.
+        let look = crate::desktop::ask(&serde_json::json!({ "request": "settings" }));
+        if let Ok(look) = look {
+            use_look(&mut all, &look);
+        }
+    }
+    serde_json::from_value(all).unwrap_or_default()
+}
+
+/// Knead counts in fractions, and this app in whole numbers.
+fn use_look(all: &mut serde_json::Value, look: &serde_json::Value) {
+    let (Some(all), Some(look)) = (all.as_object_mut(), look.as_object()) else {
+        return;
+    };
+    for (key, value) in look {
+        let whole = value.as_f64().map(|n| (n.round() as i64).into());
+        all.insert(key.clone(), whole.unwrap_or_else(|| value.clone()));
+    }
 }
 
 /// Merge the keys this page owns into the existing JSON object and reload
@@ -1537,16 +1565,31 @@ pub fn save_appearance(appearance: &Appearance) -> Result<(), String> {
     let tmp = path.with_extension("json.tmp");
     std::fs::write(&tmp, json).map_err(|e| e.to_string())?;
     std::fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
-    match Command::new("hyprctl").arg("reload").status() {
-        Ok(status) if status.success() => Ok(()),
-        Ok(_) => Err("Saved, but Hyprland refused the reload.".into()),
-        Err(_) => Err("Saved. hyprctl is not available here, so nothing was reloaded.".into()),
+    if crate::desktop::is_knead() {
+        // Colours picked from the wallpaper are kept there, and would win.
+        let values = values.as_object().cloned().unwrap_or_default();
+        crate::desktop::save_look(&values, true)?;
     }
+    crate::desktop::reload()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_look_in_use_wins_over_the_file() {
+        let mut all = serde_json::json!({ "active_border": "rgba(88c0d0ff)", "layout": "master" });
+        let look = serde_json::json!({
+            "active_border": "rgba(e7b86aff)", "gaps_in": 4.0, "blur_enabled": false,
+            "spring": { "damping": 20.0 },
+        });
+        use_look(&mut all, &look);
+        let made: Appearance = serde_json::from_value(all).unwrap();
+        assert_eq!(made.active_border, "rgba(e7b86aff)");
+        assert_eq!((made.gaps_in, made.blur_enabled), (4, false));
+        assert_eq!(made.layout, "master");
+    }
 
     #[test]
     fn appearance_round_trips_only_its_own_keys() {
@@ -1645,31 +1688,19 @@ pub fn load_extra() -> Extra {
 }
 
 pub fn live_monitors() -> Vec<MonitorInfo> {
-    let Ok(out) = Command::new("hyprctl").args(["monitors", "-j"]).output() else {
-        return Vec::new();
-    };
-    let Ok(value) = serde_json::from_slice::<serde_json::Value>(&out.stdout) else {
-        return Vec::new();
-    };
-    value
-        .as_array()
-        .map(|rows| {
-            rows.iter()
-                .filter_map(|row| {
-                    let name = row.get("name")?.as_str()?.to_string();
-                    let width = row.get("width").and_then(|v| v.as_i64()).unwrap_or(0);
-                    let height = row.get("height").and_then(|v| v.as_i64()).unwrap_or(0);
-                    Some(MonitorInfo {
-                        name,
-                        mode: format!("{width}x{height}"),
-                    })
-                })
-                .collect()
+    crate::displays::load_live()
+        .into_iter()
+        .map(|monitor| MonitorInfo {
+            mode: format!("{}x{}", monitor.width, monitor.height),
+            name: monitor.name,
         })
-        .unwrap_or_default()
+        .collect()
 }
 
 pub fn wallpapers_by_output() -> Vec<(String, String)> {
+    if crate::desktop::is_knead() {
+        return Vec::new();
+    }
     let path = config_dir().join("breadpaper/current.json");
     let Ok(text) = std::fs::read_to_string(path) else {
         return Vec::new();
@@ -1740,6 +1771,10 @@ pub fn set_theme(id: &str) -> Result<(), String> {
 }
 
 pub fn restart_shell() -> Result<(), String> {
+    if crate::desktop::is_knead() {
+        // Its bar is its own, and starting breadbar would show two.
+        return Ok(());
+    }
     use std::process::{Command, Stdio};
     for app in ["breadbar", "breadbox"] {
         let _ = Command::new("pkill").args(["-x", app]).status();
@@ -1761,12 +1796,17 @@ pub fn restart_shell() -> Result<(), String> {
 }
 
 pub fn current_wallpaper() -> (Option<String>, String) {
-    let out = Command::new("breadpaper").arg("get").output();
-    let path = out
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .filter(|s| !s.is_empty());
+    let path = if crate::desktop::is_knead() {
+        let look = crate::desktop::ask(&serde_json::json!({ "request": "settings" }));
+        look.ok()
+            .and_then(|look| look["wallpaper"].as_str().map(str::to_string))
+    } else {
+        let out = Command::new("breadpaper").arg("get").output();
+        out.ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+    }
+    .filter(|s| !s.is_empty());
     let name = path
         .as_deref()
         .and_then(|p| p.rsplit('/').next())
@@ -1817,6 +1857,13 @@ fn library(dir: &PathBuf) -> Vec<LibItem> {
 }
 
 pub fn set_wallpaper(path: &str) -> Result<(), String> {
+    if crate::desktop::is_knead() {
+        // The shell picks the colours to go with it.
+        let mut look = serde_json::Map::new();
+        look.insert("wallpaper".into(), path.into());
+        look.insert("recolour".into(), true.into());
+        return crate::desktop::save_look(&look, false);
+    }
     let status = Command::new("breadpaper")
         .args(["set", path])
         .status()
@@ -1867,7 +1914,7 @@ pub fn save_text(size: i64, font: &str) -> Result<(), String> {
     let mut prefs = crate::prefs::load();
     prefs.text_size = size as u32;
     prefs.font_family = font.to_string();
-    crate::prefs::save(&prefs)
+    crate::desktop::save_preferences(&prefs)
 }
 
 fn set_ini_key(text: &str, key: &str, value: &str) -> String {
