@@ -922,6 +922,13 @@ fn main() -> anyhow::Result<()> {
         }
     });
 
+    let answer_weak = window.as_weak();
+    window.on_display_answer(move |keep| {
+        if let Some(window) = answer_weak.upgrade() {
+            answer_display(&window, keep);
+        }
+    });
+
     // ---- Settings search palette (BSET-137) ---------------------------
     let search_weak = window.as_weak();
     window.on_search_requested(move || {
@@ -1499,32 +1506,73 @@ fn apply_page(window: &AppWindow, page: pagedata::Page) {
     }
     window.set_page_advanced(blocks.iter().any(|b| b.advanced));
     window.set_page_blocks(slint::ModelRc::new(slint::VecModel::from(blocks)));
-    if open == "displays" {
-        count_down(window);
-    }
+    ask_to_keep(window);
 }
 
-/// While a display change waits to be kept, show the seconds that are left,
-/// and then what the screens went back to.
-fn count_down(window: &AppWindow) {
-    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
-    static WAITING: AtomicBool = AtomicBool::new(false);
-    static NEWEST: AtomicU64 = AtomicU64::new(0);
-    let newest = NEWEST.fetch_add(1, SeqCst) + 1;
-    let waiting = displays::status().id != 0;
-    if !WAITING.swap(waiting, SeqCst) && !waiting {
+/// While a display change waits to be kept, ask about it above every page, with
+/// the seconds that are left. Then show what the screens went back to.
+fn ask_to_keep(window: &AppWindow) {
+    thread_local! {
+        static EACH_SECOND: slint::Timer = slint::Timer::default();
+    }
+    let left = displays::status().seconds_left as i32;
+    if left == window.get_display_left() {
         return;
     }
+    if window.get_display_left() == 0 {
+        window.set_search_open(false);
+        window.set_display_total(left);
+        window.invoke_display_asked();
+    }
+    window.set_display_left(left);
+    if left == 0 {
+        EACH_SECOND.with(slint::Timer::stop);
+        window.invoke_display_answered();
+        return reload_displays(window, None);
+    }
     let weak = window.as_weak();
-    std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_secs(1));
-        if NEWEST.load(SeqCst) != newest {
+    EACH_SECOND.with(|timer| {
+        if timer.running() {
             return;
         }
-        let data = pagedata::load("displays");
+        let every = std::time::Duration::from_millis(250);
+        timer.start(slint::TimerMode::Repeated, every, move || {
+            if let Some(window) = weak.upgrade() {
+                ask_to_keep(&window);
+            }
+        });
+    });
+}
+
+fn reload_displays(window: &AppWindow, trouble: Option<String>) {
+    let weak = window.as_weak();
+    std::thread::spawn(move || {
+        let mut data = pagedata::load("displays");
+        if let Some(trouble) = trouble {
+            data.status = trouble;
+        }
         let _ = weak.upgrade_in_event_loop(move |window| {
-            if window.get_page() == "displays" && NEWEST.load(SeqCst) == newest {
+            if window.get_page() == "displays" {
                 apply_page(&window, data);
+            }
+        });
+    });
+}
+
+fn answer_display(window: &AppWindow, keep: bool) {
+    let id = displays::status().id;
+    let weak = window.as_weak();
+    // Changing screens takes a moment, and must not hold up the window.
+    std::thread::spawn(move || {
+        let done = if keep {
+            displays::keep(id)
+        } else {
+            displays::revert(id)
+        };
+        let _ = weak.upgrade_in_event_loop(move |window| {
+            ask_to_keep(&window);
+            if let Err(trouble) = done {
+                reload_displays(&window, Some(trouble));
             }
         });
     });

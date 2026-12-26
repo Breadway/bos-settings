@@ -26,6 +26,12 @@ export component AppWindow inherits Window {
     icon: @image-url("../../src/icons/128x128.png");
     in-out property <string> page: "home";
     in-out property <bool> knead;
+    // Seconds left to keep a display change. Zero when there is none.
+    in-out property <int> display-left;
+    in-out property <int> display-total: 15;
+    callback display-answer(bool);
+    public function display-asked() { ask.keep = false; ask.by-key = false; ask.focus(); }
+    public function display-answered() { app-keys.focus(); }
     in-out property <string> page-status: "";
     in-out property <bool> page-status-good;
     in-out property <string> page-source;
@@ -678,6 +684,95 @@ export component AppWindow inherits Window {
                 font-family: Theme.body;
                 font-size: 11.5px;
                 color: Theme.muted;
+            }
+        }
+    }
+
+    // A display change goes back by itself unless it is kept. It is asked here,
+    // above every page, because the page may be hard to use by now.
+    Rectangle {
+        visible: root.display-left > 0;
+        width: root.width;
+        height: root.height;
+        background: #000000a0;
+        TouchArea { scroll-event(event) => { return EventResult.accept; } }
+        Rectangle {
+            width: min(460px, root.width - 48px);
+            height: question.preferred-height;
+            background: Theme.surface;
+            border-width: 1px;
+            border-color: Theme.line;
+            border-radius: Theme.radius;
+            clip: true;
+            accessible-role: groupbox;
+            accessible-label: "Keep these display settings?";
+            ask := FocusScope {
+                // Enter goes back unless Keep was chosen, in case nothing can
+                // be read any more.
+                property <bool> keep;
+                property <bool> by-key;
+                key-pressed(event) => {
+                    if (event.text == Key.Escape) {
+                        root.display-answer(false);
+                    } else if (event.text == Key.Return || event.text == Key.Space) {
+                        root.display-answer(self.keep);
+                    } else if (event.text == Key.Tab || event.text == Key.Backtab
+                        || event.text == Key.LeftArrow || event.text == Key.RightArrow) {
+                        self.keep = self.by-key ? !self.keep : true;
+                        self.by-key = true;
+                    }
+                    return accept;
+                }
+            }
+            question := VerticalLayout {
+                padding: 26px;
+                spacing: 10px;
+                Text {
+                    text: "Keep these display settings?";
+                    color: Theme.fg;
+                    font-size: Theme.text-heading;
+                    font-weight: 500;
+                    wrap: word-wrap;
+                }
+                Text {
+                    text: "Going back in " + root.display-left + (root.display-left == 1 ? " second" : " seconds") + " if you do nothing.";
+                    color: Theme.muted;
+                    font-size: Theme.text;
+                    wrap: word-wrap;
+                }
+                Rectangle { height: 4px; }
+                track := Rectangle {
+                    height: 6px;
+                    border-radius: 3px;
+                    background: Theme.surface-2;
+                    Rectangle {
+                        x: 0px;
+                        width: parent.width * max(0, root.display-left - 1) / max(1, root.display-total - 1);
+                        border-radius: 3px;
+                        background: Theme.accent;
+                        animate width { duration: 1s; }
+                    }
+                }
+                Rectangle { height: 8px; }
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 10px;
+                    for name[index] in ["Go back", "Keep changes"]: Rectangle {
+                        width: choice.preferred-width + 8px;
+                        height: choice.height + 8px;
+                        border-radius: Theme.radius-sm + 4px;
+                        border-width: ask.by-key && ask.keep == (index == 1) ? 2px : 0px;
+                        border-color: Theme.accent.mix(#ffffff, 0.7);
+                        choice := PillButton {
+                            x: 4px;
+                            y: 4px;
+                            width: self.preferred-width;
+                            text: name;
+                            primary: index == 1;
+                            clicked => { root.display-answer(index == 1); }
+                        }
+                    }
+                }
             }
         }
     }
