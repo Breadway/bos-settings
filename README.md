@@ -6,14 +6,21 @@ Distributed via `bakery`. There is one long-lived branch, `main`; see `CONTRIBUT
 
 ## Building
 
-The app lives in `slint-prototype/`. Releases install its `bos-settings-slint` binary as `bos-settings`.
-
 ```bash
-cargo build --release --locked --manifest-path slint-prototype/Cargo.toml
+cargo build --release --locked
+target/release/bos-settings
 ```
 
-`frontend/` and `src/` hold the earlier Tauri and Svelte app. It is no longer shipped, and stays until the new one has been stable for a release, because the checks in `scripts/` still compare the two.
+`--page updates` opens a page. `--screenshot updates --output updates.png` saves
+a picture of one, with `--width` and `--height` if needed.
+
+- `src/`: what each page shows and does. `pagedata.rs` builds the pages, and
+  `desktop.rs` knows whether Hyprland or Knead is running
+- `ui/`: how it looks, in Slint
+- `scripts/gen-icons.py`: makes `src/icons.rs` from the Lucide icons
+
+The Tauri and Svelte app that came before is in the history, up to `v0.10.0`.
 
 ## Packaging / releasing
 
-Bump the `slint-prototype/Cargo.toml` version, then follow `CONTRIBUTING.md`: work lands on `main` via `feature/` / `fix/` branches (every push to `main` publishes a bakery **dev** build). Tag `vX.Y.Z-rc.N` for beta, `vX.Y.Z` for the signed stable release. Do not push to a `dev` branch; there isn't one.
+Bump the version in `Cargo.toml`, then follow `CONTRIBUTING.md`: work lands on `main` via `feature/` / `fix/` branches (every push to `main` publishes a bakery **dev** build). Tag `vX.Y.Z-rc.N` for beta, `vX.Y.Z` for the signed stable release. Do not push to a `dev` branch; there isn't one.

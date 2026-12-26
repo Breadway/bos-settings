@@ -32,8 +32,7 @@ just **tags** on `main`, not branches that need to be kept in sync:
    auto-publishes a dev build; install it with `bakery track set dev` and
    `bakery update --all`, then fix anything broken with another push.
 2. When you want to stabilize before a real release, tag a release
-   candidate: `git tag vX.Y.Z-rc.1 && git push origin vX.Y.Z-rc.1` (push to
-   both remotes). That tag alone triggers a beta-track build:
+   candidate: `git tag vX.Y.Z-rc.1 && git push origin vX.Y.Z-rc.1`. That tag alone triggers a beta-track build:
    "freezing" is just pausing pushes to `main` while you test it, not a
    branch operation. Cut `-rc.2`, `-rc.3`, etc. for further fixes.
 3. Once an RC has gone without issues, tag the real release:
@@ -62,28 +61,19 @@ release it's a candidate for).
 
 ## Local development
 
-`bos-settings` is a Tauri app: the Svelte frontend lives in `frontend/`,
-the Tauri crate (its `Cargo.toml`, `tauri.conf.json` and build script)
-lives in `src/`, and the Rust sources live in `src/src/`. Paths look
-doubled only when the checkout root itself is conventionally named
-`src`. The frontend must be built before the Rust build;
-`tauri.conf.json`'s `beforeBuildCommand` hook only fires under
-`cargo tauri build`, not plain `cargo build`, so CI runs it explicitly:
+`bos-settings` is one Rust crate at the top of this repo, with its interface in
+`ui/`:
 
 ```sh
-cd frontend && npm ci && npm run build
-cd ../src && cargo build --release --locked
-cargo test --release --locked
+cargo build --locked
+cargo test --locked
 ```
 
-Cargo.toml (`src/Cargo.toml`) pins every `git.breadway.dev` dependency
-(bread-theme, bread-utils) to a release tag; the commands above build
-against exactly those tagged versions, same as a stable/beta release
-would. To instead build against those dependencies' own `main` (what
-`dev-release.yml` and `check.yml` do, and what you need to exercise a
-cross-repo change before either side is tagged), run bread-ecosystem's
-shared script from the crate dir (`src`, where the commands above leave
-you):
+`Cargo.toml` pins every `git.breadway.dev` dependency (bread-theme, bread-utils)
+to a release tag; the commands above build against exactly those tagged
+versions, same as a stable or beta release would. To instead build against those
+dependencies' own `main`, as the dev track and the checks do, run
+bread-ecosystem's shared script here:
 
 ```sh
 /path/to/bread-ecosystem/scripts/dev-deps.sh --root .
@@ -101,21 +91,22 @@ you're done. See bread-ecosystem's `docs/release-channels.md`
 
 - `check.yml`: triggered on push to `feature/**`/`fix/**`/`main`. Lints
   git.breadway.dev dependency pins, then builds/clippies/tests in the same
-  dev mode as `dev-release.yml` (see above), so a PR that needs a
+  dev mode as `dev-release-build.yml` (see above), so a PR that needs a
   just-merged, not-yet-tagged dependency change still passes.
-- `dev-release.yml`: triggered on push to `main`. Also dev mode: resolves
+- `dev-release-build.yml`: triggered on push to `main`. Also dev mode: resolves
   dependencies to their own `main` before building, unlike the two tracks
   below.
-- `rc-release.yml`: triggered on any `vX.Y.Z-rc.N` tag push. Builds
+- `rc-release-build.yml`: triggered on any `vX.Y.Z-rc.N` tag push. Builds
   against the tagged Cargo.toml pins with `--locked`; no dependency
   patching.
-- `release.yml`: triggered on any other `v*` tag push, cuts the actual
-  stable release. Same `--locked`, tag-pinned build as `rc-release.yml`.
+- `release-build.yml`: triggered on any other `v*` tag push, cuts the actual
+  stable release. Same `--locked`, tag-pinned build as `rc-release-build.yml`.
 
-All CI runs on a self-hosted runner. See
+All CI runs on GitHub. A service on hestia then publishes the builds to
+dl.breadway.dev and signs them. See
 [bread-ecosystem's docs/release-channels.md](https://git.breadway.dev/Breadway/bread-ecosystem/src/branch/main/docs/release-channels.md)
 for the full policy, including how a new product gets wired onto these tracks.
 
 ## Questions
 
-Open an issue on this repo's Forgejo tracker.
+Open an issue on GitHub.

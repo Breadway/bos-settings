@@ -1,0 +1,63 @@
+[package]
+name = "bos-settings"
+version = "0.11.0"
+description = "System settings app for BOS (Bread Operating System)"
+authors = ["Breadway"]
+edition = "2021"
+publish = false
+
+[dependencies]
+anyhow = "1"
+# Token-derived theme previews call the same registry the shipping app
+# links (src/Cargo.toml pins the same tag); the shell module is gtk-free.
+bread-theme = { git = "https://git.breadway.dev/Breadway/bread-ecosystem", tag = "v0.8.2" }
+# Crash reports, as every other bread app sends them.
+bread-utils = { git = "https://git.breadway.dev/Breadway/bread-ecosystem", tag = "v0.8.2", features = ["bread-client"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
+# App icons on Linux are usually SVG; the image crate has no SVG decoder.
+# 0.48 is already in Cargo.lock for Slint's build-time SVG support.
+resvg = { version = "0.48", default-features = false, features = ["text", "raster-images", "svgz"] }
+toml = "0.8"
+toml_edit = "0.25"
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# `accessibility` is one of Slint's default features; taking default-features
+# off dropped the a11y tree, so screen readers had nothing to read even though
+# this app installs and enables Orca.
+slint = { version = "1.18", default-features = false, features = [
+    "accessibility",
+    "compat-1-2",
+    "std",
+    "backend-winit",
+    # femtovg (GL) is the default when compiled in, with the software
+    # renderer kept as the winit backend's automatic fallback when GL
+    # context creation fails (and selectable via SLINT_BACKEND).
+    "renderer-femtovg",
+    "renderer-software",
+] }
+# Only for inotify in theme::watch_changes; already in Cargo.lock as a
+# transitive dependency, so declaring it adds no new binary code. (The
+# previously declared tokio dependency was unused and has been removed.)
+libc = "0.2"
+
+# Wallpaper thumbnails decode in the prototype; image decoding in an
+# unoptimised debug build takes seconds per 4K file.
+[profile.dev.package."*"]
+opt-level = 2
+
+# A shipped settings binary is one-shot: pay the build time for a smaller,
+# faster executable instead of the default fat debug-info release.
+# panic stays "unwind": data.rs joins worker threads with unwrap_or
+# fallbacks (updates/cache checks), which only work when a panicking
+# thread unwinds instead of aborting the process.
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+# Stripped by the release workflow, once the symbols that breadbug needs to
+# read a crash have been kept.
+debug = "line-tables-only"
+
+[build-dependencies]
+slint-build = "1.18"
