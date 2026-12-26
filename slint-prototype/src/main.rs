@@ -746,7 +746,7 @@ fn main() -> anyhow::Result<()> {
         state: std::sync::Arc::new(PageState {
             loaded: std::sync::Arc::new(std::sync::Mutex::new(String::new())),
             shown: std::sync::Arc::new(std::sync::Mutex::new(String::new())),
-            busy: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            busy: std::sync::Arc::new(std::sync::Mutex::new(String::new())),
             pending_focus: pending_focus.clone(),
             last_page: last_page.clone(),
         }),
@@ -754,6 +754,7 @@ fn main() -> anyhow::Result<()> {
         update_revision: std::cell::Cell::new(0),
         progress_timer: slint::Timer::default(),
         progress_running: std::cell::Cell::new(false),
+        patience: slint::Timer::default(),
     });
     {
         let loader = loader.clone();
@@ -922,6 +923,13 @@ fn main() -> anyhow::Result<()> {
         }
     });
 
+    let answer_weak = window.as_weak();
+    window.on_display_answer(move |keep| {
+        if let Some(window) = answer_weak.upgrade() {
+            answer_display(&window, keep);
+        }
+    });
+
     // ---- Settings search palette (BSET-137) ---------------------------
     let search_weak = window.as_weak();
     window.on_search_requested(move || {
@@ -984,7 +992,6 @@ fn main() -> anyhow::Result<()> {
             return;
         }
         *choose_pending.lock().unwrap() = Some((target_page.clone(), target_label));
-        window.set_page_scroll(0.0);
         window.set_page(target_page.into());
     });
 
@@ -1021,7 +1028,8 @@ struct PageState {
     /// the page already showing, like Sound after a volume change, keeps
     /// its mounted data instead of flashing the shell.
     shown: std::sync::Arc<std::sync::Mutex<String>>,
-    busy: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// Page that is being loaded, or nothing.
+    busy: std::sync::Arc<std::sync::Mutex<String>>,
     pending_focus: std::sync::Arc<std::sync::Mutex<Option<(String, String)>>>,
     last_page: std::sync::Arc<std::sync::Mutex<Option<(String, pagedata::Page)>>>,
 }
@@ -1036,6 +1044,8 @@ struct PageLoader {
     update_revision: std::cell::Cell<u64>,
     progress_timer: slint::Timer,
     progress_running: std::cell::Cell<bool>,
+    /// Until a slow page says that it is loading.
+    patience: slint::Timer,
 }
 
 impl PageLoader {
@@ -1046,30 +1056,35 @@ impl PageLoader {
         let page = window.get_page().to_string();
         self.progress_tick(&window, &page);
         let state = &self.state;
-        if state.busy.load(std::sync::atomic::Ordering::SeqCst) {
-            return;
-        }
         if page == *state.loaded.lock().unwrap() {
+            show(&window, &page);
             return;
         }
         if page == "home" || page == "appearance" || page == "about" {
             leave_page(&window);
+            show(&window, &page);
             *state.loaded.lock().unwrap() = page.clone();
             *state.shown.lock().unwrap() = page.clone();
             return;
         }
-        state.busy.store(true, std::sync::atomic::Ordering::SeqCst);
-        // Mount the new page's shell (its real header plus the shipping
-        // pre-data blocks) before the worker starts, so the pane shows its
-        // loading state instead of going blank for the seconds a scan, an
-        // update check or a du sweep takes. The scroll reset already
-        // happened in the changed-page handler when the selection moved,
-        // and the search focus settle still runs after the real load.
+        if page == *state.busy.lock().unwrap() {
+            return;
+        }
+        *state.busy.lock().unwrap() = page.clone();
+        // Most pages load too quickly to notice, and the last one stays until
+        // then. Only a slow one shows that it is loading.
         if page != *state.shown.lock().unwrap() {
             leave_page(&window);
-        }
-        if page != *state.shown.lock().unwrap() && !window.get_update_busy() {
-            apply_page(&window, pagedata::shell(&page));
+            let (weak, waiting) = (self.weak.clone(), page.clone());
+            let wait = std::time::Duration::from_millis(250);
+            self.patience
+                .start(slint::TimerMode::SingleShot, wait, move || {
+                    let Some(window) = weak.upgrade() else { return };
+                    let late = window.get_page() == waiting && window.get_shown_page() != waiting;
+                    if late && !window.get_update_busy() {
+                        apply_page(&window, pagedata::shell(&waiting));
+                    }
+                });
         }
         let state = self.state.clone();
         let weak = self.weak.clone();
@@ -1077,9 +1092,12 @@ impl PageLoader {
             let data = pagedata::load(&page);
             let _ = slint::invoke_from_event_loop(move || {
                 let Some(window) = weak.upgrade() else {
-                    state.busy.store(false, std::sync::atomic::Ordering::SeqCst);
                     return;
                 };
+                // Another page may have been opened, and be loading by now.
+                if *state.busy.lock().unwrap() == page {
+                    state.busy.lock().unwrap().clear();
+                }
                 if window.get_page().as_str() == page.as_str() {
                     let focus_target = take_pending_focus(&state.pending_focus, &page);
                     let focus = focus_target
@@ -1096,10 +1114,9 @@ impl PageLoader {
                     if focus_target.is_some() {
                         settle_page_focus(&window, focus);
                     }
+                    *state.loaded.lock().unwrap() = page.clone();
                     parity_marker(&page);
                 }
-                *state.loaded.lock().unwrap() = page.clone();
-                state.busy.store(false, std::sync::atomic::Ordering::SeqCst);
                 if window.get_page().as_str() == "sound" && crate::sound::take_changed() {
                     *state.loaded.lock().unwrap() = String::new();
                 }
@@ -1123,7 +1140,7 @@ impl PageLoader {
             let _ = crate::sound::take_changed();
             return;
         }
-        if state.busy.load(std::sync::atomic::Ordering::SeqCst) {
+        if *state.busy.lock().unwrap() == "sound" {
             // The in-flight load's completion re-check consumes the mark.
             return;
         }
@@ -1472,6 +1489,14 @@ fn save_advanced(on: bool) -> std::io::Result<()> {
     }
 }
 
+/// Put a page in place of the last one, from its top.
+fn show(window: &AppWindow, page: &str) {
+    if window.get_shown_page() != page {
+        window.set_page_scroll(0.0);
+        window.set_shown_page(page.into());
+    }
+}
+
 fn apply_page(window: &AppWindow, page: pagedata::Page) {
     let pagedata::Page {
         crumb,
@@ -1492,6 +1517,7 @@ fn apply_page(window: &AppWindow, page: pagedata::Page) {
     window.set_page_status(plain_status(&status).into());
     let source = SOURCES.iter().find(|(id, _)| *id == open.as_str());
     window.set_page_source(source.map_or("", |(_, text)| text).into());
+    show(window, &open);
     let mut blocks = pagedata::spec_blocks(blocks);
     for block in &mut blocks {
         let title = block.title.as_str();
@@ -1499,32 +1525,73 @@ fn apply_page(window: &AppWindow, page: pagedata::Page) {
     }
     window.set_page_advanced(blocks.iter().any(|b| b.advanced));
     window.set_page_blocks(slint::ModelRc::new(slint::VecModel::from(blocks)));
-    if open == "displays" {
-        count_down(window);
-    }
+    ask_to_keep(window);
 }
 
-/// While a display change waits to be kept, show the seconds that are left,
-/// and then what the screens went back to.
-fn count_down(window: &AppWindow) {
-    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
-    static WAITING: AtomicBool = AtomicBool::new(false);
-    static NEWEST: AtomicU64 = AtomicU64::new(0);
-    let newest = NEWEST.fetch_add(1, SeqCst) + 1;
-    let waiting = displays::status().id != 0;
-    if !WAITING.swap(waiting, SeqCst) && !waiting {
+/// While a display change waits to be kept, ask about it above every page, with
+/// the seconds that are left. Then show what the screens went back to.
+fn ask_to_keep(window: &AppWindow) {
+    thread_local! {
+        static EACH_SECOND: slint::Timer = slint::Timer::default();
+    }
+    let left = displays::status().seconds_left as i32;
+    if left == window.get_display_left() {
         return;
     }
+    if window.get_display_left() == 0 {
+        window.set_search_open(false);
+        window.set_display_total(left);
+        window.invoke_display_asked();
+    }
+    window.set_display_left(left);
+    if left == 0 {
+        EACH_SECOND.with(slint::Timer::stop);
+        window.invoke_display_answered();
+        return reload_displays(window, None);
+    }
     let weak = window.as_weak();
-    std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_secs(1));
-        if NEWEST.load(SeqCst) != newest {
+    EACH_SECOND.with(|timer| {
+        if timer.running() {
             return;
         }
-        let data = pagedata::load("displays");
+        let every = std::time::Duration::from_millis(250);
+        timer.start(slint::TimerMode::Repeated, every, move || {
+            if let Some(window) = weak.upgrade() {
+                ask_to_keep(&window);
+            }
+        });
+    });
+}
+
+fn reload_displays(window: &AppWindow, trouble: Option<String>) {
+    let weak = window.as_weak();
+    std::thread::spawn(move || {
+        let mut data = pagedata::load("displays");
+        if let Some(trouble) = trouble {
+            data.status = trouble;
+        }
         let _ = weak.upgrade_in_event_loop(move |window| {
-            if window.get_page() == "displays" && NEWEST.load(SeqCst) == newest {
+            if window.get_page() == "displays" {
                 apply_page(&window, data);
+            }
+        });
+    });
+}
+
+fn answer_display(window: &AppWindow, keep: bool) {
+    let id = displays::status().id;
+    let weak = window.as_weak();
+    // Changing screens takes a moment, and must not hold up the window.
+    std::thread::spawn(move || {
+        let done = if keep {
+            displays::keep(id)
+        } else {
+            displays::revert(id)
+        };
+        let _ = weak.upgrade_in_event_loop(move |window| {
+            ask_to_keep(&window);
+            if let Err(trouble) = done {
+                reload_displays(&window, Some(trouble));
             }
         });
     });

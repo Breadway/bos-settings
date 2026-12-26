@@ -5572,29 +5572,6 @@ fn displays_page(
         "Displays",
         "Drag to arrange. Every change can be kept or reverted.",
     );
-    if pending.id != 0 {
-        let mut block = group("Keep these display settings?");
-        block.hint = format!(
-            "If you do not choose, BOS goes back to the previous settings. Reverting in about {} seconds.",
-            pending.seconds_left
-        );
-        block.rows = vec![
-            Row {
-                kind: "leftbutton".into(),
-                id: format!("revert:{}", pending.id),
-                action: "Revert".into(),
-                ..Row::default()
-            },
-            Row {
-                kind: "leftbutton".into(),
-                id: format!("keep:{}", pending.id),
-                action: "Keep changes".into(),
-                primary: true,
-                ..Row::default()
-            },
-        ];
-        p = p.push(block);
-    }
     let mut arrangement = group("Arrangement");
     if layout.is_empty() {
         arrangement.rows = vec![Row {
@@ -5834,15 +5811,6 @@ fn displays_action(id: &str, action: &str) -> Result<(), String> {
                 .unwrap_or_else(|e| e.into_inner()) = Some(monitor.name.clone());
         }
         return Ok(());
-    }
-    if let Some(value) = id.strip_prefix("keep:") {
-        let number: u64 = value.parse().map_err(|_| "bad change number".to_string())?;
-        crate::displays::keep(number)?;
-        return Ok(());
-    }
-    if let Some(value) = id.strip_prefix("revert:") {
-        let number: u64 = value.parse().map_err(|_| "bad change number".to_string())?;
-        return crate::displays::revert(number);
     }
     let Some((field, name)) = id.split_once(':') else {
         return Ok(());
