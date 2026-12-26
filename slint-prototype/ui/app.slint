@@ -55,7 +55,7 @@ export component AppWindow inherits Window {
     in property <string> group;
     in property <int> group-size;
     in property <int> group-index;
-    // Pages arrive from below, from 0 to 1.
+    // Pages settle into place below the tabs, from 0 to 1.
     property <float> arrived: 1;
     property <bool> arriving: true;
     animate arrived { duration: root.arriving ? Theme.move : 0ms; easing: ease-out-quint; }
@@ -137,17 +137,14 @@ export component AppWindow inherits Window {
     in-out property <int> page-focus-block: -1;
     in-out property <string> page-focus-label: "";
     in-out property <length> page-scroll: 0px;
-    // Every page navigation starts at the top, including sidebar clicks
-    // and page assignments from main.rs. Search results set page-scroll
-    // after the destination page loads, so this reset lands first and does
-    // not clobber the estimated jump. page-changed also tells Rust to load
-    // the page right away, replacing the old 80ms poll of this property.
-    changed page => {
-        root.page-scroll = 0px;
+    // What is on show. It follows `page` once there is something to put in its
+    // place, so that switching never leaves an empty window.
+    in-out property <string> shown-page;
+    changed page => { root.page-changed(); }
+    changed shown-page => {
         root.arriving = false;
         root.arrived = 0;
         arrive.running = true;
-        root.page-changed();
     }
     // One frame later, so that the start is drawn too.
     arrive := Timer {
@@ -327,8 +324,7 @@ export component AppWindow inherits Window {
                     return EventResult.accept;
                 }
                 content-page := VerticalLayout {
-                    y: 26px * (1 - root.arrived) - scroller.scroll-offset;
-                    opacity: root.arrived;
+                    y: -scroller.scroll-offset;
                     width: parent.width;
                     // Without this the layout is squeezed to the viewport
                     // height, so max-scroll is always 0 and wheel scrolling
@@ -363,8 +359,8 @@ export component AppWindow inherits Window {
                                     clicked => { root.page = root.parent-page; }
                                 }
                             }
-                            if root.group-size > 1 || root.parent-page != "": Rectangle { height: 26px; }
-                            if page == "home": HomePage {
+                            Rectangle { height: (root.group-size > 1 || root.parent-page != "" ? 26px : 0px) + 9px * (1 - root.arrived); }
+                            if root.shown-page == "home": HomePage {
                                 greeting: greeting;
                                 lede: lede;
                                 content-width: root.content-width;
@@ -376,7 +372,7 @@ export component AppWindow inherits Window {
                                 tile-clicked(id) => { root.tile-clicked(id); }
                                 opened(destination) => { root.page = destination; }
                             }
-                            if page == "appearance": AppearancePage {
+                            if root.shown-page == "appearance": AppearancePage {
                                 knead: root.knead;
                                 gaps-in <=> gaps-in;
                                 gaps-out <=> gaps-out;
@@ -415,7 +411,7 @@ export component AppWindow inherits Window {
                                 monitor-selected(name) => { root.monitor-selected(name); }
                                 same-all-changed(value) => { root.same-all-changed(value); }
                             }
-                            if page == "about": AboutPage {
+                            if root.shown-page == "about": AboutPage {
                                 os: root.about-os;
                                 version: root.about-version;
                                 kernel: root.about-kernel;
@@ -434,7 +430,7 @@ export component AppWindow inherits Window {
                                 run-checks => { root.run-checks(); }
                                 navigate(id) => { root.page = id; }
                             }
-                            if page != "home" && page != "appearance" && page != "about": SpecPage {
+                            if root.shown-page != "home" && root.shown-page != "appearance" && root.shown-page != "about": SpecPage {
                                 crumb: root.page-crumb;
                                 title: root.page-title;
                                 lede: root.page-lede;
@@ -443,18 +439,18 @@ export component AppWindow inherits Window {
                                 source: root.page-source;
                                 show-advanced <=> root.show-advanced;
                                 advanced-picked(on) => { root.advanced-picked(on); }
-                                operation-stage: page == "updates" || page == "firmware" || page == "channel" || page == "restore" ? root.update-stage : "";
-                                operation-stage-visible: page != "updates";
-                                operation-steps: page == "updates" ? root.update-steps : [];
-                                operation-log: page == "updates" || page == "firmware" || page == "channel" || page == "restore" ? root.update-log : "";
-                                actions-locked: (page == "updates" || page == "firmware" || page == "channel" || page == "restore") && root.update-busy;
+                                operation-stage: root.shown-page == "updates" || root.shown-page == "firmware" || root.shown-page == "channel" || root.shown-page == "restore" ? root.update-stage : "";
+                                operation-stage-visible: root.shown-page != "updates";
+                                operation-steps: root.shown-page == "updates" ? root.update-steps : [];
+                                operation-log: root.shown-page == "updates" || root.shown-page == "firmware" || root.shown-page == "channel" || root.shown-page == "restore" ? root.update-log : "";
+                                actions-locked: (root.shown-page == "updates" || root.shown-page == "firmware" || root.shown-page == "channel" || root.shown-page == "restore") && root.update-busy;
                                 blocks: root.page-blocks;
                                 has-advanced: root.page-advanced;
                                 focus-block: root.page-focus-block;
                                 focus-label: root.page-focus-label;
-                                act(b, r, a) => { root.page-act(b, r, a); }
-                                block-act(b, a) => { root.page-block-act(b, a); }
-                                chip(b, c) => { root.page-chip(b, c); }
+                                act(b, r, a) => { if (root.shown-page == root.page) { root.page-act(b, r, a); } }
+                                block-act(b, a) => { if (root.shown-page == root.page) { root.page-block-act(b, a); } }
+                                chip(b, c) => { if (root.shown-page == root.page) { root.page-chip(b, c); } }
                             }
                         }
                         Rectangle { horizontal-stretch: 1; min-width: 32px; }
