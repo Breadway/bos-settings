@@ -19,6 +19,7 @@ mod breadsearch;
 mod breadshot;
 mod config;
 mod data;
+mod desktop;
 mod display_rescue;
 mod displays;
 mod extra_icons;
@@ -568,13 +569,14 @@ fn main() -> anyhow::Result<()> {
     // per-second poll of this thread.
     {
         let theme_weak = window.as_weak();
-        theme::watch_changes(move || {
-            let weak = theme_weak.clone();
-            let _ = weak.upgrade_in_event_loop(move |window| {
+        let recolour = move || {
+            let _ = theme_weak.upgrade_in_event_loop(move |window| {
                 apply_palette(&window);
                 apply_theme_cards(&window, &data::shell_preview::list());
             });
-        });
+        };
+        desktop::follow_look(recolour.clone());
+        theme::watch_changes(recolour);
     }
 
     let weak = window.as_weak();
@@ -893,6 +895,7 @@ fn main() -> anyhow::Result<()> {
     });
 
     window.set_show_advanced(advanced_flag().exists());
+    window.set_knead(desktop::is_knead());
     let advanced_weak = window.as_weak();
     window.on_advanced_picked(move |on| {
         let Some(window) = advanced_weak.upgrade() else {
@@ -1477,6 +1480,35 @@ fn apply_page(window: &AppWindow, page: pagedata::Page) {
     }
     window.set_page_advanced(blocks.iter().any(|b| b.advanced));
     window.set_page_blocks(slint::ModelRc::new(slint::VecModel::from(blocks)));
+    if open == "displays" {
+        count_down(window);
+    }
+}
+
+/// While a display change waits to be kept, show the seconds that are left,
+/// and then what the screens went back to.
+fn count_down(window: &AppWindow) {
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
+    static WAITING: AtomicBool = AtomicBool::new(false);
+    static NEWEST: AtomicU64 = AtomicU64::new(0);
+    let newest = NEWEST.fetch_add(1, SeqCst) + 1;
+    let waiting = displays::status().id != 0;
+    if !WAITING.swap(waiting, SeqCst) && !waiting {
+        return;
+    }
+    let weak = window.as_weak();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        if NEWEST.load(SeqCst) != newest {
+            return;
+        }
+        let data = pagedata::load("displays");
+        let _ = weak.upgrade_in_event_loop(move |window| {
+            if window.get_page() == "displays" && NEWEST.load(SeqCst) == newest {
+                apply_page(&window, data);
+            }
+        });
+    });
 }
 
 fn save_png(path: &str, frame: &slint::SharedPixelBuffer<slint::Rgba8Pixel>) -> Result<(), String> {
@@ -1515,7 +1547,10 @@ fn apply_palette(window: &AppWindow) {
     theme.set_faint(theme::with_alpha(palette.fg, 0.5));
     theme.set_accent(theme::solid(palette.accent));
     theme.set_on_accent(theme::solid(palette.on_accent));
-    // Red always means danger, so it does not follow the wallpaper.
+    // Red always means danger, and amber care, so they do not follow the
+    // wallpaper. They only get darker on a light one.
+    theme.set_red(theme::solid(palette.red));
+    theme.set_amber(theme::solid(palette.amber));
     theme.set_avatar(theme::avatar_image(palette.accent));
     theme.set_line(theme::with_alpha(palette.fg, 0.08));
     // app.css: color-mix(in oklab, accent 18%, transparent). Keep it

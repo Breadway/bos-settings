@@ -824,7 +824,7 @@ component HeroCard inherits Rectangle {
                     viewbox-height: 62;
                     commands: "M 31 2 A 29 29 0 1 1 31 60 A 29 29 0 1 1 31 2";
                     fill: transparent;
-                    stroke: #e9ecef1f;
+                    stroke: Theme.fg.with-alpha(0.12);
                     stroke-width: 4px;
                 }
                 if root.arc != "": Path {
@@ -898,14 +898,14 @@ component HeroCard inherits Rectangle {
                     width: parent.width * Math.max(0, Math.min(1, root.bar));
                     height: 100%;
                     border-radius: 99px;
-                    background: root.bar > 0.85 ? #e2b95b : Theme.accent;
+                    background: root.bar > 0.85 ? Theme.amber : Theme.accent;
                 }
             }
             if root.warn != "": Rectangle { height: 5px; }
             if root.warn != "": Text {
                 text: root.warn;
                 font-family: Theme.body;
-                color: #e2b95b;
+                color: Theme.amber;
                 font-size: Theme.text-small;
                 horizontal-alignment: left;
                 wrap: word-wrap;
@@ -1006,7 +1006,7 @@ component AccountButton inherits Rectangle {
             ? (root.enabled && touch.has-hover ? Theme.red.with-alpha(0.12) : transparent)
             : (root.enabled && touch.has-hover ? Theme.surface-2.mix(Theme.fg, 0.2) : Theme.surface-2));
     border-width: primary ? 0px : 1px;
-    border-color: dng ? #e0736a66 : (primary ? transparent : Theme.line);
+    border-color: dng ? Theme.red.with-alpha(0.4) : (primary ? transparent : Theme.line);
     HorizontalLayout {
         padding-left: compact ? 13px : 14px;
         padding-right: compact ? 13px : 14px;
@@ -1750,9 +1750,9 @@ component SpecRowView inherits VerticalLayout {
             width: 100%;
             height: warn-layout.preferred-height;
             border-radius: 10px;
-            background: #e2b95b1a;
+            background: Theme.amber.with-alpha(0.10);
             border-width: 1px;
-            border-color: #e2b95b59;
+            border-color: Theme.amber.with-alpha(0.35);
             warn-layout := HorizontalLayout {
                 width: 100%;
                 padding-left: 13px;
@@ -1767,14 +1767,14 @@ component SpecRowView inherits VerticalLayout {
                     VectorIcon {
                         icon-size: 16px;
                         commands: "M 2.0 12.0 A 10.0 10.0 0 1 1 22.0 12.0 A 10.0 10.0 0 1 1 2.0 12.0 Z M 12 16 L 12 12 M 12 8 L 12 8.1";
-                        tint: #ead6a2;
+                        tint: Theme.amber;
                     }
                 }
                 Text {
                     text: data.label;
                     horizontal-stretch: 1;
                     font-family: Theme.body;
-                    color: #ead6a2;
+                    color: Theme.amber;
                     font-size: Theme.text-small;
                     wrap: word-wrap;
                     horizontal-alignment: left;
@@ -2543,7 +2543,7 @@ component SpecRowView inherits VerticalLayout {
             if data.detail != "": Text {
                 text: data.detail;
                 font-family: Theme.body;
-                color: #e2b95b;
+                color: Theme.amber;
                 font-size: Theme.text-small;
                 wrap: word-wrap;
                 horizontal-alignment: left;

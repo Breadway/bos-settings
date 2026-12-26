@@ -142,6 +142,22 @@ fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
     })
 }
 
+/// Write a file of Lua beside Hyprland's config, and have the config read it.
+pub fn include_lua(name: &str, text: &str) -> Result<(), String> {
+    let folder = config_dir().join("hypr");
+    let main = folder.join("hyprland.lua");
+    let old = std::fs::read_to_string(&main)
+        .map_err(|_| "Hyprland's config file (hyprland.lua) was not found.".to_string())?;
+    write_atomic(&folder.join(name), text)?;
+    if old.contains(&format!("/hypr/{name}")) {
+        return Ok(());
+    }
+    let hook = HOOK
+        .replace("additional desktop preferences", name)
+        .replace("bos-settings-v2.lua", name);
+    write_atomic(&main, &(old + &hook))
+}
+
 fn update_ini(text: &str, key: &str, value: &str) -> String {
     let mut lines: Vec<String> = text.lines().map(String::from).collect();
     if let Some(start) = lines.iter().position(|line| line.trim() == "[Settings]") {
@@ -184,22 +200,25 @@ fn save_gtk(prefs: &Preferences, config_dir: &Path) -> Result<(), String> {
 }
 
 pub fn save(prefs: &Preferences) -> Result<(), String> {
-    save_to(prefs, &config_dir())?;
-    let _ = std::process::Command::new("hyprctl").arg("reload").status();
+    save_to(prefs, &config_dir(), crate::desktop::is_knead())?;
+    let _ = crate::desktop::reload();
     Ok(())
 }
 
-pub fn save_to(prefs: &Preferences, config_dir: &Path) -> Result<(), String> {
+/// Knead reads the JSON, so it can do without Hyprland's own config.
+pub fn save_to(prefs: &Preferences, config_dir: &Path, knead: bool) -> Result<(), String> {
     validate(prefs)?;
     let hypr_dir = config_dir.join("hypr");
     let main = hypr_dir.join("hyprland.lua");
-    let mut main_text = std::fs::read_to_string(&main).map_err(|_| {
-        "Hyprland's config file (hyprland.lua) was not found. Preferences have not been saved."
-            .to_string()
-    })?;
-    if !main_text.contains("/hypr/bos-settings-v2.lua") {
-        main_text.push_str(HOOK);
-    }
+    let main_text = match std::fs::read_to_string(&main) {
+        Ok(text) if text.contains("/hypr/bos-settings-v2.lua") => Some(text),
+        Ok(text) => Some(text + HOOK),
+        Err(_) if knead => None,
+        Err(_) => return Err(
+            "Hyprland's config file (hyprland.lua) was not found. Preferences have not been saved."
+                .into(),
+        ),
+    };
     let stored_path = hypr_dir.join("bos-settings-v2.json");
     let mut stored = std::fs::read_to_string(&stored_path)
         .ok()
@@ -213,7 +232,9 @@ pub fn save_to(prefs: &Preferences, config_dir: &Path) -> Result<(), String> {
         object.insert(key.clone(), value.clone());
     }
     write_atomic(&hypr_dir.join("bos-settings-v2.lua"), &lua(prefs))?;
-    write_atomic(&main, &main_text)?;
+    if let Some(text) = main_text {
+        write_atomic(&main, &text)?;
+    }
     write_atomic(
         &stored_path,
         &serde_json::to_string_pretty(&stored).map_err(|error| error.to_string())?,

@@ -62,7 +62,7 @@ component CheckRow inherits Rectangle {
             }
             Rectangle {
                 border-radius: 5px;
-                background: root.check.ok ? Theme.accent-soft : #e2b95b24;
+                background: root.check.ok ? Theme.accent-soft : Theme.amber.with-alpha(0.14);
                 height: 18px;
                 horizontal-stretch: 0;
                 HorizontalLayout {
@@ -72,7 +72,7 @@ component CheckRow inherits Rectangle {
                     Text {
                         text: root.check.ok ? "OK" : "Attention";
                         font-family: Theme.body;
-                        color: root.check.ok ? Theme.accent : #e2b95b;
+                        color: root.check.ok ? Theme.accent : Theme.amber;
                         font-size: Theme.text-tiny;
                         vertical-alignment: center;
                     }

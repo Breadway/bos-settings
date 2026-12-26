@@ -303,7 +303,43 @@ fn item(id: &str, icon: &str, label: &str, hint: &str) -> Row {
 
 // ---------------------------------------------------------------- notifications
 
+/// Settings that Knead has nothing for yet. A switch that does nothing is worse
+/// than none. A name ending in `:` stands for everything that starts with it.
+const NOT_IN_KNEAD: [&str; 10] = [
+    "turn:",
+    "vrr:",
+    "night-light",
+    "night-enabled",
+    "zoom",
+    "zoom-level",
+    "cursor-size",
+    "follow-mouse",
+    "stronger-borders",
+    "reduce-motion",
+];
+
+fn leave_out_for_knead(page: &mut Page) {
+    let missing = |row: &Row| {
+        NOT_IN_KNEAD
+            .iter()
+            .any(|id| row.id == *id || (id.ends_with(':') && row.id.starts_with(id)))
+    };
+    page.blocks.retain_mut(|block| {
+        let had = block.rows.len();
+        block.rows.retain(|row| !missing(row));
+        had == 0 || !block.rows.is_empty()
+    });
+}
+
 pub fn load(id: &str) -> Page {
+    let mut page = load_any(id);
+    if crate::desktop::is_knead() {
+        leave_out_for_knead(&mut page);
+    }
+    page
+}
+
+fn load_any(id: &str) -> Page {
     match id {
         "notifications" => notifications(),
         "sharing" => sharing(),
@@ -17530,7 +17566,7 @@ mod link_tests {
         let mut ids = HashSet::new();
         let mut inside = false;
         for line in src.lines() {
-            if line.starts_with("pub fn load(id: &str)") {
+            if line.starts_with("fn load_any(id: &str)") {
                 inside = true;
                 continue;
             }
@@ -20713,6 +20749,28 @@ mod updates_storage_tests {
 #[cfg(test)]
 mod shell_tests {
     use super::*;
+
+    #[test]
+    fn knead_only_shows_what_it_has() {
+        let block = |title: &str, ids: &[&str]| Block {
+            title: title.into(),
+            rows: ids.iter().map(|id| toggle(id, id, "", false)).collect(),
+            ..Block::default()
+        };
+        let mut page = Page::default();
+        page.blocks = vec![
+            block("screen", &["scale:eDP-1", "turn:eDP-1", "vrr:eDP-1"]),
+            block("night", &["night-light"]),
+            block("empty", &[]),
+        ];
+        leave_out_for_knead(&mut page);
+        let left: Vec<_> = page
+            .blocks
+            .iter()
+            .map(|b| (b.title.as_str(), b.rows.len()))
+            .collect();
+        assert_eq!(left, [("screen", 1), ("empty", 0)]);
+    }
 
     #[test]
     fn network_shell_is_the_svelte_scanning_state() {

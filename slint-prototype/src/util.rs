@@ -271,7 +271,7 @@ pub fn valid_nm_id(name: &str) -> bool {
 }
 
 pub fn hypr_reload() {
-    let _ = Command::new("hyprctl").arg("reload").status();
+    let _ = crate::desktop::reload();
 }
 
 pub fn valid_printer_name(name: &str) -> bool {

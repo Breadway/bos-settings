@@ -25,6 +25,7 @@ export component AppWindow inherits Window {
     default-font-size: Theme.text;
     icon: @image-url("../../src/icons/128x128.png");
     in-out property <string> page: "home";
+    in-out property <bool> knead;
     in-out property <string> page-status: "";
     in-out property <bool> page-status-good;
     in-out property <string> page-source;
@@ -370,6 +371,7 @@ export component AppWindow inherits Window {
                                 opened(destination) => { root.page = destination; }
                             }
                             if page == "appearance": AppearancePage {
+                                knead: root.knead;
                                 gaps-in <=> gaps-in;
                                 gaps-out <=> gaps-out;
                                 border-size <=> border-size;

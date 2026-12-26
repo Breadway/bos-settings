@@ -142,7 +142,7 @@ pub fn load_home_fast() -> Home {
     let power = load_power();
     let (storage, storage_note) = storage();
     let night = crate::nightlight::load();
-    let night_installed = command_exists("hyprsunset");
+    let night_installed = !crate::desktop::is_knead() && command_exists("hyprsunset");
     let dnd = notification_state();
     let automatic_power = automatic_power();
     let modes = power_modes();
@@ -182,6 +182,8 @@ pub fn load_home_fast() -> Home {
         } else {
             "Off"
         }
+    } else if crate::desktop::is_knead() {
+        "Not in Knead yet"
     } else {
         "Not installed"
     };
@@ -1544,11 +1546,12 @@ pub fn save_appearance(appearance: &Appearance) -> Result<(), String> {
     let tmp = path.with_extension("json.tmp");
     std::fs::write(&tmp, json).map_err(|e| e.to_string())?;
     std::fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
-    match Command::new("hyprctl").arg("reload").status() {
-        Ok(status) if status.success() => Ok(()),
-        Ok(_) => Err("Saved, but Hyprland refused the reload.".into()),
-        Err(_) => Err("Saved. hyprctl is not available here, so nothing was reloaded.".into()),
+    if crate::desktop::is_knead() {
+        // Colours picked from the wallpaper are kept there, and would win.
+        let values = values.as_object().cloned().unwrap_or_default();
+        crate::desktop::save_look(&values, true)?;
     }
+    crate::desktop::reload()
 }
 
 #[cfg(test)]
@@ -1652,31 +1655,19 @@ pub fn load_extra() -> Extra {
 }
 
 pub fn live_monitors() -> Vec<MonitorInfo> {
-    let Ok(out) = Command::new("hyprctl").args(["monitors", "-j"]).output() else {
-        return Vec::new();
-    };
-    let Ok(value) = serde_json::from_slice::<serde_json::Value>(&out.stdout) else {
-        return Vec::new();
-    };
-    value
-        .as_array()
-        .map(|rows| {
-            rows.iter()
-                .filter_map(|row| {
-                    let name = row.get("name")?.as_str()?.to_string();
-                    let width = row.get("width").and_then(|v| v.as_i64()).unwrap_or(0);
-                    let height = row.get("height").and_then(|v| v.as_i64()).unwrap_or(0);
-                    Some(MonitorInfo {
-                        name,
-                        mode: format!("{width}x{height}"),
-                    })
-                })
-                .collect()
+    crate::displays::load_live()
+        .into_iter()
+        .map(|monitor| MonitorInfo {
+            mode: format!("{}x{}", monitor.width, monitor.height),
+            name: monitor.name,
         })
-        .unwrap_or_default()
+        .collect()
 }
 
 pub fn wallpapers_by_output() -> Vec<(String, String)> {
+    if crate::desktop::is_knead() {
+        return Vec::new();
+    }
     let path = config_dir().join("breadpaper/current.json");
     let Ok(text) = std::fs::read_to_string(path) else {
         return Vec::new();
@@ -1747,6 +1738,10 @@ pub fn set_theme(id: &str) -> Result<(), String> {
 }
 
 pub fn restart_shell() -> Result<(), String> {
+    if crate::desktop::is_knead() {
+        // Its bar is its own, and starting breadbar would show two.
+        return Ok(());
+    }
     use std::process::{Command, Stdio};
     for app in ["breadbar", "breadbox"] {
         let _ = Command::new("pkill").args(["-x", app]).status();
@@ -1768,12 +1763,17 @@ pub fn restart_shell() -> Result<(), String> {
 }
 
 pub fn current_wallpaper() -> (Option<String>, String) {
-    let out = Command::new("breadpaper").arg("get").output();
-    let path = out
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .filter(|s| !s.is_empty());
+    let path = if crate::desktop::is_knead() {
+        let look = crate::desktop::ask(&serde_json::json!({ "request": "settings" }));
+        look.ok()
+            .and_then(|look| look["wallpaper"].as_str().map(str::to_string))
+    } else {
+        let out = Command::new("breadpaper").arg("get").output();
+        out.ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+    }
+    .filter(|s| !s.is_empty());
     let name = path
         .as_deref()
         .and_then(|p| p.rsplit('/').next())
@@ -1824,6 +1824,13 @@ fn library(dir: &PathBuf) -> Vec<LibItem> {
 }
 
 pub fn set_wallpaper(path: &str) -> Result<(), String> {
+    if crate::desktop::is_knead() {
+        // The shell picks the colours to go with it.
+        let mut look = serde_json::Map::new();
+        look.insert("wallpaper".into(), path.into());
+        look.insert("recolour".into(), true.into());
+        return crate::desktop::save_look(&look, false);
+    }
     let status = Command::new("breadpaper")
         .args(["set", path])
         .status()

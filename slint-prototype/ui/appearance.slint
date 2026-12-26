@@ -237,6 +237,8 @@ component RoundedImage inherits Rectangle {
 }
 
 export component AppearancePage inherits VerticalLayout {
+    // Knead has its own bar and layout, so some settings are not for it.
+    in property <bool> knead;
     in property <length> content-width: 716px;
     in-out property <float> gaps-in;
     in-out property <float> gaps-out;
@@ -419,7 +421,7 @@ export component AppearancePage inherits VerticalLayout {
 
     Rectangle { height: 16px; }
 
-    GroupBox {
+    if !root.knead: GroupBox {
         title: "Theme";
         Rectangle { height: 14px; }
         GridLayout {
@@ -590,7 +592,7 @@ export component AppearancePage inherits VerticalLayout {
                 changed(_) => { root.changed(); }
             }
         }
-        SettingRow { label: "Layout";
+        if !root.knead: SettingRow { label: "Layout";
             ChoiceControl {
                 options: ["Tiling", "Master stack"];
                 selected: layout-index;
@@ -600,7 +602,7 @@ export component AppearancePage inherits VerticalLayout {
                 }
             }
         }
-        SettingRow { label: "Resize by dragging the border";
+        if !root.knead: SettingRow { label: "Resize by dragging the border";
             Toggle { checked <=> resize-on-border; toggled(_) => { root.changed(); } }
         }
     }
