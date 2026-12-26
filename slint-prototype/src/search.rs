@@ -33,6 +33,24 @@ struct Curated {
 
 /// The Svelte SEARCH_INDEX table, in source order.
 const CURATED: &[Curated] = &[
+    // The same settings in the words people use for them.
+    Curated { page: "appearance", tab: "text", label: "Make text bigger or smaller", keywords: "bigger smaller larger font letters size zoom read", target: "" },
+    Curated { page: "mouse", tab: "", label: "Touchpad", keywords: "trackpad touchpad two finger scrolling gestures tap", target: "Touchpad" },
+    Curated { page: "keyboard", tab: "", label: "Keyboard shortcuts", keywords: "shortcuts shortcut hotkeys hotkey keybinds keybindings key combination super", target: "" },
+    Curated { page: "power", tab: "", label: "Turn off the screen after", keywords: "screen timeout time out sleep blank idle stays on display", target: "Turn off the screen after" },
+    Curated { page: "power", tab: "", label: "Sleep after", keywords: "suspend standby timeout hibernate", target: "Sleep after" },
+    Curated { page: "network", tab: "", label: "Turn Wi-Fi off", keywords: "airplane flight mode offline wireless disable internet", target: "" },
+    Curated { page: "storage", tab: "", label: "Free up space", keywords: "delete files remove clear disk full junk trash bin cleanup", target: "" },
+    Curated { page: "sharing", tab: "", label: "Remote login (SSH)", keywords: "ssh sshd remote terminal server access", target: "Remote login (SSH)" },
+    Curated { page: "about", tab: "", label: "System information", keywords: "kernel linux version specs hardware ram processor graphics hostname", target: "" },
+    Curated { page: "getapps", tab: "", label: "Remove an app", keywords: "uninstall delete remove programs software", target: "" },
+    Curated { page: "getapps", tab: "", label: "Install an app", keywords: "download programs software store flatpak flathub aur pacman", target: "" },
+    Curated { page: "sound", tab: "", label: "Volume", keywords: "louder quieter speakers headphones audio microphone mic", target: "" },
+    Curated { page: "displays", tab: "", label: "Second screen", keywords: "external monitor projector tv hdmi mirror extend dual", target: "" },
+    Curated { page: "users", tab: "", label: "Change your password", keywords: "password login account passcode", target: "" },
+    Curated { page: "restore", tab: "", label: "Undo an update", keywords: "go back rollback roll revert broken restore earlier", target: "" },
+    Curated { page: "datetime", tab: "", label: "Language and region", keywords: "language region locale time zone clock 24 hour", target: "" },
+    Curated { page: "defaults", tab: "", label: "Default browser", keywords: "open links web browser email default", target: "" },
     Curated { page: "storage", tab: "", label: "Storage", keywords: "disk space cache clean trash downloads", target: "App caches" },
     Curated { page: "sharing", tab: "", label: "Sharing", keywords: "localsend kde connect phone ssh remote login", target: "" },
     Curated { page: "notifications", tab: "", label: "Notifications", keywords: "history alerts banners notification do not disturb dnd quiet hours lock screen app apps per-app", target: "" },
@@ -161,7 +179,7 @@ const CURATED: &[Curated] = &[
     Curated { page: "appearance", tab: "text", label: "Font", keywords: "font family typeface", target: "" },
     Curated { page: "appearance", tab: "appearance", label: "Windows", keywords: "gaps blur rounding border shadow tiling dwindle", target: "" },
     Curated { page: "sound", tab: "", label: "Sound", keywords: "volume mute microphone output input speaker pavucontrol", target: "" },
-    Curated { page: "power", tab: "", label: "Power & battery", keywords: "battery brightness charge tlp suspend idle lid", target: "" },
+    Curated { page: "power", tab: "", label: "Battery & power", keywords: "battery brightness charge tlp suspend idle lid", target: "" },
     Curated { page: "input", tab: "", label: "Keyboard", keywords: "keybind shortcut layout shortcut keys", target: "" },
     Curated { page: "input", tab: "ime", label: "Input method", keywords: "fcitx5 ime cjk chinese japanese korean", target: "" },
     Curated { page: "input", tab: "accessibility", label: "Accessibility", keywords: "orca screen reader zoom magnifier orca", target: "" },
@@ -200,17 +218,17 @@ const NAV: &[(&str, &str)] = &[
     ("sharing", "Sharing"),
     ("displays", "Displays"),
     ("sound", "Sound"),
-    ("power", "Power & battery"),
+    ("power", "Battery & power"),
     ("mouse", "Mouse & touchpad"),
     ("keyboard", "Keyboard"),
     ("printers", "Printers"),
-    ("appearance", "Appearance"),
+    ("appearance", "Wallpaper & theme"),
     ("desktop", "Desktop & bar"),
     ("lock", "Lock screen"),
     ("notifications", "Notifications"),
     ("defaults", "Default apps"),
     ("getapps", "Get apps"),
-    ("startup", "Startup"),
+    ("startup", "Open at login"),
     ("updates", "Updates"),
     ("restore", "Backup & restore"),
     ("storage", "Storage"),
@@ -318,6 +336,12 @@ fn edit_distance(a: &str, b: &str) -> usize {
     row[b.len()]
 }
 
+/// Words that say nothing about which setting is meant.
+const FILLER: &[&str] = &[
+    "a", "an", "and", "change", "do", "for", "how", "i", "in", "is", "it", "make", "my", "of",
+    "off", "on", "set", "setting", "settings", "the", "to", "turn", "up", "with",
+];
+
 /// Search the index with the same scoring as the Svelte palette.
 /// Results are deduplicated by resolved page, label, and target.
 pub fn search(query: &str, limit: usize) -> Vec<SearchHit> {
@@ -326,6 +350,12 @@ pub fn search(query: &str, limit: usize) -> Vec<SearchHit> {
         .split_whitespace()
         .map(str::to_string)
         .collect();
+    let telling: Vec<String> = words
+        .iter()
+        .filter(|word| !FILLER.contains(&word.as_str()))
+        .cloned()
+        .collect();
+    let words = if telling.is_empty() { words } else { telling };
     let mut hits: Vec<SearchHit> = Vec::new();
     for (id, label) in NAV {
         hits.push(SearchHit {
@@ -634,6 +664,30 @@ mod tests {
         assert!(focus_in_page(&page, "").is_none());
         // Later blocks scroll further than earlier ones.
         assert!(estimate_scroll(&page, 1) > estimate_scroll(&page, 0));
+    }
+
+    #[test]
+    fn everyday_words_find_their_page() {
+        for (query, page) in [
+            ("make text bigger", "appearance"),
+            ("dark mode", "appearance"),
+            ("trackpad", "mouse"),
+            ("uninstall", "getapps"),
+            ("screen timeout", "power"),
+            ("ssh", "sharing"),
+            ("wifi password", "network"),
+            ("kernel", "about"),
+            ("shortcuts", "keyboard"),
+            ("delete files", "storage"),
+            ("printer", "printers"),
+            ("airplane", "network"),
+            ("turn off wifi", "network"),
+            ("undo update", "restore"),
+        ] {
+            let hits = search(query, 8);
+            let first = hits.first().map(|hit| hit.page.as_str());
+            assert_eq!(first, Some(page), "{query}: {hits:?}");
+        }
     }
 
     #[test]

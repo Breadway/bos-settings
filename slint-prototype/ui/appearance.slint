@@ -1,4 +1,5 @@
-import { Theme, PageTitle, Lede, GroupBox, SettingRow, Toggle, AccentSlider, SelectBox, ValueText, PillButton } from "theme.slint";
+import { Theme, PageTitle, Lede, GroupBox, SettingRow, Toggle, AccentSlider, ValueText, PillButton } from "theme.slint";
+import { ChoiceControl } from "spec.slint";
 
 export struct ThemePreviewTokens {
     bar-bg: color,
@@ -368,7 +369,7 @@ export component AppearancePage inherits VerticalLayout {
             alignment: start;
             spacing: 12px;
             PillButton {
-                text: "Choose another picture";
+                text: root.wallpaper-name == "" ? "Choose a picture" : "Choose another picture";
                 primary: true;
                 clicked => { root.choose-wallpaper(); }
             }
@@ -406,7 +407,8 @@ export component AppearancePage inherits VerticalLayout {
             }
         }
         if root.library.length == 0: Text {
-            text: "Nothing in " + root.library-dir;
+            text: "No pictures yet. Put some in " + root.library-dir + " and they show up here.";
+            wrap: word-wrap;
             font-family: Theme.body;
             color: Theme.muted;
             font-size: Theme.text-small;
@@ -589,10 +591,11 @@ export component AppearancePage inherits VerticalLayout {
             }
         }
         SettingRow { label: "Layout";
-            SelectBox {
-                text: layout-index == 0 ? "Tiling" : "Master stack";
-                clicked => {
-                    layout-index = layout-index == 0 ? 1 : 0;
+            ChoiceControl {
+                options: ["Tiling", "Master stack"];
+                selected: layout-index;
+                picked(i) => {
+                    layout-index = i;
                     root.changed();
                 }
             }
@@ -636,21 +639,21 @@ export component AppearancePage inherits VerticalLayout {
         title: "Text";
         hint: "Settings, GTK apps and the bar. Other apps may use their own font settings.";
         SettingRow { label: "Text size"; first: true;
-            SelectBox {
-                width: 132px;
-                text: ["Small", "Default", "Large", "Larger"][root.text-size-index];
-                clicked => {
-                    root.text-size-index = Math.mod(root.text-size-index + 1, 4);
+            ChoiceControl {
+                options: ["Small", "Default", "Large", "Larger"];
+                selected: root.text-size-index;
+                picked(i) => {
+                    root.text-size-index = i;
                     root.text-changed();
                 }
             }
         }
         SettingRow { label: "Font";
-            SelectBox {
-                width: 132px;
-                text: ["Varela Round", "Inter", "Noto Sans"][root.font-index];
-                clicked => {
-                    root.font-index = Math.mod(root.font-index + 1, 3);
+            ChoiceControl {
+                options: ["Varela Round", "Inter", "Noto Sans"];
+                selected: root.font-index;
+                picked(i) => {
+                    root.font-index = i;
                     root.text-changed();
                 }
             }

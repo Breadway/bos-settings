@@ -1212,8 +1212,8 @@ pub(crate) fn blocks_from(
         group.rows.push(Row {
             kind: "leftbutton".into(),
             id: format!("shortcut-add:{list}"),
-            label: "Add bind".into(),
-            action: "Add bind".into(),
+            label: "Add a shortcut".into(),
+            action: "Add a shortcut".into(),
             tag: "solid".into(),
             ..Row::default()
         });

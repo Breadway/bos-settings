@@ -1,4 +1,4 @@
-import { Theme, VectorIcon, FocusTarget } from "theme.slint";
+import { Theme, VectorIcon, FocusTarget, Toggle } from "theme.slint";
 
 export struct NavItem {
     id: string,
@@ -13,6 +13,8 @@ export struct NavItem {
 export struct NavGroup {
     id: string,
     label: string,
+    // One word, for when there is little room.
+    short: string,
     // What is inside, in a few words.
     hint: string,
     icon: string,
@@ -26,23 +28,32 @@ component GroupButton inherits Rectangle {
     in property <bool> current;
     in property <bool> rail;
     callback clicked();
-    height: root.rail ? 48px : 54px;
+    height: root.rail ? 56px : 54px;
     border-radius: Theme.radius-sm;
     background: !root.current && touch.has-hover ? Theme.hover : transparent;
     animate background { duration: Theme.quick; }
     HorizontalLayout {
         padding-left: root.rail ? 0px : 12px;
         padding-right: root.rail ? 0px : 12px;
-        spacing: 13px;
+        spacing: root.rail ? 0px : 13px;
         if root.rail: Rectangle { horizontal-stretch: 1; }
         VerticalLayout {
             horizontal-stretch: 0;
             alignment: center;
-            VectorIcon {
-                icon-size: 21px;
-                commands: group.icon;
-                tint: root.current ? Theme.accent : Theme.fg;
-                animate tint { duration: Theme.quick; }
+            HorizontalLayout {
+                alignment: center;
+                VectorIcon {
+                    icon-size: 21px;
+                    commands: group.icon;
+                    tint: root.current ? Theme.accent : Theme.fg;
+                    animate tint { duration: Theme.quick; }
+                }
+            }
+            if root.rail: Text {
+                text: group.short;
+                color: root.current ? Theme.fg : Theme.muted;
+                font-size: 11.5px;
+                horizontal-alignment: center;
             }
         }
         if root.rail: Rectangle { horizontal-stretch: 1; }
@@ -115,6 +126,8 @@ export component Sidebar inherits Rectangle {
     in property <bool> rail: false;
     callback opened(string);
     callback search-requested();
+    in property <bool> show-advanced;
+    callback advanced-picked(bool);
     background: Theme.bg-2;
     VerticalLayout {
         padding: root.rail ? 10px : 16px;
@@ -125,7 +138,7 @@ export component Sidebar inherits Rectangle {
             background: search-touch.has-hover ? Theme.surface-2 : Theme.surface;
             HorizontalLayout {
                 padding-left: root.rail ? 0px : 14px;
-                padding-right: 12px;
+                padding-right: root.rail ? 0px : 12px;
                 spacing: 11px;
                 alignment: root.rail ? center : start;
                 VerticalLayout {
@@ -149,7 +162,7 @@ export component Sidebar inherits Rectangle {
             vertical-stretch: 1;
             // Slides to whichever group is open.
             Rectangle {
-                property <length> step: root.rail ? 50px : 56px;
+                property <length> step: root.rail ? 58px : 56px;
                 y: root.position * step;
                 height: step - 2px;
                 border-radius: Theme.radius-sm;
@@ -164,6 +177,25 @@ export component Sidebar inherits Rectangle {
                     rail: root.rail;
                     current: group.id == root.current;
                     clicked => { root.opened(group.page); }
+                }
+            }
+        }
+        if !root.rail: HorizontalLayout {
+            padding-left: 8px;
+            padding-right: 8px;
+            Text {
+                horizontal-stretch: 1;
+                text: "Advanced settings";
+                color: Theme.muted;
+                font-size: Theme.text-small;
+                vertical-alignment: center;
+            }
+            VerticalLayout {
+                alignment: center;
+                Toggle {
+                    checked: root.show-advanced;
+                    accessible-label: "Advanced settings";
+                    toggled(on) => { root.advanced-picked(on); }
                 }
             }
         }

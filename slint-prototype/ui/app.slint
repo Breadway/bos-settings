@@ -26,6 +26,11 @@ export component AppWindow inherits Window {
     icon: @image-url("../../src/icons/128x128.png");
     in-out property <string> page: "home";
     in-out property <string> page-status: "";
+    in-out property <bool> page-status-good;
+    in-out property <string> page-source;
+    // Kept for every page and for next time.
+    in-out property <bool> show-advanced;
+    callback advanced-picked(bool);
     in property <string> update-stage;
     in property <[UpdateStep]> update-steps;
     in property <string> update-log;
@@ -263,6 +268,8 @@ export component AppWindow inherits Window {
             current: root.group;
             position: root.group-index;
             opened(id) => { root.page = id; }
+            show-advanced: root.show-advanced;
+            advanced-picked(on) => { root.advanced-picked(on); }
             account-name: account-name;
             account-initial: account-initial;
             account-host: account-host;
@@ -424,6 +431,10 @@ export component AppWindow inherits Window {
                                 title: root.page-title;
                                 lede: root.page-lede;
                                 status: root.page-status;
+                                status-good: root.page-status-good;
+                                source: root.page-source;
+                                show-advanced <=> root.show-advanced;
+                                advanced-picked(on) => { root.advanced-picked(on); }
                                 operation-stage: page == "updates" || page == "firmware" || page == "channel" || page == "restore" ? root.update-stage : "";
                                 operation-stage-visible: page != "updates";
                                 operation-steps: page == "updates" ? root.update-steps : [];

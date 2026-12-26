@@ -6718,7 +6718,6 @@ fn network_page_from(data: NetworkData, view: NetworkView) -> Page {
             ));
         }
     }
-    p = p.push(places_block);
 
     let mut nearby = group(if view.scanning {
         "Nearby networks · scanning…"
@@ -6880,6 +6879,7 @@ fn network_page_from(data: NetworkData, view: NetworkView) -> Page {
         });
     }
     p = p.push(nearby);
+    p = p.push(places_block);
 
     let mut vpn = group("VPN");
     match &data.vpns {
@@ -7287,6 +7287,14 @@ fn network_editing() -> Option<String> {
         .clone()
 }
 
+/// Leaving a page answers its open questions with no.
+pub fn close_questions() {
+    *network_pending_cell()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = None;
+    *SNAPSHOT_PANEL.lock().unwrap_or_else(|e| e.into_inner()) = Default::default();
+}
+
 fn network_pending_cell() -> &'static Mutex<Option<String>> {
     static PENDING: OnceLock<Mutex<Option<String>>> = OnceLock::new();
     PENDING.get_or_init(|| Mutex::new(None))
@@ -7597,6 +7605,12 @@ fn network_action(id: &str, action: &str, checked: bool) -> Result<(), String> {
             }
             _ => {}
         }
+    }
+    if id == "password" && action == "cancel" {
+        *network_pending_cell()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
+        return Ok(());
     }
     if id == "password" && action.starts_with("input:") {
         let password = action.trim_start_matches("input:");
@@ -10009,14 +10023,15 @@ fn snapshot_page_with(fixture: &SnapshotFixture) -> Page {
         if let Ok(snapshots) = &fixture.snapshots {
             if let Some(number) = &fixture.picked {
                 if let Some(snapshot) = snapshots.iter().find(|snap| &snap.number == number) {
-                    timeline.rows.push(Row {
+                    let mut sheet = Vec::new();
+                    sheet.push(Row {
                         kind: "sheet-title".into(),
                         id: "snap-sheet-title".into(),
                         label: format!("Restore snapshot #{number}?"),
                         no_separator: true,
                         ..Row::default()
                     });
-                    timeline.rows.push(Row {
+                    sheet.push(Row {
                         kind: "muted".into(),
                         id: "snap-sheet-lede".into(),
                         label: snapshot_restore_confirmation(number),
@@ -10024,7 +10039,7 @@ fn snapshot_page_with(fixture: &SnapshotFixture) -> Page {
                         ..Row::default()
                     });
                     let readable = snapshot_label(&snapshot.description, &snapshot.kind);
-                    timeline.rows.push(Row {
+                    sheet.push(Row {
                         kind: "muted".into(),
                         id: "snap-sheet-desc".into(),
                         label: format!(
@@ -10040,7 +10055,7 @@ fn snapshot_page_with(fixture: &SnapshotFixture) -> Page {
                         ..Row::default()
                     });
                     if !fixture.sheet_error.is_empty() {
-                        timeline.rows.push(Row {
+                        sheet.push(Row {
                             kind: "errorline".into(),
                             id: "snap-sheet-error".into(),
                             label: fixture.sheet_error.clone(),
@@ -10049,7 +10064,7 @@ fn snapshot_page_with(fixture: &SnapshotFixture) -> Page {
                         });
                     }
                     if fixture.delete_confirm.as_deref() == Some(number.as_str()) {
-                        timeline.rows.push(Row {
+                        sheet.push(Row {
                             kind: "delete-confirm".into(),
                             id: format!("snap-delete:{number}"),
                             label: format!("Delete snapshot #{number}?"),
@@ -10059,7 +10074,7 @@ fn snapshot_page_with(fixture: &SnapshotFixture) -> Page {
                             ..Row::default()
                         });
                     } else {
-                        timeline.rows.push(Row {
+                        sheet.push(Row {
                             kind: "snapshot-actions".into(),
                             id: format!("snap-actions:{number}"),
                             label: "Delete snapshot".into(),
@@ -10069,6 +10084,10 @@ fn snapshot_page_with(fixture: &SnapshotFixture) -> Page {
                             ..Row::default()
                         });
                     }
+                    let id = format!("snap-pick:{number}");
+                    let under = timeline.rows.iter().position(|row| row.id == id);
+                    let at = under.map_or(timeline.rows.len(), |index| index + 1);
+                    timeline.rows.splice(at..at, sheet);
                 }
             }
         }
@@ -10786,9 +10805,7 @@ fn memory() -> Page {
         .unwrap_or(false);
 
     let mut right = group("Right now");
-    right.hint =
-        "What the memory daemon is doing. Nothing here needs the daemon running to open this page."
-            .into();
+    right.hint = "How much memory is free, and whether Bread OS is freeing some up for you.".into();
     if present {
         let memory = live.get("memory");
         let device = memory
@@ -10846,7 +10863,7 @@ fn memory() -> Page {
             Row {
                 kind: "value".into(),
                 id: "version".into(),
-                label: "Daemon version".into(),
+                label: "Memory manager version".into(),
                 value: json_text(live.get("version")),
                 ..Row::default()
             },
@@ -10864,9 +10881,9 @@ fn memory() -> Page {
         right.rows = vec![Row {
             kind: "value".into(),
             id: "daemon".into(),
-            label: "Daemon".into(),
-            hint: "breadram is not running. Settings below still open and save.".into(),
-            value: "Unavailable".into(),
+            label: "Memory manager".into(),
+            hint: "It is not running. You can still change the settings below.".into(),
+            value: "Off".into(),
             ..Row::default()
         }];
     }
@@ -10890,9 +10907,9 @@ fn memory() -> Page {
         kind: "buttons".into(),
         id: "profile".into(),
         label: "Profile".into(),
-        hint: "Monitor watches only. The other two act automatically with different caution."
+        hint: "Watch only never changes anything. The other two free up memory by themselves."
             .into(),
-        options: vec!["Monitor".into(), "Desktop".into(), "Headless server".into()],
+        options: vec!["Watch only".into(), "Desktop".into(), "Server".into()],
         selected: memory_profile_index(&cfg),
         ..Row::default()
     }];
@@ -12750,6 +12767,12 @@ fn getapps_from(
             .unwrap_or(0) as i32,
         tag: "buttons primary".into(),
         ..Row::default()
+    }, Row {
+        kind: "hint".into(),
+        id: "app-source-help".into(),
+        label: "BOS repositories are checked and updated with the system. Flathub has most well-known apps. AUR is shared by the community, so only install what you trust.".into(),
+        tag: "plain".into(),
+        ..Row::default()
     }]);
     if search.searched {
         let mut block = group("Results");
@@ -12816,7 +12839,7 @@ fn getapps_from(
             action: "Recommended apps".into(),
             value: "recommended-apps".into(),
             tag: "open".into(),
-            ..group("Recommended")
+            ..group("")
         };
         recommended.hint = "Popular extras that aren't installed by default.".into();
         for item in optional {
@@ -17235,7 +17258,7 @@ system default destination: Canon-TS6360a\n";
         assert_eq!(opened.blocks.len(), 6);
         let fold = &opened.blocks[4];
         assert_eq!(fold.kind, "foldgroup");
-        assert_eq!(fold.title, "Recommended");
+        assert_eq!(fold.title, "");
         assert_eq!(fold.action, "Recommended apps");
         assert_eq!(fold.value, "recommended-apps");
         assert_eq!(fold.tag, "open");
@@ -17373,8 +17396,8 @@ system default destination: Canon-TS6360a\n";
         assert_eq!(bindings[2].options, ["Super", "/"]);
         assert_eq!(bindings[3].label, "Options");
         assert_eq!(bindings[4].kind, "leftbutton");
-        assert_eq!(bindings[4].label, "Add bind");
-        assert_eq!(bindings[4].action, "Add bind");
+        assert_eq!(bindings[4].label, "Add a shortcut");
+        assert_eq!(bindings[4].action, "Add a shortcut");
 
         // Query and group filters hide non-matching binds and show the
         // svelte empty line inside the group.
@@ -17396,7 +17419,7 @@ system default destination: Canon-TS6360a\n";
             .any(|row| row.kind == "hint" && row.label == "No matching shortcuts."));
         assert!(bindings
             .iter()
-            .any(|row| row.kind == "leftbutton" && row.label == "Add bind"));
+            .any(|row| row.kind == "leftbutton" && row.label == "Add a shortcut"));
 
         // Options disclosure adds the editing rows under the option summary.
         let opened = crate::shortcuts::blocks_from(&root, "", "", &|_| true);
@@ -17696,8 +17719,8 @@ mod connect_parity_tests {
                 .collect::<Vec<_>>(),
             vec![
                 "NCC",
-                "Places",
                 "Nearby networks",
+                "Places",
                 "VPN",
                 "Advanced network settings"
             ]

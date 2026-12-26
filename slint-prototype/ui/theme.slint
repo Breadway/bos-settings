@@ -215,6 +215,8 @@ export component PillButton inherits Rectangle {
     in property <string> text;
     in property <bool> primary: false;
     in property <bool> ghost: false;
+    // Deletes something for good.
+    in property <bool> danger: false;
     in property <bool> small: false;
     in property <bool> enabled: true;
     in property <bool> multiline: false;
@@ -233,8 +235,8 @@ export component PillButton inherits Rectangle {
     background: primary
         ? (root.enabled && touch.has-hover ? Theme.accent.mix(#ffffff, 0.06) : Theme.accent)
         : (ghost ? transparent : (root.enabled && touch.has-hover ? Theme.surface-2.mix(Theme.fg, 0.2) : Theme.surface-2));
-    border-width: ghost && !primary ? 1px : 0px;
-    border-color: Theme.fg.with-alpha(0.16);
+    border-width: (ghost && !primary) || root.danger ? 1px : 0px;
+    border-color: root.danger ? Theme.red.with-alpha(0.45) : Theme.fg.with-alpha(0.16);
     animate background { duration: Theme.quick; }
     HorizontalLayout {
         padding-left: small ? 15px : 19px;
@@ -259,7 +261,7 @@ export component PillButton inherits Rectangle {
         Text {
             text: root.text;
             font-family: Theme.body;
-            color: primary ? Theme.on-accent : Theme.fg;
+            color: primary ? Theme.on-accent : (root.danger ? Theme.red : Theme.fg);
             font-size: small ? Theme.text-small : Theme.text;
             wrap: root.multiline ? word-wrap : no-wrap;
             vertical-alignment: center;
@@ -388,43 +390,6 @@ export component ValueText inherits Text {
     width: 40px;
     horizontal-alignment: right;
     vertical-alignment: center;
-}
-
-// Native <select> look: dark field, no visible border, chevron on the right.
-export component SelectBox inherits Rectangle {
-    in property <string> text;
-    callback clicked;
-    height: Theme.control;
-    width: 180px;
-    border-radius: Theme.radius-sm;
-    background: Theme.surface-2;
-    HorizontalLayout {
-        padding-left: 15px;
-        padding-right: 13px;
-        spacing: 10px;
-        alignment: space-between;
-        Text {
-            text: root.text;
-            font-family: Theme.body;
-            color: Theme.fg;
-            font-size: Theme.text;
-            vertical-alignment: center;
-        }
-        VerticalLayout {
-            horizontal-stretch: 0;
-            alignment: center;
-            VectorIcon {
-                icon-size: 14px;
-                commands: "M6 9 L12 15 L18 9";
-                tint: Theme.fg;
-            }
-        }
-    }
-    accessible-role: combobox;
-    accessible-value: root.text;
-    accessible-action-default => { root.clicked(); }
-    FocusTarget { activate => { root.clicked(); } }
-    TouchArea { clicked => { root.clicked(); } }
 }
 
 export component Segment inherits Rectangle {

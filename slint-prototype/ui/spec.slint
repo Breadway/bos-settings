@@ -132,7 +132,7 @@ component SelectControl inherits Rectangle {
 // light gray against the shipping SelectField's dark field (BSET-135).
 // Same geometry as SelectControl; the popup lists every option and reports
 // the picked index exactly like ComboBox's selected signal did.
-component ChoiceControl inherits Rectangle {
+export component ChoiceControl inherits Rectangle {
     in property <[string]> options;
     in property <int> selected: 0;
     in property <bool> enabled: true;
@@ -381,6 +381,7 @@ component InputBox inherits Rectangle {
     // Clip long placeholder and typed text at the box edge like a native
     // input; without this the placeholder Text paints past the border.
     clip: true;
+    forward-focus: text-input;
     border-radius: Theme.radius-sm;
     background: Theme.bg;
     border-width: 1px;
@@ -776,6 +777,8 @@ component HeroCard inherits Rectangle {
     in property <string> action2;
     in property <bool> action-primary: false;
     in property <bool> toggle-visible: false;
+    // What the switch is for, when the title is about something else.
+    in property <string> toggle-label;
     in property <bool> on: false;
     in property <float> ring: -1;
     // Storage.svelte disk card: a horizontal bar under the sub text with an
@@ -952,6 +955,12 @@ component HeroCard inherits Rectangle {
                     primary: root.action-primary;
                     enabled: root.busy-mode == 0;
                     clicked => { root.action-clicked(); }
+                }
+                if root.toggle-visible && root.toggle-label != "": Text {
+                    text: root.toggle-label;
+                    color: Theme.muted;
+                    font-size: Theme.text-small;
+                    vertical-alignment: center;
                 }
                 if root.toggle-visible: VerticalLayout {
                     alignment: center;
@@ -1723,6 +1732,7 @@ component SpecRowView inherits VerticalLayout {
             spacing: 8px;
             PillButton { text: "Cancel"; clicked => { root.confirming-action = false; } }
             PillButton {
+                danger: data.id == "trash" || data.id == "package-cache" || data.id.starts-with("cache") || data.id.starts-with("unused-remove") || data.id.starts-with("shortcut-key");
                 text: data.confirm-label != "" ? data.confirm-label : (data.tag == "confirm-explicit" ? data.action : "Continue");
                 clicked => {
                     root.confirming-action = false;
@@ -2808,19 +2818,19 @@ component SpecRowView inherits VerticalLayout {
                 border-width: 1px;
                 // Keybinds.svelte .remove: 1px red at 45% alpha, transparent
                 // background, inherited 13.5px text, 4px/12px padding + border.
-                border-color: Theme.red.with-alpha(0.45);
+                border-color: remove-touch.has-hover ? Theme.red.with-alpha(0.45) : Theme.fg.with-alpha(0.16);
                 HorizontalLayout {
                     padding-left: 13px;
                     padding-right: 12px;
                     alignment: center;
                     Text {
                         text: "Remove";
-                        color: Theme.red;
+                        color: remove-touch.has-hover ? Theme.red : Theme.muted;
                         font-size: Theme.text-small;
                         vertical-alignment: center;
                     }
                 }
-                TouchArea {
+                remove-touch := TouchArea {
                     x: 0px;
                     y: 0px;
                     width: parent.width;
@@ -3278,7 +3288,8 @@ component SpecRowView inherits VerticalLayout {
                     field := InputBox {
                         text: data.value;
                         placeholder: data.placeholder;
-                        secret: data.id == "password" || data.id.ends-with("-password");
+                        secret: (data.id == "password" || data.id.ends-with("-password")) && !root.reveal;
+                        init => { if data.id == "password" { self.focus(); } }
                         // Disjoint commit paths: pe-name/sn-password use
                         // focus-lost + EditorDraft only; Backup fields use
                         // InputBox commit-on-blur dirty handling.
@@ -3320,9 +3331,22 @@ component SpecRowView inherits VerticalLayout {
                             root.act("input:" + text);
                         }
                     }
+                    if data.id == "password" || data.id.ends-with("-password"): PillButton {
+                        text: root.reveal ? "Hide" : "Show";
+                        small: true;
+                        ghost: true;
+                        clicked => { root.reveal = !root.reveal; }
+                    }
+                    if data.id == "password": PillButton {
+                        text: "Cancel";
+                        small: true;
+                        ghost: true;
+                        clicked => { root.act("cancel"); }
+                    }
                     if data.action != "": PillButton {
                         text: data.action;
                         small: true;
+                        primary: data.id == "password";
                         ghost: data.tag == "action";
                         // Sharing.svelte: Rename stays disabled while the name
                         // is blank or unchanged from the shown hostname.
@@ -3757,8 +3781,12 @@ export component SpecPage inherits VerticalLayout {
     in property <int> focus-block: -1;
     in property <string> focus-label: "";
     in property <bool> has-advanced;
-    property <bool> show-advanced: false;
-    changed title => { root.show-advanced = false; }
+    in-out property <bool> show-advanced;
+    // The file or command behind this page, for people who want to know.
+    in property <string> source;
+    // Good news is not shown like a problem.
+    in property <bool> status-good;
+    callback advanced-picked(bool);
     // Search can lead to an advanced setting.
     changed focus-block => {
         if (root.focus-block >= 0 && root.blocks[root.focus-block].advanced) {
@@ -3780,12 +3808,32 @@ export component SpecPage inherits VerticalLayout {
         if root.lede != "": Rectangle { height: 6px; }
         if root.lede != "": Lede { text: root.lede; }
         if root.status != "": Rectangle { height: 8px; }
-        if root.status != "": Text {
-            text: root.status;
-            font-family: Theme.body;
-            color: Theme.red;
-            font-size: Theme.text-small;
-            wrap: word-wrap;
+        if root.status != "": Rectangle {
+            border-radius: Theme.radius;
+            background: (root.status-good ? Theme.accent : Theme.red).with-alpha(0.13);
+            HorizontalLayout {
+                padding: 16px;
+                spacing: 14px;
+                VerticalLayout {
+                    horizontal-stretch: 0;
+                    alignment: center;
+                    VectorIcon {
+                        icon-size: 22px;
+                        commands: root.status-good ? "M5 13 L10 18 L19 7" : "M12 3 A9 9 0 1 1 12 21 A9 9 0 1 1 12 3 M12 8 L12 13 M12 16 L12 16.5";
+                        tint: root.status-good ? Theme.accent : Theme.red;
+                    }
+                }
+                Text {
+                    horizontal-stretch: 1;
+                    text: root.status;
+                    color: Theme.fg;
+                    font-size: Theme.text;
+                    wrap: word-wrap;
+                    vertical-alignment: center;
+                }
+            }
+            accessible-role: text;
+            accessible-label: root.status;
         }
         Rectangle { height: 18px; }
     }
@@ -3962,6 +4010,7 @@ export component SpecPage inherits VerticalLayout {
                 action-clicked => { if !root.actions-locked { root.block-act(index, "action"); } }
                 action2-clicked => { if !root.actions-locked { root.block-act(index, "again"); } }
                 toggle-visible: block.tag == "toggle";
+                toggle-label: root.title == "Wi-Fi & network" ? "Wi-Fi" : "";
                 on: block.on;
                 ring: block.tag == "disk" ? -1 : block.amount;
                 bar: block.tag == "disk" ? block.amount / 100 : -1;
@@ -4221,9 +4270,16 @@ export component SpecPage inherits VerticalLayout {
                 text: root.show-advanced ? "Hide advanced settings" : "Show advanced settings";
                 icon: root.show-advanced ? "M6 15 L12 9 L18 15" : "M6 9 L12 15 L18 9";
                 ghost: true;
-                clicked => { root.show-advanced = !root.show-advanced; }
+                clicked => { root.advanced-picked(!root.show-advanced); }
             }
         }
+        if root.show-advanced && root.source != "": Text {
+            text: root.source;
+            color: Theme.muted;
+            font-size: Theme.text-small;
+            wrap: word-wrap;
+        }
+        if root.show-advanced && root.source != "": Rectangle { height: 16px; }
 
         // Updates.svelte:234-236: the streamed log at the foot of the
         // page as a closed Details disclosure; LogView.svelte caps the

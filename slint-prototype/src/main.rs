@@ -892,6 +892,18 @@ fn main() -> anyhow::Result<()> {
         });
     });
 
+    window.set_show_advanced(advanced_flag().exists());
+    let advanced_weak = window.as_weak();
+    window.on_advanced_picked(move |on| {
+        let Some(window) = advanced_weak.upgrade() else {
+            return;
+        };
+        window.set_show_advanced(on);
+        if let Err(error) = save_advanced(on) {
+            eprintln!("could not remember the advanced settings switch: {error}");
+        }
+    });
+
     // ---- Settings search palette (BSET-137) ---------------------------
     let search_weak = window.as_weak();
     window.on_search_requested(move || {
@@ -1019,6 +1031,7 @@ impl PageLoader {
             return;
         }
         if page == "home" || page == "appearance" || page == "about" {
+            leave_page(&window);
             *state.loaded.lock().unwrap() = page.clone();
             *state.shown.lock().unwrap() = page.clone();
             return;
@@ -1030,6 +1043,9 @@ impl PageLoader {
         // update check or a du sweep takes. The scroll reset already
         // happened in the changed-page handler when the selection moved,
         // and the search focus settle still runs after the real load.
+        if page != *state.shown.lock().unwrap() {
+            leave_page(&window);
+        }
         if page != *state.shown.lock().unwrap() && !window.get_update_busy() {
             apply_page(&window, pagedata::shell(&page));
         }
@@ -1371,6 +1387,69 @@ fn apply_search_results(window: &AppWindow, query: &str) {
     window.set_search_results(slint::ModelRc::new(slint::VecModel::from(hits)));
 }
 
+/// Where a page keeps its settings, shown with the advanced ones.
+const SOURCES: [(&str, &str); 14] = [
+    ("network", "Saved in ~/.config/breadcrumbs (networks.toml and breadcrumbs.toml). Connections go through NetworkManager (nmcli)."),
+    ("displays", "Saved in ~/.config/hypr/monitors.json."),
+    ("mouse", "Saved in ~/.config/hypr/bos-settings-v2.json."),
+    ("keyboard", "Shortcuts are saved in ~/.config/hypr/binds.json."),
+    ("lock", "Saved in ~/.config/breadlock/breadlock.toml."),
+    ("desktop", "The bar is saved in ~/.config/breadbar/style.css, the launcher in ~/.config/breadbox/config.toml."),
+    ("startup", "Saved in ~/.config/autostart."),
+    ("power", "Screen and sleep times are saved in ~/.config/hypr/hypridle.conf."),
+    ("memory", "Saved in ~/.config/breadram/breadram.toml."),
+    ("privacy", "Bug reports are saved in ~/.config/bread/breadbug.toml. The firewall is ufw."),
+    ("nightlight", "Saved in ~/.config/bos-settings/nightlight.toml."),
+    ("ime", "Saved in ~/.config/environment.d/90-fcitx5.conf."),
+    ("bread", "Saved in ~/.config/bread/breadd.toml."),
+    ("restore", "Snapshots are made by snapper. The backup plan is saved in ~/.config/bos-settings/backup.toml."),
+];
+
+/// Nothing from the last page follows along: no open question, no outline.
+fn leave_page(window: &AppWindow) {
+    pagedata::close_questions();
+    window.set_page_focus_block(-1);
+    window.set_page_focus_label("".into());
+}
+
+fn good_news(status: &str) -> bool {
+    status.starts_with("Updates complete")
+}
+
+/// Say what went wrong and what to do, keeping the technical part for searching.
+fn plain_status(status: &str) -> String {
+    let lower = status.to_lowercase();
+    let plain = if lower.contains("snapper did not") || lower.contains("creating a safety snapshot")
+    {
+        "The safety copy could not be made, so nothing was updated. Try again."
+    } else if lower.contains("not authorized") || lower.contains("dismissed") {
+        "Nothing was changed, because the password was not entered."
+    } else if lower.contains("no such file or directory") {
+        "A program this needs is not installed."
+    } else if lower.contains("could not resolve") || lower.contains("network is unreachable") {
+        "There is no internet connection. Connect and try again."
+    } else {
+        return status.to_string();
+    };
+    format!("{plain}\nDetails: {status}")
+}
+
+fn advanced_flag() -> std::path::PathBuf {
+    util::bos_settings_dir().join("show-advanced")
+}
+
+fn save_advanced(on: bool) -> std::io::Result<()> {
+    let path = advanced_flag();
+    if on {
+        std::fs::create_dir_all(util::bos_settings_dir())?;
+        return std::fs::write(path, "");
+    }
+    match std::fs::remove_file(path) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
+}
+
 fn apply_page(window: &AppWindow, page: pagedata::Page) {
     let pagedata::Page {
         crumb,
@@ -1387,7 +1466,10 @@ fn apply_page(window: &AppWindow, page: pagedata::Page) {
     let title = known.map_or(title, |(_, label, _)| (*label).to_string());
     window.set_page_title(title.into());
     window.set_page_lede(lede.into());
-    window.set_page_status(status.into());
+    window.set_page_status_good(good_news(&status));
+    window.set_page_status(plain_status(&status).into());
+    let source = SOURCES.iter().find(|(id, _)| *id == open.as_str());
+    window.set_page_source(source.map_or("", |(_, text)| text).into());
     let mut blocks = pagedata::spec_blocks(blocks);
     for block in &mut blocks {
         let title = block.title.as_str();
@@ -1458,7 +1540,7 @@ fn apply_metrics(window: &AppWindow) {
         return;
     }
     let rail = width <= 960.0;
-    let sidebar = if rail { 76.0 } else { 290.0 };
+    let sidebar = if rail { 92.0 } else { 290.0 };
     let content = (width - sidebar - 1.0 - 64.0).clamp(0.0, 760.0);
     if window.get_sidebar_width() != sidebar {
         window.set_sidebar_width(sidebar);
@@ -2095,6 +2177,11 @@ fn nav_groups(update_count: usize) -> Vec<NavGroup> {
     let group = |(id, label, hint, icon): &(&str, &str, &str, &str)| NavGroup {
         id: (*id).into(),
         label: (*label).into(),
+        short: match *id {
+            "computer" => "Computer",
+            _ => label.split(' ').next().unwrap_or(label),
+        }
+        .into(),
         hint: (*hint).into(),
         icon: icons::commands(icon).into(),
         page: PAGES
