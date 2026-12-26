@@ -209,7 +209,7 @@ fn main() -> anyhow::Result<()> {
         .iter()
         .any(|arg| arg == "--screenshot" || arg == "--output")
     {
-        let target = args.windows(2).filter(|pair| pair[0] == "--page").last();
+        let target = args.windows(2).rfind(|pair| pair[0] == "--page");
         match single_instance(target.map_or("", |pair| pair[1].as_str()))? {
             Instance::Primary(lock, listener) => instance = Some((lock, listener)),
             Instance::Forwarded => return Ok(()),
@@ -1900,7 +1900,7 @@ fn show_wallpaper_path(window: &AppWindow, path: &str) {
                 rgba.round_corners(HERO_RADIUS);
                 image_from_rgba(rgba)
             })
-            .unwrap_or_else(slint::Image::default),
+            .unwrap_or_default(),
     );
 }
 

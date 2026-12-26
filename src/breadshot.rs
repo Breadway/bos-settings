@@ -60,38 +60,6 @@ pub fn validate(cfg: &Config) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn config() -> Config {
-        Config {
-            save_dir: "~/Pictures/Screenshots".into(),
-            silent: false,
-            freeze: false,
-            notif_timeout: 5000,
-            date_format: "%Y-%m-%d-%H%M%S".into(),
-        }
-    }
-
-    #[test]
-    fn accepts_the_defaults() {
-        assert!(validate(&config()).is_ok());
-    }
-
-    #[test]
-    fn rejects_bad_timeouts_and_formats() {
-        let mut cfg = config();
-        cfg.notif_timeout = 900_000;
-        assert!(validate(&cfg).is_err());
-        cfg.notif_timeout = 5000;
-        cfg.date_format = "%Y/%m/%d".into();
-        assert!(validate(&cfg).is_err());
-        cfg.date_format = "".into();
-        assert!(validate(&cfg).is_err());
-    }
-}
-
 /// breadshot exec binds from binds.json, or the documented defaults when no
 /// binds are defined.
 pub fn binds() -> Vec<(String, String)> {
@@ -183,4 +151,36 @@ pub fn region_to_clipboard() -> Result<(), String> {
         .spawn()
         .map(|_| ())
         .map_err(|error| error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn config() -> Config {
+        Config {
+            save_dir: "~/Pictures/Screenshots".into(),
+            silent: false,
+            freeze: false,
+            notif_timeout: 5000,
+            date_format: "%Y-%m-%d-%H%M%S".into(),
+        }
+    }
+
+    #[test]
+    fn accepts_the_defaults() {
+        assert!(validate(&config()).is_ok());
+    }
+
+    #[test]
+    fn rejects_bad_timeouts_and_formats() {
+        let mut cfg = config();
+        cfg.notif_timeout = 900_000;
+        assert!(validate(&cfg).is_err());
+        cfg.notif_timeout = 5000;
+        cfg.date_format = "%Y/%m/%d".into();
+        assert!(validate(&cfg).is_err());
+        cfg.date_format = "".into();
+        assert!(validate(&cfg).is_err());
+    }
 }

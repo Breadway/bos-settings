@@ -550,13 +550,12 @@ mod tests {
             );
             assert!(!enable_hint(state).is_empty());
         }
-        assert_eq!(
+        assert!(
             resolve_status(
                 Err("missing".into()),
                 parse_hint(r#"{"state":"signing-failed","message":"failed"}"#)
             )
-            .can_enable,
-            true
+            .can_enable
         );
     }
 

@@ -673,7 +673,7 @@ mod tests {
         );
         write(
             &apps,
-            &format!("abs.desktop"),
+            &"abs.desktop".to_string(),
             &format!(
                 "[Desktop Entry]\nName=Abs\nExec=abs-bin\nIcon={}\n",
                 abs_icon.display()

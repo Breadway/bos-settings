@@ -304,131 +304,6 @@ pub fn save_exclusions(apps: &[String]) -> Result<(), String> {
     edit_settings(|doc| crate::config::set_str_list(doc, &["excluded_apps"], &clean))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn changing_the_store_cap_preserves_unrelated_keys() {
-        let dir = std::env::temp_dir().join(format!("bos-settings-bug-{}", std::process::id()));
-        std::fs::create_dir(&dir).unwrap();
-        let path = dir.join("breadbug.toml");
-        std::fs::write(&path, "# keep\nnotify_fixed = true\n[store]\nother = 3\n").unwrap();
-        let cap = clean_store_cap(8 << 20).unwrap();
-        edit_settings_at(&path, |doc| {
-            crate::config::set_i64(doc, &["store", "max_total_bytes"], cap as i64)
-        })
-        .unwrap();
-        let text = std::fs::read_to_string(&path).unwrap();
-        std::fs::remove_dir_all(dir).unwrap();
-        assert!(text.contains("# keep"));
-        assert!(text.contains("notify_fixed = true"));
-        assert!(text.contains("other = 3"));
-        assert!(text.contains("max_total_bytes = 8388608"));
-        assert!(clean_store_cap(0).is_err());
-        assert!(clean_store_cap((1 << 30) + 1).is_err());
-    }
-
-    #[test]
-    fn discard_prompt_fires_only_on_the_on_to_off_transition() {
-        assert!(super::discard_prompt_needed(true, false, 2));
-        assert!(!super::discard_prompt_needed(false, false, 2));
-        assert!(!super::discard_prompt_needed(true, false, 0));
-        assert!(!super::discard_prompt_needed(true, true, 2));
-        assert!(!super::discard_prompt_needed(false, true, 2));
-        assert_eq!(
-            super::discard_queue_message(2),
-            "2 report(s) are waiting to be sent. Sending is now off. Discarding deletes them; keeping them holds them until you turn sending back on."
-        );
-        assert!(super::WIPE_CONFIRM_MESSAGE.contains("cannot be undone"));
-        for needle in [
-            "Nothing is sent unless you choose Send",
-            "off by default",
-            "read the whole",
-        ] {
-            assert!(super::CONSENT_TEXT.contains(needle), "{needle}");
-        }
-    }
-
-    #[test]
-    fn installed_apps_map_packages_to_app_ids() {
-        let text = r#"{"track":"dev","packages":{
-            "breadbar":{"version":"1"},
-            "bread":{"version":"1"},
-            "bakery":{"version":"1"},
-            "bread-theme":{"version":"1"},
-            "unrelated":{"version":"1"}
-        }}"#;
-        assert_eq!(
-            super::parse_installed_apps(text),
-            ["bakery", "bar", "breadd"]
-        );
-        assert!(super::parse_installed_apps("not json").is_empty());
-        assert!(super::parse_installed_apps("{}").is_empty());
-    }
-
-    #[test]
-    fn choices_merge_installed_stored_and_excluded() {
-        let choices = super::choices_from(
-            &["bar".into()],
-            &["clip".into(), "bar".into()],
-            &["search".into(), "Bad Id".into()],
-        );
-        let ids: Vec<&str> = choices.iter().map(|c| c.id.as_str()).collect();
-        assert_eq!(ids, ["bar", "clip", "search"]);
-        assert!(choices[0].installed && !choices[0].excluded);
-        assert!(!choices[1].installed && !choices[1].excluded);
-        assert!(!choices[2].installed && choices[2].excluded);
-    }
-
-    #[test]
-    fn shipping_store_layout_is_the_one_read_counted_and_wiped() {
-        // The store root is a sibling of the breadbug state dir under
-        // bread/, matching bread-bug's config::store_root (BSET-136).
-        assert_eq!(store_root().parent(), state_dir().parent());
-        assert_eq!(
-            store_root().file_name().unwrap().to_str().unwrap(),
-            "bugstore"
-        );
-
-        let base =
-            std::env::temp_dir().join(format!("bos-settings-bugstore-{}-ship", std::process::id()));
-        let shipping = base.join("bread").join("bugstore");
-        let wrong = base.join("bread").join("breadbug").join("bugstore");
-        std::fs::create_dir_all(shipping.join("apps").join("clip")).unwrap();
-        std::fs::write(shipping.join("apps").join("clip").join("log"), "12345").unwrap();
-        std::fs::create_dir_all(wrong.join("apps").join("wrongapp")).unwrap();
-        std::fs::write(
-            wrong.join("apps").join("wrongapp").join("log"),
-            "x".repeat(100),
-        )
-        .unwrap();
-
-        // Only the shipping-layout app is listed and counted; the old
-        // nested location is not treated as stored apps.
-        assert_eq!(stored_app_ids_at(&shipping), ["clip"]);
-        assert_eq!(store_bytes_at(&shipping), 5);
-
-        // Wipe operates on the shipping root and removes its apps dir.
-        wipe_local_at(&shipping).unwrap();
-        assert!(!shipping.join("apps").exists());
-        assert!(wrong.join("apps").join("wrongapp").exists());
-        std::fs::remove_dir_all(&base).unwrap();
-    }
-
-    #[test]
-    fn exclusions_are_valid_sorted_and_deduplicated() {
-        let list = clean_exclusions(&["search".into(), "clip".into(), "clip".into()]).unwrap();
-        assert_eq!(list, ["clip", "search"]);
-        for bad in ["../x", "Clip", "a b", "", "x;rm"] {
-            assert!(
-                clean_exclusions(&[bad.to_string()]).is_err(),
-                "{bad:?} should be refused"
-            );
-        }
-    }
-}
-
 pub struct Report {
     pub when: u64,
     pub kind: String,
@@ -668,4 +543,129 @@ fn which(name: &str) -> bool {
             })
         })
         .unwrap_or(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn changing_the_store_cap_preserves_unrelated_keys() {
+        let dir = std::env::temp_dir().join(format!("bos-settings-bug-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("breadbug.toml");
+        std::fs::write(&path, "# keep\nnotify_fixed = true\n[store]\nother = 3\n").unwrap();
+        let cap = clean_store_cap(8 << 20).unwrap();
+        edit_settings_at(&path, |doc| {
+            crate::config::set_i64(doc, &["store", "max_total_bytes"], cap as i64)
+        })
+        .unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(text.contains("# keep"));
+        assert!(text.contains("notify_fixed = true"));
+        assert!(text.contains("other = 3"));
+        assert!(text.contains("max_total_bytes = 8388608"));
+        assert!(clean_store_cap(0).is_err());
+        assert!(clean_store_cap((1 << 30) + 1).is_err());
+    }
+
+    #[test]
+    fn discard_prompt_fires_only_on_the_on_to_off_transition() {
+        assert!(super::discard_prompt_needed(true, false, 2));
+        assert!(!super::discard_prompt_needed(false, false, 2));
+        assert!(!super::discard_prompt_needed(true, false, 0));
+        assert!(!super::discard_prompt_needed(true, true, 2));
+        assert!(!super::discard_prompt_needed(false, true, 2));
+        assert_eq!(
+            super::discard_queue_message(2),
+            "2 report(s) are waiting to be sent. Sending is now off. Discarding deletes them; keeping them holds them until you turn sending back on."
+        );
+        assert!(super::WIPE_CONFIRM_MESSAGE.contains("cannot be undone"));
+        for needle in [
+            "Nothing is sent unless you choose Send",
+            "off by default",
+            "read the whole",
+        ] {
+            assert!(super::CONSENT_TEXT.contains(needle), "{needle}");
+        }
+    }
+
+    #[test]
+    fn installed_apps_map_packages_to_app_ids() {
+        let text = r#"{"track":"dev","packages":{
+            "breadbar":{"version":"1"},
+            "bread":{"version":"1"},
+            "bakery":{"version":"1"},
+            "bread-theme":{"version":"1"},
+            "unrelated":{"version":"1"}
+        }}"#;
+        assert_eq!(
+            super::parse_installed_apps(text),
+            ["bakery", "bar", "breadd"]
+        );
+        assert!(super::parse_installed_apps("not json").is_empty());
+        assert!(super::parse_installed_apps("{}").is_empty());
+    }
+
+    #[test]
+    fn choices_merge_installed_stored_and_excluded() {
+        let choices = super::choices_from(
+            &["bar".into()],
+            &["clip".into(), "bar".into()],
+            &["search".into(), "Bad Id".into()],
+        );
+        let ids: Vec<&str> = choices.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(ids, ["bar", "clip", "search"]);
+        assert!(choices[0].installed && !choices[0].excluded);
+        assert!(!choices[1].installed && !choices[1].excluded);
+        assert!(!choices[2].installed && choices[2].excluded);
+    }
+
+    #[test]
+    fn shipping_store_layout_is_the_one_read_counted_and_wiped() {
+        // The store root is a sibling of the breadbug state dir under
+        // bread/, matching bread-bug's config::store_root (BSET-136).
+        assert_eq!(store_root().parent(), state_dir().parent());
+        assert_eq!(
+            store_root().file_name().unwrap().to_str().unwrap(),
+            "bugstore"
+        );
+
+        let base =
+            std::env::temp_dir().join(format!("bos-settings-bugstore-{}-ship", std::process::id()));
+        let shipping = base.join("bread").join("bugstore");
+        let wrong = base.join("bread").join("breadbug").join("bugstore");
+        std::fs::create_dir_all(shipping.join("apps").join("clip")).unwrap();
+        std::fs::write(shipping.join("apps").join("clip").join("log"), "12345").unwrap();
+        std::fs::create_dir_all(wrong.join("apps").join("wrongapp")).unwrap();
+        std::fs::write(
+            wrong.join("apps").join("wrongapp").join("log"),
+            "x".repeat(100),
+        )
+        .unwrap();
+
+        // Only the shipping-layout app is listed and counted; the old
+        // nested location is not treated as stored apps.
+        assert_eq!(stored_app_ids_at(&shipping), ["clip"]);
+        assert_eq!(store_bytes_at(&shipping), 5);
+
+        // Wipe operates on the shipping root and removes its apps dir.
+        wipe_local_at(&shipping).unwrap();
+        assert!(!shipping.join("apps").exists());
+        assert!(wrong.join("apps").join("wrongapp").exists());
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn exclusions_are_valid_sorted_and_deduplicated() {
+        let list = clean_exclusions(&["search".into(), "clip".into(), "clip".into()]).unwrap();
+        assert_eq!(list, ["clip", "search"]);
+        for bad in ["../x", "Clip", "a b", "", "x;rm"] {
+            assert!(
+                clean_exclusions(&[bad.to_string()]).is_err(),
+                "{bad:?} should be refused"
+            );
+        }
+    }
 }

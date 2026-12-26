@@ -73,10 +73,7 @@ mod tests {
     #[test]
     fn defaults_match_the_shipping_reader() {
         let doc = config::load_doc(&PathBuf::from("/nonexistent/breadsearch.toml"));
-        assert_eq!(
-            config::get_bool(&doc, &["power", "enabled"]).unwrap_or(true),
-            true
-        );
+        assert!(config::get_bool(&doc, &["power", "enabled"]).unwrap_or(true));
         assert_eq!(
             split_list("~/Notes, ~/Projects "),
             vec!["~/Notes", "~/Projects"]

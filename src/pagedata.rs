@@ -5563,7 +5563,7 @@ fn displays() -> Page {
 fn displays_page(
     layout: &[crate::displays::Monitor],
     selected: Option<&str>,
-    pending: crate::displays::Pending,
+    _pending: crate::displays::Pending,
     night_enabled: bool,
 ) -> Page {
     let mut p = page(
@@ -8128,7 +8128,7 @@ fn breadlock_conf() -> LockConf {
 const LOCK_FONTS: [&str; 4] = ["Varela Round", "Outfit", "Inter", "Noto Sans"];
 
 fn privacy() -> Page {
-    let mut p = page(
+    let p = page(
         "privacy",
         "System",
         "Privacy & security",
@@ -8892,7 +8892,7 @@ fn updates() -> Page {
         pacman_error.is_some(),
         bakery_error.is_some(),
         kernel,
-        &snapshot_note,
+        snapshot_note,
     );
     p = p.push(h);
 
@@ -9586,7 +9586,7 @@ fn ime_page() -> Page {
 
 fn nightlight() -> Page {
     let status = crate::nightlight::status();
-    let mut p = page(
+    let p = page(
         "nightlight",
         "Displays",
         "Night light",
@@ -9740,7 +9740,7 @@ fn nightlight_action(id: &str, action: &str) -> Result<(), String> {
 }
 
 fn power_menu() -> Page {
-    let mut p = page("power-menu", "Power", "Power", "Choose what happens next.");
+    let p = page("power-menu", "Power", "Power", "Choose what happens next.");
     let mut block = group("Power");
     block.rows = vec![
         Row {
@@ -9776,7 +9776,7 @@ fn power_menu() -> Page {
 }
 
 fn hub(id: &str, title: &str, lede: &str, tabs: &[(&str, &str)]) -> Page {
-    let mut p = page(id, "Settings", title, lede);
+    let p = page(id, "Settings", title, lede);
     let mut block = group(title);
     for (page_id, label) in tabs {
         block.rows.push(Row {
@@ -15896,7 +15896,7 @@ mod startup_tests {
         let again = super::parse_autostart(&body);
         assert_eq!(again.len(), 2);
         assert_eq!(again[0].command, rows[0].command);
-        assert_eq!(again[1].enabled, false);
+        assert!(!again[1].enabled);
         assert!(super::parse_autostart("not json").is_empty());
     }
 

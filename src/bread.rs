@@ -108,22 +108,22 @@ fn list_at(doc: &DocumentMut, path: &[&str]) -> Option<String> {
 
 pub fn from_doc(doc: &DocumentMut) -> Config {
     let mut cfg = Config::default();
-    if let Some(value) = string_at(&doc, &["daemon", "log_level"]) {
+    if let Some(value) = string_at(doc, &["daemon", "log_level"]) {
         cfg.log_level = value;
     }
-    if let Some(value) = string_at(&doc, &["daemon", "socket_path"]) {
+    if let Some(value) = string_at(doc, &["daemon", "socket_path"]) {
         cfg.socket_path = value;
     }
-    if let Some(value) = string_at(&doc, &["lua", "entry_point"]) {
+    if let Some(value) = string_at(doc, &["lua", "entry_point"]) {
         cfg.lua_entry_point = value;
     }
-    if let Some(value) = string_at(&doc, &["lua", "module_path"]) {
+    if let Some(value) = string_at(doc, &["lua", "module_path"]) {
         cfg.lua_module_path = value;
     }
-    if let Some(value) = bool_at(&doc, &["modules", "builtin"]) {
+    if let Some(value) = bool_at(doc, &["modules", "builtin"]) {
         cfg.modules_builtin = value;
     }
-    if let Some(value) = list_at(&doc, &["modules", "disable"]) {
+    if let Some(value) = list_at(doc, &["modules", "disable"]) {
         cfg.modules_disable = value;
     }
     for (key, target) in [
@@ -133,23 +133,23 @@ pub fn from_doc(doc: &DocumentMut) -> Config {
         ("network", &mut cfg.adapter_network),
         ("bluetooth", &mut cfg.adapter_bluetooth),
     ] {
-        if let Some(value) = bool_at(&doc, &["adapters", key, "enabled"]) {
+        if let Some(value) = bool_at(doc, &["adapters", key, "enabled"]) {
             *target = value;
         }
     }
-    if let Some(value) = int_at(&doc, &["adapters", "power", "poll_interval_secs"]) {
+    if let Some(value) = int_at(doc, &["adapters", "power", "poll_interval_secs"]) {
         cfg.power_poll_interval_secs = value;
     }
-    if let Some(value) = int_at(&doc, &["events", "dedup_window_ms"]) {
+    if let Some(value) = int_at(doc, &["events", "dedup_window_ms"]) {
         cfg.dedup_window_ms = value;
     }
-    if let Some(value) = int_at(&doc, &["notifications", "default_timeout_ms"]) {
+    if let Some(value) = int_at(doc, &["notifications", "default_timeout_ms"]) {
         cfg.notif_default_timeout_ms = value;
     }
-    if let Some(value) = string_at(&doc, &["notifications", "default_urgency"]) {
+    if let Some(value) = string_at(doc, &["notifications", "default_urgency"]) {
         cfg.notif_default_urgency = value;
     }
-    if let Some(value) = string_at(&doc, &["notifications", "notify_send_path"]) {
+    if let Some(value) = string_at(doc, &["notifications", "notify_send_path"]) {
         cfg.notif_notify_send_path = value;
     }
     cfg

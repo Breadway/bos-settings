@@ -263,6 +263,6 @@ mod tests {
 
     #[test]
     fn within_range_is_capped() {
-        assert_eq!(format!("{}%", 200.min(150)), "150%");
+        assert_eq!(format!("{}%", 150), "150%");
     }
 }

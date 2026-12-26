@@ -103,7 +103,7 @@ pub fn save(repo: &str, password: Option<&str>) -> Result<(), String> {
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(str::to_string)
-        .or_else(|| {
+        .or({
             if existing.password.is_empty() {
                 None
             } else {
@@ -223,7 +223,7 @@ fn parse_restic_snapshots(bytes: &[u8]) -> Result<Vec<ResticSnapshot>, String> {
 fn stream_lines(reader: impl Read) -> String {
     let mut text = String::new();
     let mut bytes: Vec<u8> = Vec::new();
-    let mut record = |bytes: &mut Vec<u8>, text: &mut String| {
+    let record = |bytes: &mut Vec<u8>, text: &mut String| {
         let line = crate::util::strip_ansi(&String::from_utf8_lossy(bytes));
         text.push_str(&line);
         text.push('\n');

@@ -957,7 +957,7 @@ fn differential_fixtures_cover_flat_and_every_named_list() {
             {"key": "F2", "mods": [], "action": "exec"}
         ]
     });
-    assert!(multi(&flat) == false);
+    assert!(!multi(&flat));
     assert_eq!(
         groups(&flat),
         vec![("/bindings".to_string(), "Shortcuts".to_string())]
