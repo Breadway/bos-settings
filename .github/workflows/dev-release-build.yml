@@ -38,19 +38,17 @@ jobs:
       - name: resolve dev dependencies to main
         run: |
           set -euo pipefail
-          cd slint-prototype
           bash "${ECOSYSTEM_CI_DIR}/scripts/dev-deps.sh" --root .
           rm -rf "${ECOSYSTEM_CI_DIR}"
 
       - name: build
-        # From inside, so that the patched dependencies are used.
-        run: cd slint-prototype && cargo build --release --target-dir ../target
+        run: cargo build --release
 
       - name: capture debug symbols
         run: |
           set -euo pipefail
           mkdir -p symbols
-          cp target/release/bos-settings-slint symbols/bos-settings
+          cp target/release/bos-settings symbols/
 
       - uses: actions/upload-artifact@v4
         with:
@@ -61,13 +59,13 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist
-          cp "target/release/bos-settings-slint" "dist/bos-settings-x86_64"
+          cp "target/release/bos-settings" "dist/bos-settings-x86_64"
           strip "dist/bos-settings-x86_64"
           sha256sum "dist/bos-settings-x86_64" | awk '{print $1}' > "dist/bos-settings-x86_64.sha256"
           cp "packaging/bos-settings.desktop" dist/
           cp "LICENSE" dist/
           cp "bakery.toml" dist/
-          cp "slint-prototype/dev-deps.lock.txt" dist/
+          cp "dev-deps.lock.txt" dist/
 
       - uses: actions/upload-artifact@v4
         with:

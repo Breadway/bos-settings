@@ -34,13 +34,13 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.96.0
 
       - name: build
-        run: cargo build --release --locked --manifest-path slint-prototype/Cargo.toml --target-dir target
+        run: cargo build --release --locked
 
       - name: capture debug symbols
         run: |
           set -euo pipefail
           mkdir -p symbols
-          cp target/release/bos-settings-slint symbols/bos-settings
+          cp target/release/bos-settings symbols/
 
       - uses: actions/upload-artifact@v4
         with:
@@ -51,8 +51,8 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist
-          cp "target/release/bos-settings-slint" "dist/bos-settings.unstripped"
-          cp "target/release/bos-settings-slint" "dist/bos-settings-x86_64"
+          cp "target/release/bos-settings" "dist/bos-settings.unstripped"
+          cp "target/release/bos-settings" "dist/bos-settings-x86_64"
           strip "dist/bos-settings-x86_64"
           sha256sum "dist/bos-settings-x86_64" | awk '{print $1}' > "dist/bos-settings-x86_64.sha256"
           cp "packaging/bos-settings.desktop" dist/

@@ -1,0 +1,756 @@
+import { Theme, FocusView, PillButton } from "theme.slint";
+import { Sidebar, NavItem, NavGroup, Tabs } from "sidebar.slint";
+import { HomePage, QuickTile, AttentionRow, HomeSummary, HomeTask } from "home.slint";
+import { AppearancePage, MonitorOption, ThemeCard, ThemePreviewTokens, WallpaperThumb } from "appearance.slint";
+import { AboutPage, AboutCheck } from "about.slint";
+import { SpecPage, SpecBlock, SpecRow, UpdateStep } from "spec.slint";
+
+export struct SearchHit {
+    label: string,
+    context: string,
+    page: string,
+    target: string,
+}
+
+export { Theme, NavItem, NavGroup, QuickTile, AttentionRow, HomeSummary, HomeTask, ThemeCard, ThemePreviewTokens, WallpaperThumb, AboutCheck, SpecBlock, SpecRow, UpdateStep }
+
+export component AppWindow inherits Window {
+    title: "BOS Settings";
+    // The initial size is set from main.rs; binding a preferred size here
+    // would make the layout width feed back into `self.width`.
+    min-width: 860px;
+    min-height: 640px;
+    background: Theme.bg;
+    default-font-family: "Varela Round";
+    default-font-size: Theme.text;
+    icon: @image-url("icon.png");
+    in-out property <string> page: "home";
+    in-out property <bool> knead;
+    // Seconds left to keep a display change. Zero when there is none.
+    in-out property <int> display-left;
+    in-out property <int> display-total: 15;
+    callback display-answer(bool);
+    public function display-asked() { ask.keep = false; ask.by-key = false; ask.focus(); }
+    public function display-answered() { app-keys.focus(); }
+    in-out property <string> page-status: "";
+    in-out property <bool> page-status-good;
+    in-out property <string> page-source;
+    // Kept for every page and for next time.
+    in-out property <bool> show-advanced;
+    callback advanced-picked(bool);
+    in property <string> update-stage;
+    in property <[UpdateStep]> update-steps;
+    in property <string> update-log;
+    in property <bool> update-busy;
+
+    // Responsive widths, set from main.rs (a binding to self.width would put
+    // the layout and the window size in a dependency cycle).
+    in-out property <length> sidebar-width: 290px;
+    in-out property <length> content-width: 760px;
+    in-out property <bool> rail: false;
+
+    in property <[NavItem]> nav-items;
+    in property <[NavGroup]> nav-groups;
+    // The group the open page is in, and how many pages that has.
+    in property <string> group;
+    in property <int> group-size;
+    in property <int> group-index;
+    // For pages inside another page: where Back goes, and its name.
+    in property <string> parent-page;
+    in property <string> parent-label;
+    in property <[HomeTask]> tasks;
+    in property <string> account-name;
+    in property <string> account-initial;
+    in property <string> account-host;
+    in property <string> search-icon;
+
+    in property <string> greeting;
+    in property <string> lede;
+    in property <[QuickTile]> tiles;
+    in property <[AttentionRow]> attention;
+    in property <[HomeSummary]> summaries;
+    in property <string> home-status;
+
+    in-out property <float> gaps-in;
+    in-out property <float> gaps-out;
+    in-out property <float> border-size;
+    in-out property <color> active-border;
+    in-out property <float> active-border-alpha;
+    in-out property <color> inactive-border;
+    in-out property <float> inactive-border-alpha;
+    in-out property <float> rounding;
+    in-out property <bool> blur;
+    in-out property <float> blur-size;
+    in-out property <float> blur-passes;
+    in-out property <bool> shadows;
+    in-out property <float> shadow-range;
+    in-out property <bool> resize-on-border;
+    in-out property <int> layout-index;
+    in-out property <string> appearance-status;
+    in property <[ThemeCard]> themes;
+    in-out property <string> active-theme;
+    in property <image> wallpaper;
+    in property <string> wallpaper-name;
+    in property <string> wallpaper-path;
+    in property <string> library-dir;
+    in property <[WallpaperThumb]> library;
+    in property <[MonitorOption]> monitors;
+    in-out property <string> selected-monitor;
+    in-out property <bool> same-on-all;
+    in-out property <int> text-size-index;
+    in-out property <int> font-index;
+    in property <string> about-os;
+    in property <string> about-version;
+    in property <string> about-kernel;
+    in property <string> about-cpu;
+    in property <string> about-gpu;
+    in property <string> about-gpu-full;
+    in property <string> about-memory;
+    in property <string> about-disk;
+    in property <string> about-uptime;
+    in property <string> about-hostname;
+    in property <string> about-channel;
+    in property <[AboutCheck]> about-checks;
+    in-out property <bool> about-details-open;
+    in-out property <string> about-status;
+
+    in property <string> page-crumb;
+    in property <string> page-title;
+    in property <string> page-lede;
+    in property <[SpecBlock]> page-blocks;
+    in property <bool> page-advanced;
+    callback page-act(int, int, string);
+    callback page-block-act(int, string);
+    callback page-chip(int, int);
+
+    // Settings search palette state (BSET-137). Results come from Rust
+    // search on every query change; page-focus-* carry the destination
+    // section into the loaded page.
+    in-out property <bool> search-open: false;
+    in-out property <string> search-query: "";
+    in property <[SearchHit]> search-results;
+    in-out property <int> search-selected: 0;
+    in-out property <int> page-focus-block: -1;
+    in-out property <string> page-focus-label: "";
+    in-out property <length> page-scroll: 0px;
+    // What is on show. It follows `page` once there is something to put in its
+    // place, so that switching never leaves an empty window.
+    in-out property <string> shown-page;
+    changed page => { root.page-changed(); }
+    callback page-changed();
+    // Native widgets report sound changes (see sound.rs); the handler in
+    // main.rs reloads the Sound page when it is showing.
+    callback sound-changed();
+    // Window resizes drive the responsive metrics in main.rs, replacing
+    // the old 50ms size poll. apply_metrics dirty-checks its writes.
+    changed width => {
+        root.metrics-changed();
+    }
+    changed height => {
+        root.metrics-changed();
+    }
+    callback metrics-changed();
+    callback search-requested();
+    callback search-changed(string);
+    callback search-choose(int);
+
+    callback tile-clicked(string);
+    callback appearance-changed();
+    callback theme-selected(string);
+    callback wallpaper-selected(string);
+    callback choose-wallpaper();
+    callback restart-shell();
+    callback text-changed();
+    callback monitor-selected(string);
+    callback same-all-changed(bool);
+    callback copy-info();
+    callback run-checks();
+
+    // Global search keys (BSET-137): Ctrl+K toggles the palette from
+    // anywhere, and while it is open Escape, arrows, and Return act on
+    // the selection when the palette input itself does not have focus.
+    // It takes focus at startup and whenever the palette closes, so
+    // Ctrl+K works before the user clicks anything and can reopen the
+    // palette after Escape, backdrop click, or a chosen result.
+    // Tab reached a page control outside the viewport: bring it into view.
+    // Sidebar controls sit left of the page and scroll their own list.
+    property <int> focus-serial: FocusView.serial;
+    changed focus-serial => { root.reveal-focus(); }
+    function reveal-focus() {
+        if (FocusView.x < root.sidebar-width) { return; }
+        let top = FocusView.top + scroller.scroll-offset;
+        let bottom = FocusView.bottom + scroller.scroll-offset;
+        if (top < scroller.scroll-offset + 40px) {
+            root.page-scroll = max(0px, top - 40px);
+        } else if (bottom > scroller.scroll-offset + scroller.height - 40px) {
+            root.page-scroll = min(scroller.max-scroll, bottom - scroller.height + 40px);
+        }
+    }
+    function scroll-page(delta: length) {
+        root.page-scroll = min(scroller.max-scroll, max(0px, scroller.scroll-offset + delta));
+    }
+
+    app-keys := FocusScope {
+        focus-on-tab-navigation: false;
+        init => {
+            self.focus();
+        }
+        key-pressed(event) => {
+            if (event.modifiers.control && (event.text == "k" || event.text == "K" || event.text == "\u{000b}")) {
+                root.search-open = !root.search-open;
+                if (root.search-open) {
+                    root.search-query = "";
+                    root.search-changed("");
+                    search-input.focus();
+                } else {
+                    app-keys.focus();
+                }
+                return accept;
+            }
+            if (root.search-open && event.text == Key.Escape) {
+                root.search-open = false;
+                app-keys.focus();
+                return accept;
+            }
+            if (root.search-open && event.text == Key.DownArrow) {
+                root.search-selected = max(0, min(root.search-selected + 1, root.search-results.length - 1));
+                return accept;
+            }
+            if (root.search-open && event.text == Key.UpArrow) {
+                root.search-selected = max(root.search-selected - 1, 0);
+                return accept;
+            }
+            if (root.search-open && event.text == Key.Return) {
+                root.search-choose(root.search-selected);
+                app-keys.focus();
+                return accept;
+            }
+            if (!root.search-open) {
+                if (event.text == Key.PageDown) {
+                    root.scroll-page(scroller.height * 0.85);
+                    return accept;
+                }
+                if (event.text == Key.PageUp) {
+                    root.scroll-page(-scroller.height * 0.85);
+                    return accept;
+                }
+                if (event.text == Key.Home) {
+                    root.page-scroll = 0px;
+                    return accept;
+                }
+                if (event.text == Key.End) {
+                    root.page-scroll = scroller.max-scroll;
+                    return accept;
+                }
+            }
+            return reject;
+        }
+    HorizontalLayout {
+        Sidebar {
+            width: root.sidebar-width;
+            rail: root.rail;
+            groups: root.nav-groups;
+            current: root.group;
+            position: root.group-index;
+            opened(id) => { root.page = id; }
+            show-advanced: root.show-advanced;
+            advanced-picked(on) => { root.advanced-picked(on); }
+            account-name: account-name;
+            account-initial: account-initial;
+            account-host: account-host;
+            search-icon: search-icon;
+            search-requested => {
+                root.search-open = true;
+                root.search-query = "";
+                root.search-changed("");
+                root.search-selected = 0;
+                search-input.focus();
+                root.search-requested();
+            }
+        }
+        scroller := Rectangle {
+            horizontal-stretch: 1;
+            background: Theme.bg;
+            clip: true;
+            property <length> content-height: content-page.height;
+            property <length> max-scroll: max(0px, scroller.content-height - scroller.height);
+            property <float> viewport-fraction: scroller.content-height <= 0px ? 1 : min(
+                1,
+                (scroller.height / 1px) / (scroller.content-height / 1px)
+            );
+            // Clamp the visible offset if the viewport or content height
+            // changes while the page stays open.
+            property <length> scroll-offset: min(root.page-scroll, scroller.max-scroll);
+            property <float> scroll-progress: scroller.max-scroll <= 0px ? 0 : min(
+                1,
+                max(0, (scroller.scroll-offset / 1px) / (scroller.max-scroll / 1px))
+            );
+            // Wheel and touchpad scrolling: the TouchArea is an ancestor of
+            // the page content, so scroll events rejected by child controls
+            // bubble up to it. The old handler was a sibling before the page
+            // and never saw events aimed at descendants.
+            TouchArea {
+                x: 0px;
+                y: 0px;
+                width: 100%;
+                height: 100%;
+                scroll-event(event) => {
+                    if (event.delta-y == 0) {
+                        return EventResult.reject;
+                    }
+                    root.page-scroll = min(
+                        scroller.max-scroll,
+                        max(0px, scroller.scroll-offset - event.delta-y * 2.5)
+                    );
+                    return EventResult.accept;
+                }
+                content-page := VerticalLayout {
+                    y: -scroller.scroll-offset;
+                    width: parent.width;
+                    // Without this the layout is squeezed to the viewport
+                    // height, so max-scroll is always 0 and wheel scrolling
+                    // clamps to the top.
+                    height: self.preferred-height;
+                    alignment: start;
+                    HorizontalLayout {
+                        padding-top: 34px;
+                        padding-bottom: 80px;
+                        padding-left: max(
+                            32px,
+                            Math.floor(
+                                (root.width / 1px - root.sidebar-width / 1px - 1
+                                    - root.content-width / 1px) / 2
+                            ) * 1px
+                        );
+                        VerticalLayout {
+                            width: root.content-width;
+                            spacing: 0px;
+                            alignment: start;
+                            if root.group-size > 1 && root.parent-page == "": Tabs {
+                                items: root.nav-items;
+                                current: root.page;
+                                opened(id) => { root.page = id; }
+                            }
+                            if root.parent-page != "": HorizontalLayout {
+                                alignment: start;
+                                PillButton {
+                                    text: "Back to " + root.parent-label;
+                                    icon: "M15 6 L9 12 L15 18";
+                                    small: true;
+                                    clicked => { root.page = root.parent-page; }
+                                }
+                            }
+                            Rectangle { height: root.group-size > 1 || root.parent-page != "" ? 26px : 0px; }
+                            if root.shown-page == "home": HomePage {
+                                greeting: greeting;
+                                lede: lede;
+                                content-width: root.content-width;
+                                tiles: tiles;
+                                attention: attention;
+                                summaries: summaries;
+                                tasks: root.tasks;
+                                status: home-status;
+                                tile-clicked(id) => { root.tile-clicked(id); }
+                                opened(destination) => { root.page = destination; }
+                            }
+                            if root.shown-page == "appearance": AppearancePage {
+                                knead: root.knead;
+                                gaps-in <=> gaps-in;
+                                gaps-out <=> gaps-out;
+                                border-size <=> border-size;
+                                active-border <=> active-border;
+                                active-border-alpha <=> active-border-alpha;
+                                inactive-border <=> inactive-border;
+                                inactive-border-alpha <=> inactive-border-alpha;
+                                rounding <=> rounding;
+                                blur <=> blur;
+                                blur-size <=> blur-size;
+                                blur-passes <=> blur-passes;
+                                shadows <=> shadows;
+                                shadow-range <=> shadow-range;
+                                resize-on-border <=> resize-on-border;
+                                layout-index <=> layout-index;
+                                status <=> appearance-status;
+                                themes: root.themes;
+                                active-theme <=> root.active-theme;
+                                wallpaper: root.wallpaper;
+                                wallpaper-name: root.wallpaper-name;
+                                wallpaper-path: root.wallpaper-path;
+                                library-dir: root.library-dir;
+                                library: root.library;
+                                monitors: root.monitors;
+                                selected-monitor <=> root.selected-monitor;
+                                same-on-all <=> root.same-on-all;
+                                text-size-index <=> root.text-size-index;
+                                font-index <=> root.font-index;
+                                changed => { root.appearance-changed(); }
+                                theme-selected(id) => { root.theme-selected(id); }
+                                wallpaper-selected(path) => { root.wallpaper-selected(path); }
+                                choose-wallpaper => { root.choose-wallpaper(); }
+                                restart-shell => { root.restart-shell(); }
+                                text-changed => { root.text-changed(); }
+                                monitor-selected(name) => { root.monitor-selected(name); }
+                                same-all-changed(value) => { root.same-all-changed(value); }
+                            }
+                            if root.shown-page == "about": AboutPage {
+                                os: root.about-os;
+                                version: root.about-version;
+                                kernel: root.about-kernel;
+                                cpu: root.about-cpu;
+                                gpu: root.about-gpu;
+                                gpu-full: root.about-gpu-full;
+                                memory: root.about-memory;
+                                disk: root.about-disk;
+                                uptime: root.about-uptime;
+                                hostname: root.about-hostname;
+                                channel: root.about-channel;
+                                checks: root.about-checks;
+                                details-open <=> root.about-details-open;
+                                status <=> root.about-status;
+                                copy-info => { root.copy-info(); }
+                                run-checks => { root.run-checks(); }
+                                navigate(id) => { root.page = id; }
+                            }
+                            if root.shown-page != "home" && root.shown-page != "appearance" && root.shown-page != "about": SpecPage {
+                                crumb: root.page-crumb;
+                                title: root.page-title;
+                                lede: root.page-lede;
+                                status: root.page-status;
+                                status-good: root.page-status-good;
+                                source: root.page-source;
+                                show-advanced <=> root.show-advanced;
+                                advanced-picked(on) => { root.advanced-picked(on); }
+                                operation-stage: root.shown-page == "updates" || root.shown-page == "firmware" || root.shown-page == "channel" || root.shown-page == "restore" ? root.update-stage : "";
+                                operation-stage-visible: root.shown-page != "updates";
+                                operation-steps: root.shown-page == "updates" ? root.update-steps : [];
+                                operation-log: root.shown-page == "updates" || root.shown-page == "firmware" || root.shown-page == "channel" || root.shown-page == "restore" ? root.update-log : "";
+                                actions-locked: (root.shown-page == "updates" || root.shown-page == "firmware" || root.shown-page == "channel" || root.shown-page == "restore") && root.update-busy;
+                                blocks: root.page-blocks;
+                                has-advanced: root.page-advanced;
+                                focus-block: root.page-focus-block;
+                                focus-label: root.page-focus-label;
+                                act(b, r, a) => { if (root.shown-page == root.page) { root.page-act(b, r, a); } }
+                                block-act(b, a) => { if (root.shown-page == root.page) { root.page-block-act(b, a); } }
+                                chip(b, c) => { if (root.shown-page == root.page) { root.page-chip(b, c); } }
+                            }
+                        }
+                        Rectangle { horizontal-stretch: 1; min-width: 32px; }
+                    }
+                }
+                // Thin scroll thumb, matching the webview pane's
+                // scrollbar-width: thin / surface-2 on transparent.
+                if scroller.max-scroll > 0px: Rectangle {
+                    x: scroller.width - self.width - 2px;
+                    y: 2px;
+                    width: 6px;
+                    height: scroller.height - 4px;
+                    thumb := Rectangle {
+                        width: parent.width;
+                        height: max(24px, parent.height * scroller.viewport-fraction);
+                        y: (parent.height - self.height) * scroller.scroll-progress;
+                        border-radius: 3px;
+                        background: bar-touch.has-hover || bar-touch.pressed ? Theme.faint : Theme.surface-2;
+                    }
+                    // Wider than the thumb so it is easy to grab.
+                    bar-touch := TouchArea {
+                        x: -6px;
+                        width: parent.width + 8px;
+                        property <length> grab;
+                        function drag() {
+                            root.page-scroll = scroller.max-scroll * max(0, min(1,
+                                (self.mouse-y - self.grab) / max(1px, parent.height - thumb.height)));
+                        }
+                        pointer-event(event) => {
+                            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                                self.grab = self.mouse-y >= thumb.y && self.mouse-y <= thumb.y + thumb.height
+                                    ? self.mouse-y - thumb.y : thumb.height / 2;
+                                self.drag();
+                            }
+                        }
+                        moved => { if (self.pressed) { self.drag(); } }
+                    }
+                }
+            }
+        }
+    }
+
+    }
+
+    // Settings search palette (BSET-137): a backdrop that dismisses on
+    // click, plus a panel with the query input and the fuzzy results.
+    // Kept in the tree and toggled with visible so the input exists to
+    // take focus the moment the palette opens.
+    Rectangle {
+        visible: root.search-open || self.opacity > 0.01;
+        opacity: root.search-open ? 1 : 0;
+        animate opacity { duration: Theme.quick; }
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
+        background: #00000066;
+        TouchArea {
+            clicked => {
+                root.search-open = false;
+                app-keys.focus();
+            }
+            scroll-event(event) => {
+                return EventResult.accept;
+            }
+        }
+    }
+    Rectangle {
+        visible: root.search-open || self.opacity > 0.01;
+        opacity: root.search-open ? 1 : 0;
+        animate opacity { duration: Theme.quick; }
+        animate y { duration: Theme.move; easing: ease-out-back; }
+        x: max(root.sidebar-width + 16px, (root.width - 600px) / 2);
+        y: root.search-open ? 64px : 36px;
+        width: min(600px, root.width - root.sidebar-width - 32px);
+        height: 470px;
+        background: Theme.surface;
+        border-width: 1px;
+        border-color: Theme.line;
+        border-radius: Theme.radius;
+        clip: true;
+        TouchArea {
+            clicked => { }
+            scroll-event(event) => {
+                return EventResult.accept;
+            }
+        }
+        VerticalLayout {
+            padding: 12px;
+            spacing: 8px;
+            HorizontalLayout {
+                spacing: 8px;
+                search-input := TextInput {
+                    text <=> root.search-query;
+                    horizontal-stretch: 1;
+                    height: 28px;
+                    font-family: Theme.body;
+                    font-size: 15px;
+                    color: Theme.fg;
+                    vertical-alignment: center;
+                    if root.search-query == "": Text {
+                        x: 0px;
+                        height: 100%;
+                        text: "What are you looking for?";
+                        font-family: Theme.body;
+                        font-size: 15px;
+                        color: Theme.faint;
+                        vertical-alignment: center;
+                    }
+                    edited => { root.search-changed(root.search-query); }
+                    key-pressed(event) => {
+                        if (event.modifiers.control && (event.text == "k" || event.text == "K" || event.text == "\u{000b}")) {
+                            root.search-open = false;
+                            app-keys.focus();
+                            return accept;
+                        }
+                        if (event.text == Key.Escape) {
+                            root.search-open = false;
+                            app-keys.focus();
+                            return accept;
+                        }
+                        if (event.text == Key.DownArrow) {
+                            root.search-selected = max(0, min(root.search-selected + 1, root.search-results.length - 1));
+                            return accept;
+                        }
+                        if (event.text == Key.UpArrow) {
+                            root.search-selected = max(root.search-selected - 1, 0);
+                            return accept;
+                        }
+                        if (event.text == Key.Return) {
+                            root.search-choose(root.search-selected);
+                            app-keys.focus();
+                            return accept;
+                        }
+                        // Keep Tab inside the palette instead of moving to
+                        // the page behind it.
+                        if (event.text == Key.Tab || event.text == Key.Backtab) {
+                            return accept;
+                        }
+                        return reject;
+                    }
+                }
+                Text {
+                    text: "Esc";
+                    font-family: Theme.body;
+                    font-size: 11px;
+                    color: Theme.muted;
+                    vertical-alignment: center;
+                }
+            }
+            Rectangle { height: 1px; background: Theme.line; }
+            if root.search-results.length == 0: Text {
+                text: "No settings found. Try another name or keyword.";
+                font-family: Theme.body;
+                font-size: 12.5px;
+                color: Theme.muted;
+            }
+            if root.search-results.length > 0: results-flick := Flickable {
+                width: 100%;
+                height: min(
+                    376px,
+                    root.search-results.length * 42px + max(0, root.search-results.length - 1) * 8px
+                );
+                mouse-drag-pan-enabled: false;
+                content-width: results-flick.width;
+                // Twelve results do not fit, so follow the arrow keys.
+                property <int> followed: root.search-selected;
+                changed followed => {
+                    let top = self.followed * 50px;
+                    if (top < -self.content-y) {
+                        self.content-y = -top;
+                    } else if (top + 42px > self.height - self.content-y) {
+                        self.content-y = self.height - top - 42px;
+                    }
+                }
+                results-list := VerticalLayout {
+                    width: parent.width;
+                    spacing: 8px;
+                    alignment: start;
+                    for hit[idx] in root.search-results: Rectangle {
+                        height: 42px;
+                        border-radius: 8px;
+                        background: idx == root.search-selected
+                            ? Theme.accent-soft
+                            : (hit-touch.has-hover ? Theme.fg.with-alpha(0.05) : transparent);
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            spacing: 10px;
+                            VerticalLayout {
+                                alignment: center;
+                                spacing: 1px;
+                                horizontal-stretch: 1;
+                                Text {
+                                    text: hit.label;
+                                    font-family: Theme.body;
+                                    font-size: 13.5px;
+                                    color: Theme.fg;
+                                    overflow: elide;
+                                }
+                                Text {
+                                    text: hit.context;
+                                    font-family: Theme.body;
+                                    font-size: 11px;
+                                    color: Theme.muted;
+                                    overflow: elide;
+                                }
+                            }
+                            if idx == root.search-selected: Text {
+                                text: "↵";
+                                font-size: 13px;
+                                color: Theme.muted;
+                                vertical-alignment: center;
+                            }
+                        }
+                        hit-touch := TouchArea {
+                            clicked => {
+                                root.search-choose(idx);
+                                app-keys.focus();
+                            }
+                        }
+                    }
+                }
+            }
+            Text {
+                text: "↑ ↓ to choose · Enter to open · Esc to close";
+                font-family: Theme.body;
+                font-size: 11.5px;
+                color: Theme.muted;
+            }
+        }
+    }
+
+    // A display change goes back by itself unless it is kept. It is asked here,
+    // above every page, because the page may be hard to use by now.
+    Rectangle {
+        visible: root.display-left > 0;
+        width: root.width;
+        height: root.height;
+        background: #000000a0;
+        TouchArea { scroll-event(event) => { return EventResult.accept; } }
+        Rectangle {
+            width: min(460px, root.width - 48px);
+            height: question.preferred-height;
+            background: Theme.surface;
+            border-width: 1px;
+            border-color: Theme.line;
+            border-radius: Theme.radius;
+            clip: true;
+            accessible-role: groupbox;
+            accessible-label: "Keep these display settings?";
+            ask := FocusScope {
+                // Enter goes back unless Keep was chosen, in case nothing can
+                // be read any more.
+                property <bool> keep;
+                property <bool> by-key;
+                key-pressed(event) => {
+                    if (event.text == Key.Escape) {
+                        root.display-answer(false);
+                    } else if (event.text == Key.Return || event.text == Key.Space) {
+                        root.display-answer(self.keep);
+                    } else if (event.text == Key.Tab || event.text == Key.Backtab
+                        || event.text == Key.LeftArrow || event.text == Key.RightArrow) {
+                        self.keep = self.by-key ? !self.keep : true;
+                        self.by-key = true;
+                    }
+                    return accept;
+                }
+            }
+            question := VerticalLayout {
+                padding: 26px;
+                spacing: 10px;
+                Text {
+                    text: "Keep these display settings?";
+                    color: Theme.fg;
+                    font-size: Theme.text-heading;
+                    font-weight: 500;
+                    wrap: word-wrap;
+                }
+                Text {
+                    text: "Going back in " + root.display-left + (root.display-left == 1 ? " second" : " seconds") + " if you do nothing.";
+                    color: Theme.muted;
+                    font-size: Theme.text;
+                    wrap: word-wrap;
+                }
+                Rectangle { height: 4px; }
+                track := Rectangle {
+                    height: 6px;
+                    border-radius: 3px;
+                    background: Theme.surface-2;
+                    Rectangle {
+                        x: 0px;
+                        width: parent.width * max(0, root.display-left - 1) / max(1, root.display-total - 1);
+                        border-radius: 3px;
+                        background: Theme.accent;
+                        animate width { duration: 1s; }
+                    }
+                }
+                Rectangle { height: 8px; }
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 10px;
+                    for name[index] in ["Go back", "Keep changes"]: Rectangle {
+                        width: choice.preferred-width + 8px;
+                        height: choice.height + 8px;
+                        border-radius: Theme.radius-sm + 4px;
+                        border-width: ask.by-key && ask.keep == (index == 1) ? 2px : 0px;
+                        border-color: Theme.accent.mix(#ffffff, 0.7);
+                        choice := PillButton {
+                            x: 4px;
+                            y: 4px;
+                            width: self.preferred-width;
+                            text: name;
+                            primary: index == 1;
+                            clicked => { root.display-answer(index == 1); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
