@@ -114,10 +114,25 @@ export component AppWindow inherits Window {
     // Every page navigation starts at the top, including sidebar clicks
     // and page assignments from main.rs. Search results set page-scroll
     // after the destination page loads, so this reset lands first and does
-    // not clobber the estimated jump.
+    // not clobber the estimated jump. page-changed also tells Rust to load
+    // the page right away, replacing the old 80ms poll of this property.
     changed page => {
         root.page-scroll = 0px;
+        root.page-changed();
     }
+    callback page-changed();
+    // Native widgets report sound changes (see sound.rs); the handler in
+    // main.rs reloads the Sound page when it is showing.
+    callback sound-changed();
+    // Window resizes drive the responsive metrics in main.rs, replacing
+    // the old 50ms size poll. apply_metrics dirty-checks its writes.
+    changed width => {
+        root.metrics-changed();
+    }
+    changed height => {
+        root.metrics-changed();
+    }
+    callback metrics-changed();
     callback search-requested();
     callback search-changed(string);
     callback search-choose(int);

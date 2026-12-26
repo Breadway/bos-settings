@@ -58,6 +58,96 @@ pub fn stamp() -> Option<std::time::SystemTime> {
         .and_then(|meta| meta.modified().ok())
 }
 
+fn palette_stamp() -> Option<std::time::SystemTime> {
+    std::fs::metadata(bread_theme::palette_cache_path())
+        .and_then(|meta| meta.modified())
+        .ok()
+}
+
+/// The mtimes the old 1s poll compared: theme.css and the palette cache.
+fn stamps() -> (Option<std::time::SystemTime>, Option<std::time::SystemTime>) {
+    (stamp(), palette_stamp())
+}
+
+fn theme_dirs() -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    if let Some(dir) = runtime_dir() {
+        dirs.push(dir.join("bread"));
+    }
+    if let Some(parent) = bread_theme::palette_cache_path().parent() {
+        let parent = parent.to_path_buf();
+        if !dirs.contains(&parent) {
+            dirs.push(parent);
+        }
+    }
+    dirs
+}
+
+/// Calls `notify` whenever the theme files change, replacing the old 1s
+/// mtime poll (one idle wakeup per second, forever). The shipping app
+/// watches the same files with the notify crate (inotify under the hood);
+/// here the watcher thread blocks on a raw inotify fd instead: `libc` is
+/// already linked transitively, so this costs no new binary code. Writes
+/// are atomic replaces in a watched parent directory, so dir events are
+/// what matters. If inotify or a directory is unavailable the thread falls
+/// back to the previous 1s stamp poll, so behaviour never regresses.
+pub fn watch_changes<F>(notify: F)
+where
+    F: Fn() + Send + Sync + 'static,
+{
+    std::thread::spawn(move || {
+        let mut current = stamps();
+        let check =
+            |current: &mut (Option<std::time::SystemTime>, Option<std::time::SystemTime>)| {
+                let next = stamps();
+                if next != *current {
+                    *current = next;
+                    notify();
+                }
+            };
+        match inotify_file() {
+            Some(mut file) => loop {
+                use std::io::Read;
+                let mut buf = [0u8; 4096];
+                match file.read(&mut buf) {
+                    Ok(_) => check(&mut current),
+                    Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(_) => break,
+                }
+            },
+            None => loop {
+                std::thread::sleep(std::time::Duration::from_secs(1));
+                check(&mut current);
+            },
+        }
+    });
+}
+
+fn inotify_file() -> Option<std::fs::File> {
+    use std::os::unix::io::FromRawFd;
+    let fd = unsafe { libc::inotify_init1(libc::IN_CLOEXEC) };
+    if fd < 0 {
+        return None;
+    }
+    // SAFETY: fd is a fresh inotify instance owned by this function; the
+    // File closes it on drop, including the watch-failure paths below.
+    let file = unsafe { std::fs::File::from_raw_fd(fd) };
+    let mask = libc::IN_CLOSE_WRITE
+        | libc::IN_MODIFY
+        | libc::IN_MOVED_TO
+        | libc::IN_CREATE
+        | libc::IN_DELETE
+        | libc::IN_ATTRIB;
+    for dir in theme_dirs() {
+        let path = std::ffi::CString::new(dir.as_os_str().as_encoded_bytes()).ok()?;
+        let wd = unsafe { libc::inotify_add_watch(fd, path.as_ptr(), mask) };
+        if wd < 0 {
+            return None;
+        }
+    }
+    Some(file)
+}
+
 fn runtime_dir() -> Option<PathBuf> {
     std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from)
 }

@@ -216,6 +216,10 @@ fn main() -> anyhow::Result<()> {
     display_rescue::recover_at_start();
     display_rescue::revert_on_signal();
     let window = AppWindow::new()?;
+    // Wayland app_id so class-based Hyprland window rules written for the
+    // shipping app match this window too (BSET-184). Set before the window
+    // is shown; the winit adapter reads it when creating the surface.
+    let _ = slint::set_xdg_app_id("bos-settings");
     let _instance_lock = instance.map(|(lock, listener)| {
         let weak = window.as_weak();
         std::thread::spawn(move || {
@@ -256,16 +260,28 @@ fn main() -> anyhow::Result<()> {
     // About on their own threads so neither waits behind Home.
     let load_weak = window.as_weak();
     std::thread::spawn(move || {
-        let fast = data::load_home_fast();
-        let first = fast.clone();
-        let weak = load_weak.clone();
-        let _ = slint::invoke_from_event_loop(move || {
-            if let Some(window) = weak.upgrade() {
-                apply_home_data(&window, &first, true, false);
-            }
+        // The slow phase runs beside the fast phase instead of after it:
+        // both touch disjoint fields, and the fast half still applies the
+        // moment it lands while the bakery dry run continues behind it.
+        let (fast, slow) = std::thread::scope(|scope| {
+            let slow = scope.spawn(data::load_home_slow);
+            let fast = data::load_home_fast();
+            let first = fast.clone();
+            let weak = load_weak.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(window) = weak.upgrade() {
+                    apply_home_data(&window, &first, true, false);
+                }
+            });
+            let slow = slow.join().unwrap_or(data::HomeSlow {
+                cache_bytes: None,
+                update_count: 0,
+                update_error: true,
+                note: Some("Updates: update check failed.".into()),
+            });
+            (fast, slow)
         });
         let mut home = fast;
-        let slow = data::load_home_slow();
         home.cache_bytes = slow.cache_bytes;
         home.update_count = slow.update_count;
         home.update_error = slow.update_error;
@@ -521,43 +537,33 @@ fn main() -> anyhow::Result<()> {
         _screenshot_timer = Some(shot);
     }
 
-    // Slint has no resize callback, so poll the window size the way the CSS
-    // media queries react. Cheap: two property writes only when it changes.
-    let metrics = slint::Timer::default();
-    let metrics_weak = window.as_weak();
-    metrics.start(
-        slint::TimerMode::Repeated,
-        std::time::Duration::from_millis(50),
-        move || {
+    // Responsive metrics follow window resizes via the changed width /
+    // height handlers in app.slint. apply_metrics reads the real window
+    // size and only writes properties when a value actually changes, so
+    // this needs no polling timer (the old 50ms poll cost 20 idle
+    // wakeups per second).
+    {
+        let metrics_weak = window.as_weak();
+        window.on_metrics_changed(move || {
             if let Some(window) = metrics_weak.upgrade() {
                 apply_metrics(&window);
             }
-        },
-    );
+        });
+    }
 
-    let theme_poll = slint::Timer::default();
-    let theme_weak = window.as_weak();
-    let palette_stamp = || {
-        std::fs::metadata(bread_theme::palette_cache_path())
-            .and_then(|meta| meta.modified())
-            .ok()
-    };
-    let mut theme_stamp = (theme::stamp(), palette_stamp());
-    theme_poll.start(
-        slint::TimerMode::Repeated,
-        std::time::Duration::from_millis(1000),
-        move || {
-            let stamp = (theme::stamp(), palette_stamp());
-            if stamp == theme_stamp {
-                return;
-            }
-            theme_stamp = stamp;
-            if let Some(window) = theme_weak.upgrade() {
+    // Theme file changes arrive from the inotify watcher thread in
+    // theme.rs (1s stamp poll only as its fallback), replacing the old
+    // per-second poll of this thread.
+    {
+        let theme_weak = window.as_weak();
+        theme::watch_changes(move || {
+            let weak = theme_weak.clone();
+            let _ = weak.upgrade_in_event_loop(move |window| {
                 apply_palette(&window);
                 apply_theme_cards(&window, &data::shell_preview::list());
-            }
-        },
-    );
+            });
+        });
+    }
 
     let weak = window.as_weak();
     window.on_theme_selected(move |id| {
@@ -695,130 +701,56 @@ fn main() -> anyhow::Result<()> {
     });
 
     // ---- Pages built from the shared Group/Row pieces -------------------
-    // The sidebar owns `page`, so a timer notices a change the way the old
-    // router did, loads that page off the UI thread and applies it.
-    crate::sound::watch_sound();
-    // Settings search destination waiting for its page load, and the last
-    // loaded spec page (for jumps to the page already showing, BSET-137).
+    // The sidebar owns `page`. app.slint's changed-page handler calls
+    // page-changed on every navigation (sidebar clicks, search jumps, tile
+    // actions, second-instance forwards), and PageLoader::check loads the
+    // page off the UI thread. Sound events poke sound-changed from the
+    // pactl watcher thread. The only timer left is the progress ticker,
+    // which runs solely while an update operation streams progress onto a
+    // visible progress page. Nothing polls at idle any more.
     let pending_focus =
         std::sync::Arc::new(std::sync::Mutex::new(Option::<(String, String)>::None));
     let last_page = std::sync::Arc::new(std::sync::Mutex::new(
         Option::<(String, pagedata::Page)>::None,
     ));
-    let loaded = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
-    // The page whose real data is mounted right now. A navigation to a
-    // different page applies that page's shell immediately (see the
-    // timer below); a reload of the page already showing, like the
-    // Sound page after a volume change, keeps its mounted data instead
-    // of flashing the shell.
-    let shown = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
-    let busy = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let page_timer = slint::Timer::default();
+    let loader = Rc::new(PageLoader {
+        state: std::sync::Arc::new(PageState {
+            loaded: std::sync::Arc::new(std::sync::Mutex::new(String::new())),
+            shown: std::sync::Arc::new(std::sync::Mutex::new(String::new())),
+            busy: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            pending_focus: pending_focus.clone(),
+            last_page: last_page.clone(),
+        }),
+        weak: window.as_weak(),
+        update_revision: std::cell::Cell::new(0),
+        progress_timer: slint::Timer::default(),
+        progress_running: std::cell::Cell::new(false),
+    });
     {
-        let weak = window.as_weak();
-        let loaded = loaded.clone();
-        let shown = shown.clone();
-        let busy = busy.clone();
-        let pending_focus = pending_focus.clone();
-        let last_page = last_page.clone();
-        let mut update_revision = 0;
-        page_timer.start(
-            slint::TimerMode::Repeated,
-            std::time::Duration::from_millis(80),
-            move || {
-                let Some(window) = weak.upgrade() else {
-                    return;
-                };
-                let page = window.get_page().to_string();
-                if is_progress_page(&page) {
-                    if let Some(progress) = updates::progress_since(update_revision) {
-                        update_revision = progress.revision;
-                        window.set_update_stage(progress.stage.into());
-                        window.set_update_steps(slint::ModelRc::new(slint::VecModel::from(
-                            progress
-                                .steps
-                                .iter()
-                                .map(|(label, state)| crate::UpdateStep {
-                                    label: label.clone().into(),
-                                    state: state.clone().into(),
-                                })
-                                .collect::<Vec<_>>(),
-                        )));
-                        window.set_update_log(
-                            progress
-                                .log
-                                .into_iter()
-                                .collect::<Vec<_>>()
-                                .join("\n")
-                                .into(),
-                        );
-                    }
-                }
-                if page == "sound" && crate::sound::take_changed() {
-                    *loaded.lock().unwrap() = String::new();
-                }
-                if page == *loaded.lock().unwrap() || busy.load(std::sync::atomic::Ordering::SeqCst)
-                {
-                    return;
-                }
-                if page == "home" || page == "appearance" || page == "about" {
-                    *loaded.lock().unwrap() = page.clone();
-                    *shown.lock().unwrap() = page.clone();
-                    return;
-                }
-                busy.store(true, std::sync::atomic::Ordering::SeqCst);
-                // Mount the new page's shell (its real header plus the
-                // shipping pre-data blocks) before the worker starts, so
-                // the pane shows its loading state instead of going
-                // blank for the seconds a scan, an update check or a du
-                // sweep takes. The scroll reset already happened in the
-                // changed-page handler when the selection moved, and the
-                // search focus settle still runs after the real load.
-                if page != *shown.lock().unwrap() && !window.get_update_busy() {
-                    apply_page(&window, pagedata::shell(&page));
-                }
-                let load_weak = window.as_weak();
-                let loaded = loaded.clone();
-                let shown = shown.clone();
-                let busy = busy.clone();
-                let pending_focus = pending_focus.clone();
-                let last_page = last_page.clone();
-                std::thread::spawn(move || {
-                    let data = pagedata::load(&page);
-                    let _ = slint::invoke_from_event_loop(move || {
-                        if let Some(window) = load_weak
-                            .upgrade()
-                            .filter(|w| w.get_page().as_str() == page)
-                        {
-                            let focus_target = take_pending_focus(&pending_focus, &page);
-                            let focus = focus_target
-                                .as_deref()
-                                .filter(|target| !target.is_empty())
-                                .and_then(|target| {
-                                    search::focus_in_page(&data, target).map(|(block, label)| {
-                                        (block, label, search::estimate_scroll(&data, block))
-                                    })
-                                });
-                            *last_page.lock().unwrap() = Some((page.clone(), data.clone()));
-                            apply_page(&window, data);
-                            *shown.lock().unwrap() = page.clone();
-                            if focus_target.is_some() {
-                                settle_page_focus(&window, focus);
-                            }
-                            parity_marker(&page);
-                        }
-                        *loaded.lock().unwrap() = page.clone();
-                        busy.store(false, std::sync::atomic::Ordering::SeqCst);
-                    });
-                });
-            },
-        );
+        let loader = loader.clone();
+        window.on_page_changed(move || loader.check());
     }
+    {
+        let loader = loader.clone();
+        window.on_sound_changed(move || loader.sound_changed());
+    }
+    crate::sound::watch_sound({
+        let weak = window.as_weak();
+        move || {
+            let _ = weak.upgrade_in_event_loop(|window| {
+                window.invoke_sound_changed();
+            });
+        }
+    });
+    // Covers the initial page (including --page for screenshots), which no
+    // changed-page event fires for.
+    loader.check();
 
     let writes = std::sync::Arc::new(std::sync::Mutex::new(()));
     let act_weak = window.as_weak();
     let row_writes = writes.clone();
     let act_last_page = last_page.clone();
+    let act_loader = loader.clone();
     window.on_page_act(move |block, row, action| {
         let Some(window) = act_weak.upgrade() else {
             return;
@@ -843,6 +775,9 @@ fn main() -> anyhow::Result<()> {
         }
         if let Some(stage_line) = stage_line {
             begin_update(&window, stage_line);
+            // Start the progress ticker now that update-busy is set; it
+            // stops itself once the operation ends.
+            act_loader.check();
         }
         let weak = window.as_weak();
         let writes = row_writes.clone();
@@ -873,6 +808,7 @@ fn main() -> anyhow::Result<()> {
     let block_weak = window.as_weak();
     let block_writes = writes.clone();
     let block_last_page = last_page.clone();
+    let block_loader = loader.clone();
     window.on_page_block_act(move |block, action| {
         let Some(window) = block_weak.upgrade() else {
             return;
@@ -892,6 +828,8 @@ fn main() -> anyhow::Result<()> {
                     "Preparing updates…"
                 },
             );
+            // Start the progress ticker now that update-busy is set.
+            block_loader.check();
         }
         let weak = window.as_weak();
         let writes = block_writes.clone();
@@ -1016,6 +954,180 @@ fn main() -> anyhow::Result<()> {
         anyhow::bail!("screenshot failed: {error}");
     }
     Ok(())
+}
+
+/// Loader state shared with worker threads. Everything here is
+/// Arc/Mutex/Atomic so the load-completion closure can cross to the
+/// worker thread and back; the progress timer is not Send, so it stays
+/// in PageLoader, which lives on the event-loop thread only.
+struct PageState {
+    /// Page whose data is loaded (or being applied from the thread).
+    loaded: std::sync::Arc<std::sync::Mutex<String>>,
+    /// Page whose real data is mounted right now. A navigation to a
+    /// different page applies that page's shell immediately; a reload of
+    /// the page already showing, like Sound after a volume change, keeps
+    /// its mounted data instead of flashing the shell.
+    shown: std::sync::Arc<std::sync::Mutex<String>>,
+    busy: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    pending_focus: std::sync::Arc<std::sync::Mutex<Option<(String, String)>>>,
+    last_page: std::sync::Arc<std::sync::Mutex<Option<(String, pagedata::Page)>>>,
+}
+
+/// Loads spec pages on navigation, driven by events instead of a poll:
+/// `page-changed` from app.slint for navigations, `sound-changed` from the
+/// pactl watcher for Sound reloads, and a progress ticker that only runs
+/// while an update operation is busy on a progress page.
+struct PageLoader {
+    state: std::sync::Arc<PageState>,
+    weak: slint::Weak<AppWindow>,
+    update_revision: std::cell::Cell<u64>,
+    progress_timer: slint::Timer,
+    progress_running: std::cell::Cell<bool>,
+}
+
+impl PageLoader {
+    fn check(self: &Rc<Self>) {
+        let Some(window) = self.weak.upgrade() else {
+            return;
+        };
+        let page = window.get_page().to_string();
+        self.progress_tick(&window, &page);
+        let state = &self.state;
+        if state.busy.load(std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
+        if page == *state.loaded.lock().unwrap() {
+            return;
+        }
+        if page == "home" || page == "appearance" || page == "about" {
+            *state.loaded.lock().unwrap() = page.clone();
+            *state.shown.lock().unwrap() = page.clone();
+            return;
+        }
+        state.busy.store(true, std::sync::atomic::Ordering::SeqCst);
+        // Mount the new page's shell (its real header plus the shipping
+        // pre-data blocks) before the worker starts, so the pane shows its
+        // loading state instead of going blank for the seconds a scan, an
+        // update check or a du sweep takes. The scroll reset already
+        // happened in the changed-page handler when the selection moved,
+        // and the search focus settle still runs after the real load.
+        if page != *state.shown.lock().unwrap() && !window.get_update_busy() {
+            apply_page(&window, pagedata::shell(&page));
+        }
+        let state = self.state.clone();
+        let weak = self.weak.clone();
+        std::thread::spawn(move || {
+            let data = pagedata::load(&page);
+            let _ = slint::invoke_from_event_loop(move || {
+                let Some(window) = weak.upgrade() else {
+                    state.busy.store(false, std::sync::atomic::Ordering::SeqCst);
+                    return;
+                };
+                if window.get_page().as_str() == page.as_str() {
+                    let focus_target = take_pending_focus(&state.pending_focus, &page);
+                    let focus = focus_target
+                        .as_deref()
+                        .filter(|target| !target.is_empty())
+                        .and_then(|target| {
+                            search::focus_in_page(&data, target).map(|(block, label)| {
+                                (block, label, search::estimate_scroll(&data, block))
+                            })
+                        });
+                    *state.last_page.lock().unwrap() = Some((page.clone(), data.clone()));
+                    apply_page(&window, data);
+                    *state.shown.lock().unwrap() = page.clone();
+                    if focus_target.is_some() {
+                        settle_page_focus(&window, focus);
+                    }
+                    parity_marker(&page);
+                }
+                *state.loaded.lock().unwrap() = page.clone();
+                state.busy.store(false, std::sync::atomic::Ordering::SeqCst);
+                if window.get_page().as_str() == "sound" && crate::sound::take_changed() {
+                    *state.loaded.lock().unwrap() = String::new();
+                }
+                // Re-enter check on the event loop: covers a navigation
+                // (or sound change) that landed while this load ran, and
+                // manages the progress ticker. This is where the old
+                // 80ms poll spotted those changes on its next tick.
+                window.invoke_page_changed();
+            });
+        });
+    }
+
+    fn sound_changed(self: &Rc<Self>) {
+        let Some(window) = self.weak.upgrade() else {
+            return;
+        };
+        let state = &self.state;
+        if window.get_page().as_str() != "sound" {
+            // Navigating to Sound loads fresh data anyway; just clear the
+            // mark so it cannot trigger a redundant reload later.
+            let _ = crate::sound::take_changed();
+            return;
+        }
+        if state.busy.load(std::sync::atomic::Ordering::SeqCst) {
+            // The in-flight load's completion re-check consumes the mark.
+            return;
+        }
+        if crate::sound::take_changed() {
+            *state.loaded.lock().unwrap() = String::new();
+            self.check();
+        }
+    }
+
+    /// Applies any new streamed progress for a progress page and keeps the
+    /// 80ms ticker running only while an operation is busy there. Called
+    /// from check() and from the ticker itself; stopping is sticky until a
+    /// later check() sees update-busy again, so idle progress pages cost
+    /// no wakeups.
+    fn progress_tick(self: &Rc<Self>, window: &AppWindow, page: &str) {
+        if is_progress_page(page) {
+            if let Some(progress) = updates::progress_since(self.update_revision.get()) {
+                self.update_revision.set(progress.revision);
+                window.set_update_stage(progress.stage.into());
+                window.set_update_steps(slint::ModelRc::new(slint::VecModel::from(
+                    progress
+                        .steps
+                        .iter()
+                        .map(|(label, state)| crate::UpdateStep {
+                            label: label.clone().into(),
+                            state: state.clone().into(),
+                        })
+                        .collect::<Vec<_>>(),
+                )));
+                window.set_update_log(
+                    progress
+                        .log
+                        .into_iter()
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                        .into(),
+                );
+            }
+        }
+        let want_ticker = is_progress_page(page) && window.get_update_busy();
+        if want_ticker && !self.progress_running.get() {
+            self.progress_running.set(true);
+            let loader = self.clone();
+            self.progress_timer.start(
+                slint::TimerMode::Repeated,
+                std::time::Duration::from_millis(80),
+                move || {
+                    let Some(window) = loader.weak.upgrade() else {
+                        loader.progress_timer.stop();
+                        loader.progress_running.set(false);
+                        return;
+                    };
+                    let page = window.get_page().to_string();
+                    loader.progress_tick(&window, &page);
+                },
+            );
+        } else if !want_ticker && self.progress_running.get() {
+            self.progress_running.set(false);
+            self.progress_timer.stop();
+        }
+    }
 }
 
 fn is_update_page(page: &str) -> bool {
