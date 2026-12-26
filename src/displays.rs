@@ -85,7 +85,9 @@ pub fn load() -> Vec<Monitor> {
     }
     if crate::desktop::is_knead() {
         let found = crate::desktop::ask(&serde_json::json!({ "request": "monitors" }));
-        return parse_monitors(&found.unwrap_or_default());
+        let mut layout = parse_monitors(&found.unwrap_or_default());
+        chosen_vrr(&mut layout, &read_rule_objects());
+        return layout;
     }
     let Some(text) = text("hyprctl", &["monitors", "all", "-j"]) else {
         return Vec::new();
@@ -438,8 +440,8 @@ fn save_rules(layout: &[Monitor]) -> Result<(), String> {
 
 const OVERRIDES: &str = "bos-settings-display-overrides.lua";
 
-/// Knead does not say how a screen is turned or synced, because it cannot do
-/// either yet. What was saved for Hyprland must not be lost over that.
+/// Knead does not say how a screen is turned, because it cannot do that yet.
+/// What was saved for Hyprland must not be lost over that.
 fn with_saved(
     mut layout: Vec<Monitor>,
     rules: &[serde_json::Map<String, serde_json::Value>],
@@ -460,7 +462,18 @@ fn keep_unknown(layout: &mut [Monitor], rules: &[serde_json::Map<String, serde_j
         };
         let number = |key: &str| rule.get(key).and_then(serde_json::Value::as_u64);
         monitor.transform = number("transform").unwrap_or(0).min(7) as u32;
-        monitor.vrr = number("vrr").unwrap_or(0).min(2) as u32;
+    }
+}
+
+/// Knead only says whether variable refresh is running at this moment. What was
+/// chosen is in the saved file.
+fn chosen_vrr(layout: &mut [Monitor], rules: &[serde_json::Map<String, serde_json::Value>]) {
+    for monitor in layout {
+        let rule = rules.iter().find(|rule| {
+            rule.get("output").and_then(serde_json::Value::as_str) == Some(monitor.name.as_str())
+        });
+        let chosen = rule.and_then(|rule| rule.get("vrr")?.as_u64());
+        monitor.vrr = chosen.unwrap_or(0).min(2) as u32;
     }
 }
 
@@ -661,8 +674,18 @@ mod tests {
         let mut layout = [monitor("DVI-I-1"), monitor("eDP-1")];
         layout[0].scale = 1.25;
         keep_unknown(&mut layout, &rules);
-        assert_eq!((layout[0].transform, layout[0].vrr), (1, 2));
+        assert_eq!((layout[0].transform, layout[0].vrr), (1, 0));
         assert_eq!((layout[0].scale, layout[1].transform), (1.25, 0));
+    }
+
+    #[test]
+    fn variable_refresh_in_knead_is_what_was_chosen() {
+        let rule = serde_json::json!({ "output": "eDP-1", "vrr": 2 });
+        let rules = [rule.as_object().cloned().unwrap()];
+        let mut layout = [monitor("eDP-1"), monitor("DP-1")];
+        layout[1].vrr = 1;
+        chosen_vrr(&mut layout, &rules);
+        assert_eq!((layout[0].vrr, layout[1].vrr), (2, 0));
     }
 
     #[test]
