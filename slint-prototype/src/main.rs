@@ -575,7 +575,15 @@ fn main() -> anyhow::Result<()> {
                 apply_theme_cards(&window, &data::shell_preview::list());
             });
         };
-        desktop::follow_look(recolour.clone());
+        let look_weak = window.as_weak();
+        let repaint = recolour.clone();
+        desktop::follow_look(move || {
+            repaint();
+            let appearance = data::load_appearance();
+            let _ = look_weak.upgrade_in_event_loop(move |window| {
+                apply_appearance(&window, &appearance);
+            });
+        });
         theme::watch_changes(recolour);
     }
 
@@ -1523,15 +1531,7 @@ fn apply_palette(window: &AppWindow) {
     let theme = window.global::<Theme>();
     theme.set_bg(theme::solid(palette.bg));
     theme.set_surface(theme::solid(palette.surface));
-    theme.set_surface_2_soft(theme::solid(theme::mix(
-        theme::Rgba {
-            r: 0x1f,
-            g: 0x22,
-            b: 0x26,
-        },
-        palette.bg,
-        0.3,
-    )));
+    theme.set_surface_2_soft(theme::solid(theme::mix(palette.bg, palette.accent, 0.11)));
     // Mixed the way the shell mixes its panels, so the two match.
     theme.set_surface(theme::solid(theme::mix(palette.bg, palette.accent, 0.07)));
     theme.set_surface_2(theme::solid(theme::mix(palette.bg, palette.accent, 0.16)));

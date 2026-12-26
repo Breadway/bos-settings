@@ -4960,6 +4960,7 @@ fn timeout_label(seconds: u32) -> String {
         1200 => "20 minutes".into(),
         1800 => "30 minutes".into(),
         3600 => "1 hour".into(),
+        other if other % 60 == 0 => format!("{} minutes", other / 60),
         other => format!("{other} seconds"),
     }
 }
@@ -5059,10 +5060,9 @@ fn power_action(id: &str, action: &str) -> Result<(), String> {
                     .cloned()
                     .ok_or("Unknown timeout")?;
                 let seconds = TIMEOUTS
-                    .iter()
-                    .copied()
+                    .into_iter()
+                    .chain([current])
                     .find(|value| timeout_label(*value) == label)
-                    .or_else(|| label.strip_suffix(" seconds")?.parse().ok())
                     .ok_or("Unknown timeout")?;
                 match id {
                     "dim" => idle.dim = seconds,
@@ -15125,6 +15125,7 @@ mod action_tests {
             super::timeout_options(470).last().map(String::as_str),
             Some("470 seconds")
         );
+        assert_eq!(super::timeout_label(480), "8 minutes");
     }
 
     #[test]

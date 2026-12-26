@@ -1511,10 +1511,29 @@ fn settings_path() -> PathBuf {
 }
 
 pub fn load_appearance() -> Appearance {
-    std::fs::read_to_string(settings_path())
+    let mut all: serde_json::Value = std::fs::read_to_string(settings_path())
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+        .unwrap_or_else(|| serde_json::json!({}));
+    if crate::desktop::is_knead() {
+        // What is in use, which can come from the wallpaper instead.
+        let look = crate::desktop::ask(&serde_json::json!({ "request": "settings" }));
+        if let Ok(look) = look {
+            use_look(&mut all, &look);
+        }
+    }
+    serde_json::from_value(all).unwrap_or_default()
+}
+
+/// Knead counts in fractions, and this app in whole numbers.
+fn use_look(all: &mut serde_json::Value, look: &serde_json::Value) {
+    let (Some(all), Some(look)) = (all.as_object_mut(), look.as_object()) else {
+        return;
+    };
+    for (key, value) in look {
+        let whole = value.as_f64().map(|n| (n.round() as i64).into());
+        all.insert(key.clone(), whole.unwrap_or_else(|| value.clone()));
+    }
 }
 
 /// Merge the keys this page owns into the existing JSON object and reload
@@ -1557,6 +1576,20 @@ pub fn save_appearance(appearance: &Appearance) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_look_in_use_wins_over_the_file() {
+        let mut all = serde_json::json!({ "active_border": "rgba(88c0d0ff)", "layout": "master" });
+        let look = serde_json::json!({
+            "active_border": "rgba(e7b86aff)", "gaps_in": 4.0, "blur_enabled": false,
+            "spring": { "damping": 20.0 },
+        });
+        use_look(&mut all, &look);
+        let made: Appearance = serde_json::from_value(all).unwrap();
+        assert_eq!(made.active_border, "rgba(e7b86aff)");
+        assert_eq!((made.gaps_in, made.blur_enabled), (4, false));
+        assert_eq!(made.layout, "master");
+    }
 
     #[test]
     fn appearance_round_trips_only_its_own_keys() {
