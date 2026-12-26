@@ -17,29 +17,16 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: Tauri build prerequisites
+      - name: build prerequisites
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y -qq libwebkit2gtk-4.1-dev libgtk-3-dev \
-            libayatana-appindicator3-dev librsvg2-dev libssl-dev pkg-config
+          sudo apt-get install -y -qq libfontconfig1-dev libfreetype-dev \
+            libxkbcommon-dev libwayland-dev pkg-config
 
       - uses: dtolnay/rust-toolchain@1.96.0
 
       - uses: actions/checkout@v4
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
-
-      - name: build frontend
-        run: |
-          set -euo pipefail
-          cd frontend
-          npm ci
-          npm run build
 
       - name: clone bread-ecosystem (main)
         run: |
@@ -51,18 +38,19 @@ jobs:
       - name: resolve dev dependencies to main
         run: |
           set -euo pipefail
-          cd src
+          cd slint-prototype
           bash "${ECOSYSTEM_CI_DIR}/scripts/dev-deps.sh" --root .
           rm -rf "${ECOSYSTEM_CI_DIR}"
 
       - name: build
-        run: cargo build --release --manifest-path src/Cargo.toml --target-dir target
+        # From inside, so that the patched dependencies are used.
+        run: cd slint-prototype && cargo build --release --target-dir ../target
 
       - name: capture debug symbols
         run: |
           set -euo pipefail
           mkdir -p symbols
-          cp target/release/bos-settings symbols/
+          cp target/release/bos-settings-slint symbols/bos-settings
 
       - uses: actions/upload-artifact@v4
         with:
@@ -73,13 +61,13 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist
-          cp "target/release/bos-settings" "dist/bos-settings-x86_64"
+          cp "target/release/bos-settings-slint" "dist/bos-settings-x86_64"
           strip "dist/bos-settings-x86_64"
           sha256sum "dist/bos-settings-x86_64" | awk '{print $1}' > "dist/bos-settings-x86_64.sha256"
           cp "packaging/bos-settings.desktop" dist/
           cp "LICENSE" dist/
           cp "bakery.toml" dist/
-          cp "src/dev-deps.lock.txt" dist/
+          cp "slint-prototype/dev-deps.lock.txt" dist/
 
       - uses: actions/upload-artifact@v4
         with:

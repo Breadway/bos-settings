@@ -18,6 +18,8 @@ mod breadram;
 mod breadsearch;
 mod breadshot;
 mod config;
+#[path = "../../src/src/breadbug.rs"]
+mod crash;
 mod data;
 mod desktop;
 mod display_rescue;
@@ -202,6 +204,11 @@ fn main() -> anyhow::Result<()> {
         display_rescue::run_watchdog(&args);
         return Ok(());
     }
+    crash::enable(
+        "settings",
+        crash::options(env!("CARGO_PKG_VERSION")),
+        "BOS_SETTINGS_TEST_PANIC_AFTER_TICKS",
+    );
     let mut instance = None;
     if !args
         .iter()
@@ -991,6 +998,10 @@ fn main() -> anyhow::Result<()> {
         let _ = slint::quit_event_loop();
         slint::CloseRequestResponse::HideWindow
     });
+    // Tells breadd that the window has not frozen.
+    let alive = slint::Timer::default();
+    let every = std::time::Duration::from_secs(2);
+    alive.start(slint::TimerMode::Repeated, every, crash::tick);
     window.run()?;
     if let Some(error) = screenshot_error.borrow_mut().take() {
         anyhow::bail!("screenshot failed: {error}");
