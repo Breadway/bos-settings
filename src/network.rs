@@ -175,7 +175,7 @@ pub fn parse_networks(text: &str) -> Vec<SavedNetwork> {
 
 /// Per-network keys this editor owns. Anything else a saved network carries (a
 /// breadcrumbs field this app does not model, or one added by hand) is copied
-/// across untouched, the same merge the shipping backend does.
+/// across untouched, the same merge the old backend does.
 const MANAGED_NETWORK_KEYS: [&str; 3] = ["ssid", "password", "hidden"];
 
 fn write_networks(networks: &[SavedNetwork], passwords: &[(String, String)]) -> Result<(), String> {
@@ -592,21 +592,6 @@ pub fn connect(ssid: &str, password: Option<&str>) -> Result<(), String> {
         } else {
             message
         })
-    }
-}
-
-pub fn forget(ssid: &str) -> Result<(), String> {
-    if !valid_id(ssid) {
-        return Err("invalid network name".into());
-    }
-    let out = Command::new("nmcli")
-        .args(["connection", "delete", "id", ssid])
-        .output()
-        .map_err(|error| error.to_string())?;
-    if out.status.success() {
-        Ok(())
-    } else {
-        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
     }
 }
 

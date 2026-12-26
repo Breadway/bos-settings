@@ -8,8 +8,7 @@ publish = false
 
 [dependencies]
 anyhow = "1"
-# Token-derived theme previews call the same registry the shipping app
-# links (src/Cargo.toml pins the same tag); the shell module is gtk-free.
+# The shell module, used for the theme previews, is free of GTK.
 bread-theme = { git = "https://git.breadway.dev/Breadway/bread-ecosystem", tag = "v0.8.2" }
 # Crash reports, as every other bread app sends them.
 bread-utils = { git = "https://git.breadway.dev/Breadway/bread-ecosystem", tag = "v0.8.2", features = ["bread-client"] }
@@ -41,7 +40,7 @@ slint = { version = "1.18", default-features = false, features = [
 # previously declared tokio dependency was unused and has been removed.)
 libc = "0.2"
 
-# Wallpaper thumbnails decode in the prototype; image decoding in an
+# Wallpaper thumbnails decode in this app; image decoding in an
 # unoptimised debug build takes seconds per 4K file.
 [profile.dev.package."*"]
 opt-level = 2

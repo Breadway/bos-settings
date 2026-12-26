@@ -325,21 +325,6 @@ pub fn hint_note(status: &SecureBootStatus) -> String {
     status.hint_message.clone()
 }
 
-pub fn enable_hint(state: &str) -> &'static str {
-    match state {
-        "setup-mode" => {
-            "Enrolls the Secure Boot keys and signs the boot files. Needs the admin password."
-        }
-        "signing-failed" => {
-            "Finishes enrollment and signs the boot files. Needs the admin password."
-        }
-        "off" => "Clear the Secure Boot keys in firmware setup first; see the steps above.",
-        "bios" => "Not available on a BIOS boot.",
-        "enrolled" => "Secure Boot is already enabled.",
-        _ => "Check that bos-secureboot-enable and sbctl are installed.",
-    }
-}
-
 pub fn get_secure_boot_status() -> SecureBootStatus {
     let (program, args) = status_invocation();
     let probe = probe_status_with(program, &args);
@@ -548,7 +533,6 @@ mod tests {
                 !status_for(state).can_enable,
                 "{state} must not enable enrollment"
             );
-            assert!(!enable_hint(state).is_empty());
         }
         assert!(
             resolve_status(

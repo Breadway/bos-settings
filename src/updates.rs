@@ -8,7 +8,7 @@ use std::sync::{LazyLock, Mutex};
 pub struct Progress {
     pub stage: String,
     pub log: std::collections::VecDeque<String>,
-    /// Per-job steps for update-everything, mirroring the shipping app's
+    /// Per-job steps for update-everything, mirroring the old app's
     /// updateRun.steps: ("label", "waiting" | "running" | "done" | "failed").
     pub steps: Vec<(String, String)>,
     pub revision: u64,
@@ -50,7 +50,7 @@ pub(crate) fn mark_step(index: usize, state: &str) {
 }
 
 /// The snapshot step failed: the user cancelled the snapshot-less confirm,
-/// matching the shipping app marking its first step failed (BSET-136).
+/// matching the old app marking its first step failed (BSET-136).
 pub(crate) fn fail_first_step() {
     mark_step(0, "failed");
 }
@@ -73,7 +73,6 @@ fn append(line: String) {
 #[derive(Clone, Debug)]
 pub struct Pending {
     pub name: String,
-    pub current: String,
     pub latest: String,
 }
 
@@ -86,7 +85,7 @@ pub struct Firmware {
     pub security_database: bool,
 }
 
-/// A spawn failure keeps the OS error, matching the shipping commands
+/// A spawn failure keeps the OS error, matching the old commands
 /// ("couldn't run bakery: No such file or directory (os error 2)").
 fn text_checked(program: &str, args: &[&str]) -> Result<(bool, String), String> {
     let out = Command::new(program)
@@ -122,16 +121,12 @@ pub fn parse_pacman_updates(text: &str) -> Vec<Pending> {
             }
             let mut parts = line.split_whitespace();
             let name = parts.next()?.to_string();
-            let current = parts.next()?.to_string();
+            parts.next()?;
             if parts.next()? != "->" {
                 return None;
             }
             let latest = parts.next()?.to_string();
-            Some(Pending {
-                name,
-                current,
-                latest,
-            })
+            Some(Pending { name, latest })
         })
         .collect()
 }
@@ -161,21 +156,16 @@ fn parse_would_update(line: &str) -> Option<Pending> {
     if name.is_empty() {
         return None;
     }
-    Some(Pending {
-        name,
-        current: String::new(),
-        latest,
-    })
+    Some(Pending { name, latest })
 }
 
 fn parse_updating_arrow(line: &str) -> Option<Pending> {
     // "updating bakery 0.7.2 → 0.7.3"
     let line = line.strip_prefix("updating ")?;
     let (name, rest) = line.split_once(' ')?;
-    let (current, latest) = rest.split_once('→')?;
+    let (_, latest) = rest.split_once('→')?;
     Some(Pending {
         name: name.trim().to_string(),
-        current: current.trim().to_string(),
         latest: latest.trim().to_string(),
     })
 }
@@ -302,7 +292,7 @@ pub fn firmware() -> Result<Vec<Firmware>, String> {
 /// checked without touching the system.
 fn plan_update(kind: &str, name: &str) -> Result<(&'static str, Vec<String>), String> {
     Ok(match kind {
-        // The shipping app's shape: pacman authenticates through polkit (a GUI
+        // The old app's shape: pacman authenticates through polkit (a GUI
         // prompt) and never waits on a terminal. yay used to be started in a
         // terminal window, which made updating depend on kitty being
         // installed and left no result the app could read.
@@ -516,7 +506,7 @@ pub fn track() -> Result<String, String> {
 }
 
 /// Port of parse_track_show in src/src/commands/channel.rs. Live bakery
-/// prints "Track  dev", which no exact-line check matches: the shipping
+/// prints "Track  dev", which no exact-line check matches: the old
 /// app reaches "dev" through the substring fallback below, while the old
 /// Slint parser fell through to the "stable" default.
 fn parse_track(text: &str) -> String {
@@ -610,7 +600,7 @@ Would update  breadcast  1.2.3
     #[test]
     fn track_parses_live_bakery_output() {
         // `bakery track show` on the dev track prints exactly this; the
-        // shipping fallback finds "dev" as a substring (stable and beta do
+        // old fallback finds "dev" as a substring (stable and beta do
         // not appear in the text).
         assert_eq!(parse_track("Track  dev\n"), "dev");
         assert_eq!(parse_track("Track  beta\n"), "beta");

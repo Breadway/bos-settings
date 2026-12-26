@@ -1,5 +1,4 @@
-//! Colours for the prototype, taken from the same place the shipping app
-//! gets them.
+//! Colours, taken from the desktop's own theme.
 //!
 //! `bread-theme` writes `$XDG_RUNTIME_DIR/bread/theme.css` with the GTK
 //! `@define-color` names. The settings window's accent is that file's
@@ -163,7 +162,7 @@ fn theme_dirs() -> Vec<PathBuf> {
 }
 
 /// Calls `notify` whenever the theme files change, replacing the old 1s
-/// mtime poll (one idle wakeup per second, forever). The shipping app
+/// mtime poll (one idle wakeup per second, forever). The old app
 /// watches the same files with the notify crate (inotify under the hood);
 /// here the watcher thread blocks on a raw inotify fd instead: `libc` is
 /// already linked transitively, so this costs no new binary code. Writes

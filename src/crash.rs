@@ -37,16 +37,6 @@ pub fn options(version: &str) -> BugOptions {
     BugOptions::new(version)
 }
 
-/// Queue one frontend error for the breadd store through the active guard.
-pub fn log(level: &str, message: &str) {
-    if let Some(slot) = GUARD.get() {
-        let guard = slot.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(guard) = guard.as_ref() {
-            guard.log(level, message);
-        }
-    }
-}
-
 fn parse_test_trigger(value: Option<&str>) -> Option<u64> {
     value?.trim().parse::<u64>().ok().filter(|n| *n > 0)
 }

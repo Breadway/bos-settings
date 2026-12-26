@@ -44,7 +44,7 @@ pub struct Settings {
 pub const PRIVACY_URL: &str = "https://bos.breadway.dev/#reports";
 pub const DEFAULT_STORE_CAP: u64 = 32 << 20;
 
-/// The consent notice, mirrored from bread-bug's consent.rs (the shipping
+/// The consent notice, mirrored from bread-bug's consent.rs (the old
 /// settings page renders the same text from there). Keep the two in step:
 /// the notice states the same three promises in both places.
 pub const CONSENT_TEXT: &str = "\
@@ -144,7 +144,7 @@ pub struct AppChoice {
 
 /// Apps that can be excluded: everything installed plus anything already
 /// excluded or holding stored data, so an exclusion can always be undone.
-/// Pure merge over the three sources, mirroring the shipping app_choices.
+/// Pure merge over the three sources, mirroring the old app_choices.
 fn choices_from(installed: &[String], stored: &[String], excluded: &[String]) -> Vec<AppChoice> {
     let mut ids: Vec<String> = installed
         .iter()
@@ -650,7 +650,7 @@ mod tests {
         assert_eq!(stored_app_ids_at(&shipping), ["clip"]);
         assert_eq!(store_bytes_at(&shipping), 5);
 
-        // Wipe operates on the shipping root and removes its apps dir.
+        // Wipe operates on the old root and removes its apps dir.
         wipe_local_at(&shipping).unwrap();
         assert!(!shipping.join("apps").exists());
         assert!(wrong.join("apps").join("wrongapp").exists());

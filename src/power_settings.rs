@@ -400,7 +400,6 @@ enum Protection {
 pub struct ProtectionInfo {
     pub kind: &'static str,
     pub enabled: bool,
-    pub limit_pct: Option<i64>,
 }
 
 fn parse_charge_types(text: &str) -> (Option<String>, Vec<String>) {
@@ -540,20 +539,17 @@ pub fn protection_info() -> Option<ProtectionInfo> {
     let protection = detect_protection()?;
     let enabled = protection_enabled(&protection);
     Some(match &protection {
-        Protection::Thresholds { end, .. } => ProtectionInfo {
+        Protection::Thresholds { .. } => ProtectionInfo {
             kind: "thresholds",
             enabled,
-            limit_pct: Some(read_threshold(end)),
         },
         Protection::ChargeTypes(_) => ProtectionInfo {
             kind: "charge_types",
             enabled,
-            limit_pct: None,
         },
         Protection::Conservation(_) => ProtectionInfo {
             kind: "conservation",
             enabled,
-            limit_pct: None,
         },
     })
 }

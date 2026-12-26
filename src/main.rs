@@ -220,7 +220,7 @@ fn main() -> anyhow::Result<()> {
     display_rescue::revert_on_signal();
     let window = AppWindow::new()?;
     // Wayland app_id so class-based Hyprland window rules written for the
-    // shipping app match this window too (BSET-184). Set before the window
+    // old app match this window too (BSET-184). Set before the window
     // is shown; the winit adapter reads it when creating the surface.
     let _ = slint::set_xdg_app_id("bos-settings");
     let _instance_lock = instance.map(|(lock, listener)| {
@@ -250,7 +250,7 @@ fn main() -> anyhow::Result<()> {
 
     // First painted frame is the full shell: sidebar plus the Home
     // skeleton (greeting, lede, placeholder tiles and attention rows in
-    // their shipping pre-data states). The skeleton only reads local
+    // their old pre-data states). The skeleton only reads local
     // files, so it lands before the event loop starts instead of leaving
     // the main pane empty while the slow reads run.
     apply_home_data(&window, &data::home_skeleton(), true, true);
@@ -299,7 +299,6 @@ fn main() -> anyhow::Result<()> {
             let mut state = load_state.lock().unwrap();
             state.slow = Some(slow);
             state.show(&window);
-            parity_marker("home");
             startup_marker("home ready");
         });
     });
@@ -310,7 +309,6 @@ fn main() -> anyhow::Result<()> {
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(window) = appearance_weak.upgrade() {
                 apply_appearance(&window, &appearance);
-                parity_marker("appearance");
             }
         });
     });
@@ -321,7 +319,6 @@ fn main() -> anyhow::Result<()> {
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(window) = about_weak.upgrade() {
                 apply_about(&window, &about);
-                parity_marker("about");
             }
         });
     });
@@ -1110,7 +1107,6 @@ impl PageLoader {
                         settle_page_focus(&window, focus);
                     }
                     *state.loaded.lock().unwrap() = page.clone();
-                    parity_marker(&page);
                 }
                 if window.get_page().as_str() == "sound" && crate::sound::take_changed() {
                     *state.loaded.lock().unwrap() = String::new();
@@ -1272,24 +1268,16 @@ fn process_start() -> std::time::Instant {
     *START.get_or_init(std::time::Instant::now)
 }
 
-/// Startup phase timings, under the same env gate as PAGE READY so
+/// Startup phase timings, only with BOS_SETTINGS_STARTUP_TIMES set so
 /// normal runs stay quiet. The shell marker fires when the skeleton is
 /// applied (before the event loop, so the first frame paints it); the
 /// home marker fires when the slow phase lands the full Home data.
 fn startup_marker(phase: &str) {
-    if std::env::var_os("BOS_SETTINGS_PARITY_MARKER").is_some() {
+    if std::env::var_os("BOS_SETTINGS_STARTUP_TIMES").is_some() {
         eprintln!(
             "STARTUP {phase} after {} ms",
             process_start().elapsed().as_millis()
         );
-    }
-}
-
-fn parity_marker(page: &str) {
-    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-    if std::env::var_os("BOS_SETTINGS_PARITY_MARKER").is_some() {
-        let start = START.get_or_init(std::time::Instant::now);
-        eprintln!("PAGE READY {page} after {} ms", start.elapsed().as_millis());
     }
 }
 
@@ -1628,7 +1616,7 @@ fn apply_palette(window: &AppWindow) {
     theme.set_line(theme::with_alpha(palette.fg, 0.08));
     // app.css: color-mix(in oklab, accent 18%, transparent). Keep it
     // translucent so it picks up each surface it sits on (page, sidebar,
-    // cards) the way the shipping app does.
+    // cards) the way the old app does.
     theme.set_accent_soft(theme::with_alpha(palette.accent, 0.18));
     theme.set_accent_line(theme::with_alpha(palette.accent, 0.55));
     if font_installed("Varela Round") {
@@ -2367,9 +2355,4 @@ fn home_tasks() -> Vec<HomeTask> {
         page: page.into(),
     })
     .collect()
-}
-
-#[allow(dead_code)]
-fn _keep_rc() -> Rc<()> {
-    Rc::new(())
 }

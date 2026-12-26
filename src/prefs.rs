@@ -1,5 +1,5 @@
 //! hypr/bos-settings-v2.json plus the managed Lua include, matching the
-//! shipping desktop preferences backend. Saving updates the JSON, the include,
+//! old desktop preferences backend. Saving updates the JSON, the include,
 //! the hook in hyprland.lua, GTK font and cursor sizes, then reloads Hyprland.
 
 use std::path::{Path, PathBuf};

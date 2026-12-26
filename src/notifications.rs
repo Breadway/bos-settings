@@ -100,28 +100,9 @@ pub fn cycle_app(name: &str) -> Result<(), String> {
     save(&preferences)
 }
 
-/// Cycle a policy value without touching D-Bus, so the mapping is testable.
-pub fn next_policy(current: &str) -> &'static str {
-    match current {
-        "all" => "banners",
-        "banners" => "history",
-        "history" => "off",
-        _ => "all",
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn policies_cycle_through_every_state() {
-        assert_eq!(next_policy("all"), "banners");
-        assert_eq!(next_policy("banners"), "history");
-        assert_eq!(next_policy("history"), "off");
-        assert_eq!(next_policy("off"), "all");
-        assert_eq!(next_policy("nonsense"), "all");
-    }
 
     #[test]
     fn unmodelled_keys_survive_a_toggle_edit() {
@@ -138,7 +119,7 @@ mod tests {
             .and_then(Value::as_bool)
             .unwrap_or(false);
         preferences["dnd"] = Value::Bool(!value);
-        preferences["apps"]["chat"] = Value::String(next_policy("banners").into());
+        preferences["apps"]["chat"] = Value::String("history".into());
         assert_eq!(preferences["dnd"], Value::Bool(true));
         assert_eq!(preferences["apps"]["chat"], Value::String("history".into()));
         assert_eq!(preferences["future_key"]["keep"], Value::Bool(true));

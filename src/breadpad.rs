@@ -23,7 +23,7 @@ pub struct Config {
     pub calendar_enabled: bool,
     pub calendar_url: String,
     pub calendar_username: String,
-    /// Write-only, same as the shipping app: an empty value keeps the stored
+    /// Write-only, same as the old app: an empty value keeps the stored
     /// password instead of clearing it.
     pub calendar_password: String,
 }

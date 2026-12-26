@@ -348,17 +348,6 @@ pub fn statement(monitor: &Monitor) -> Result<String, String> {
     ))
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct MonitorRule {
-    pub output: String,
-    pub mode: String,
-    pub position: String,
-    pub scale: String,
-    pub transform: Option<u32>,
-    pub vrr: Option<u32>,
-    pub mirror: Option<String>,
-}
-
 fn rules_path() -> std::path::PathBuf {
     crate::config::config_dir().join("hypr/monitors.json")
 }
@@ -379,92 +368,6 @@ fn read_rule_objects() -> Vec<serde_json::Map<String, serde_json::Value>> {
                 .collect()
         })
         .unwrap_or_default()
-}
-
-fn rule_from_object(object: &serde_json::Map<String, serde_json::Value>) -> Option<MonitorRule> {
-    let output = object.get("output")?.as_str()?.to_string();
-    let scale = match object.get("scale") {
-        Some(serde_json::Value::String(text)) => text.clone(),
-        Some(serde_json::Value::Number(number)) => number.to_string(),
-        _ => "auto".into(),
-    };
-    Some(MonitorRule {
-        output,
-        mode: object
-            .get("mode")
-            .and_then(|value| value.as_str())
-            .unwrap_or("preferred")
-            .into(),
-        position: object
-            .get("position")
-            .and_then(|value| value.as_str())
-            .unwrap_or("auto")
-            .into(),
-        scale,
-        transform: object
-            .get("transform")
-            .and_then(|value| value.as_u64())
-            .map(|value| value as u32),
-        vrr: object
-            .get("vrr")
-            .and_then(|value| value.as_u64())
-            .map(|value| value as u32),
-        mirror: object
-            .get("mirror")
-            .and_then(|value| value.as_str())
-            .map(str::to_string),
-    })
-}
-
-pub fn get_monitor_rules() -> Vec<MonitorRule> {
-    let rules: Vec<MonitorRule> = read_rule_objects()
-        .iter()
-        .filter_map(rule_from_object)
-        .collect();
-    if rules.is_empty() {
-        vec![MonitorRule {
-            output: String::new(),
-            mode: "preferred".into(),
-            position: "auto".into(),
-            scale: "auto".into(),
-            transform: None,
-            vrr: None,
-            mirror: None,
-        }]
-    } else {
-        rules
-    }
-}
-
-pub fn save_monitor_rules(rules: &[MonitorRule]) -> Result<(), String> {
-    let objects: Vec<serde_json::Value> = rules
-        .iter()
-        .map(|rule| {
-            let mut object = serde_json::Map::new();
-            object.insert("output".into(), rule.output.clone().into());
-            object.insert("mode".into(), rule.mode.clone().into());
-            object.insert("position".into(), rule.position.clone().into());
-            object.insert("scale".into(), rule.scale.clone().into());
-            if let Some(transform) = rule.transform {
-                object.insert("transform".into(), transform.into());
-            }
-            if let Some(vrr) = rule.vrr {
-                object.insert("vrr".into(), vrr.into());
-            }
-            if let Some(mirror) = &rule.mirror {
-                object.insert("mirror".into(), mirror.clone().into());
-            }
-            serde_json::Value::Object(object)
-        })
-        .collect();
-    let root = serde_json::json!({ "monitors": objects });
-    crate::config::atomic_write(
-        &rules_path(),
-        &serde_json::to_string_pretty(&root).map_err(|error| error.to_string())?,
-    )
-    .map_err(|error| error.to_string())?;
-    crate::util::hypr_reload();
-    Ok(())
 }
 
 /// A screen has to be set up before the ones that mirror it.

@@ -1,4 +1,4 @@
-// Generic renderer for pages built from the shipping app's shared pieces:
+// Generic renderer for pages built from the old app's shared pieces:
 // ViewScaffold, Group, Row, Switch, SelectField, SliderField, ui-item,
 // dev-card, hero-card and chips. The page data comes from src/pagedata.rs.
 
@@ -62,7 +62,7 @@ export struct SpecRow {
     stage-bh: float,
 }
 
-// One update-everything step (the shipping app's updateRun.steps): a label
+// One update-everything step (the old app's updateRun.steps): a label
 // and a waiting/running/done/failed state.
 export struct UpdateStep {
     label: string,
@@ -93,7 +93,7 @@ export struct SpecBlock {
     advanced: bool,
 }
 
-// Native <select> look with the shipping field's auto width:
+// Native <select> look with the old field's auto width:
 // min-width 22ch, padding 6px 10px, radius 10, background --bg, no border.
 component SelectControl inherits Rectangle {
     in property <string> text;
@@ -129,7 +129,7 @@ component SelectControl inherits Rectangle {
 }
 
 // Dark replacement for the std-widgets ComboBox, whose stock look renders
-// light gray against the shipping SelectField's dark field (BSET-135).
+// light gray against the old SelectField's dark field (BSET-135).
 // Same geometry as SelectControl; the popup lists every option and reports
 // the picked index exactly like ComboBox's selected signal did.
 export component ChoiceControl inherits Rectangle {
@@ -536,7 +536,7 @@ component PickCard inherits Rectangle {
 // Sound.svelte `.btn.small.ghost.icon`: the device volume mute/unmute button.
 // CSS sizes the box to 38x28 (`.btn.small` padding 5px 10px + 16px glyph +
 // 1px border, radius 10px). No hover fill: .btn.ghost (app.css:177) overrides
-// .btn:hover at equal specificity, so the shipping button stays transparent.
+// .btn:hover at equal specificity, so the old button stays transparent.
 component SoundIconButton inherits Rectangle {
     in property <string> icon;
     callback clicked();
@@ -584,7 +584,7 @@ component SoundSmallButton inherits Rectangle {
 
 // Sound.svelte `.secondary.mute`: the per-app Mute/Muted button (padding 6px
 // 12px, radius 10px, surface-2 fill, 13.5px inherited body text). The scoped
-// .secondary class has no :hover rule in shipping, so none here either.
+// .secondary class has no :hover rule in the old app, so none here either.
 component SoundSecondaryButton inherits Rectangle {
     in property <string> text;
     callback clicked();
@@ -615,7 +615,7 @@ component SoundDeviceVolume inherits Rectangle {
     callback act(string);
     width: 100%;
     height: 46px;
-    // The 1px left offset mirrors the shipping card border inside the 716px
+    // The 1px left offset mirrors the old card border inside the 716px
     // column; the range's x/width match the captured 787..1368 track inside
     // the 737..1419 content box, with the 5ch pct box at the right.
     SoundIconButton {
@@ -1170,7 +1170,7 @@ component SpecRowView inherits VerticalLayout {
     // Set when settings search focused this exact row (BSET-137).
     in property <bool> attention: false;
     // A long operation is running on this page (SpecPage actions-locked):
-    // action buttons take their disabled look here, matching the shipping
+    // action buttons take their disabled look here, matching the old
     // disabled={busy} attributes, not just the click guard in SpecPage.
     in property <bool> locked: false;
     callback act(string);
@@ -1574,7 +1574,7 @@ component SpecRowView inherits VerticalLayout {
                     ghost: !data.primary;
                     primary: data.primary;
                     // Navigation rows (open:) stay enabled-looking, as the
-                    // shipping rollback "Open" has no disabled attribute.
+                    // old rollback "Open" has no disabled attribute.
                     enabled: data.enabled && !(root.locked && !data.action.starts-with("open:"));
                     clicked => {
                         if data.tag == "confirm" || data.tag == "confirm-aur" || data.tag == "confirm-explicit" {
@@ -2626,7 +2626,7 @@ component SpecRowView inherits VerticalLayout {
         }
     }
 
-    // A row of plain push buttons (the shipping profile picker): each
+    // A row of plain push buttons (the old profile picker): each
     // option is its own button with no selection state, unlike SegControl.
     if data.kind == "buttons": HorizontalLayout {
         width: 100%;
@@ -2675,7 +2675,7 @@ component SpecRowView inherits VerticalLayout {
         }
     }
 
-    // A shortcut bind's top row, matching the shipping Keybinds card: the
+    // A shortcut bind's top row, matching the old Keybinds card: the
     // action title flexes to fill the row, the combination renders as kbd
     // chips inside the capture button, and Remove sits beside it. The
     // editing fields live behind the Options disclosure row that follows.
@@ -2733,7 +2733,7 @@ component SpecRowView inherits VerticalLayout {
                 // Centring wrapper: the chip group is 19px tall inside the
                 // 33px capture box, and a bare HorizontalLayout left it at
                 // the box top while the label text centred on the row.
-                // .capture is display:flex align-items:center in shipping.
+                // .capture is display:flex align-items:center in the old app.
                 if !key-capture.has-focus && data.options.length > 0: VerticalLayout {
                     vertical-stretch: 1;
                     alignment: center;
@@ -2844,7 +2844,7 @@ component SpecRowView inherits VerticalLayout {
         }
     }
 
-    // The bind card's Options summary: the shipping <details> line at
+    // The bind card's Options summary: the old <details> line at
     // 11.5px with a 4px gap above it, inside the same card as the top row
     // (no separator line, which the row above already drew).
     if data.kind == "shortcut-options": Rectangle {
@@ -3527,7 +3527,7 @@ component SpecRowView inherits VerticalLayout {
         }
     }
 
-    // An error row is the shipping .msg.bad paragraph: same wrapping, in
+    // An error row is the old .msg.bad paragraph: same wrapping, in
     // the red token instead of muted.
     if data.kind == "error": VerticalLayout {
         width: 100%;

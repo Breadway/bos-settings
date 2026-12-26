@@ -330,9 +330,11 @@ mod tests {
         let doc = "[adapters.power]\nenabled = false\n"
             .parse::<DocumentMut>()
             .unwrap();
-        let mut cfg = Config::default();
-        cfg.power_poll_interval_secs = 9;
-        cfg.adapter_power = true;
+        let cfg = Config {
+            power_poll_interval_secs: 9,
+            adapter_power: true,
+            ..Config::default()
+        };
         let doc = write_doc(doc, &cfg);
         let text = doc.to_string();
         assert!(text.contains("poll_interval_secs = 9"));

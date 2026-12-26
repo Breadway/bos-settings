@@ -283,7 +283,7 @@ pub fn restic_init() -> Result<String, String> {
     run_restic("restic init", &["init".into()], &config)
 }
 
-/// Runs restic backup once. The shipping Backup view decides when to
+/// Runs restic backup once. The old Backup view decides when to
 /// initialize a new repository from the streamed error, so this helper
 /// leaves initialization to the caller (see `backup_now`).
 pub fn restic_backup_raw() -> Result<String, String> {
@@ -735,7 +735,7 @@ pub fn snapshot_when(date: &str, today: &str) -> String {
     }
 }
 
-/// restic returns RFC 3339 timestamps; the shipping sheet shows the browser's
+/// restic returns RFC 3339 timestamps; the old sheet shows the browser's
 /// medium date and short time ("Dec 19, 2026, 1:38 PM").
 pub fn restic_time_label(time: &str) -> String {
     let out = Command::new("date")
@@ -840,10 +840,6 @@ pub fn delete_snapshot(number: &str) -> Result<(), String> {
     } else {
         Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
     }
-}
-
-pub fn reboot() {
-    let _ = Command::new("systemctl").arg("reboot").spawn();
 }
 
 #[cfg(test)]

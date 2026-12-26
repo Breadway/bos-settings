@@ -11,6 +11,9 @@ This is not a GTK4 app. There is no `package.yml` pacman workflow here; bakery i
 - `src/`: pages, and everything that reads or changes the system.
 - `ui/`: the interface, in Slint.
 - `scripts/gen-icons.py`: makes `src/icons.rs`.
+- Comments and tests that name a `.svelte` file, `src/src/` or "the old app" say
+  where a layout or rule came from: the Tauri and Svelte app, in the history up to
+  `v0.10.0`. This app no longer has to match it.
 - Config edits are non-destructive (`toml_edit` / `bread_utils::tomlcfg`) except for JSON files that have no comments to preserve.
 
 ## Remotes

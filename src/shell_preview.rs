@@ -1,4 +1,4 @@
-//! Shared Appearance preview model for the Tauri and Slint frontends.
+//! Small previews of the bar and launcher for the Appearance page.
 
 use bread_theme::shell::{self, BarBorder, LauncherMode, ThemeSource, Width, WindowOrientation};
 use serde::Serialize;

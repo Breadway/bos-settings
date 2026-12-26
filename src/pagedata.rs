@@ -1,7 +1,7 @@
 //! Data for every sidebar page that used to fall through to the placeholder.
 //!
 //! Each page is a flat list of blocks that ui/spec.slint renders with the
-//! shipping app's shared Group/Row/hero/dev-card pieces, so geometry stays
+//! old app's shared Group/Row/hero/dev-card pieces, so geometry stays
 //! identical across pages. Reads mirror src/src/commands/*; nothing here shells
 //! out to bos-settings itself.
 
@@ -388,7 +388,7 @@ fn load_any(id: &str) -> Page {
 /// The page shell shown the instant a page is selected, before its data
 /// loads in the worker, so navigation never lands on a blank pane. The
 /// crumb, title and lede are the page builder's own static values; the
-/// blocks mirror the shipping view's pre-data state where it has one
+/// blocks mirror the old view's pre-data state where it has one
 /// (Network's checking hero and scanning group, Bluetooth's and
 /// Firmware's and Channel's "Loading…", Updates' checking hero,
 /// Storage's "Measuring storage…") and a plain "Loading…" note
@@ -1460,7 +1460,7 @@ mod defaults_tests {
         dir
     }
 
-    fn write_desktop(dir: &PathBuf, file: &str, body: &str) {
+    fn write_desktop(dir: &std::path::Path, file: &str, body: &str) {
         std::fs::write(dir.join(file), body).unwrap();
     }
 
@@ -3601,7 +3601,7 @@ struct AutostartRow {
     enabled: bool,
 }
 
-/// The same hypr/autostart.json the shipping page edits.
+/// The same hypr/autostart.json the old page edits.
 fn autostart_rows() -> Vec<AutostartRow> {
     let text = std::fs::read_to_string(autostart_json_path()).unwrap_or_default();
     parse_autostart(&text)
@@ -4379,64 +4379,6 @@ fn size(bytes: Option<u64>) -> String {
 
 // ----------------------------------------------------------------------- sound
 
-fn pactl_devices(kind: &str) -> Vec<Row> {
-    let out = run("pactl", &["list", "short", kind]);
-    let mut rows = Vec::new();
-    if let Some(text) = out {
-        for line in text.lines() {
-            let fields: Vec<&str> = line.split('\t').collect();
-            if fields.len() < 2 {
-                continue;
-            }
-            let name = fields[1].to_string();
-            if name.contains("monitor") {
-                continue;
-            }
-            let desc = pactl_description(kind, &name).unwrap_or_else(|| name.clone());
-            rows.push(Row {
-                kind: "item".into(),
-                id: format!("{kind}:{name}"),
-                label: desc,
-                hint: "Built-in".into(),
-                icon: if kind == "sink" {
-                    crate::icons::commands("volume").into()
-                } else {
-                    crate::icons::commands("mic").into()
-                },
-                action: "Use".into(),
-                ..Row::default()
-            });
-        }
-    }
-    if rows.is_empty() {
-        rows.push(Row {
-            kind: "hint".into(),
-            id: format!("{kind}-none"),
-            label: "No devices found.".into(),
-            ..Row::default()
-        });
-    }
-    rows
-}
-
-fn pactl_description(kind: &str, name: &str) -> Option<String> {
-    let out = run("pactl", &["list", kind])?;
-    let mut current = String::new();
-    let mut desc = None;
-    for line in out.lines() {
-        let t = line.trim();
-        if let Some(v) = t.strip_prefix("Name: ") {
-            current = v.to_string();
-        }
-        if let Some(v) = t.strip_prefix("Description: ") {
-            if current == name {
-                desc = Some(v.to_string());
-            }
-        }
-    }
-    desc
-}
-
 fn sound() -> Page {
     sound_page(
         crate::sound::devices("sinks"),
@@ -4590,7 +4532,7 @@ fn sound_page(
     p.push(apps)
 }
 
-/// The shipping page's short device names and icons from
+/// The old page's short device names and icons from
 /// frontend/src/lib/views/Sound.svelte's `friendly()`: kind, description and
 /// Bluetooth name determine the name, where it lives, and the lucide glyph.
 fn sound_friendly(device: &crate::sound::Device, kind: &str) -> (String, String, &'static str) {
@@ -4776,7 +4718,7 @@ fn power() -> Page {
             ..toggle("auto-power-mode", "Switch automatically", "", automatic)
         },
     ];
-    // Same branch as the shipping page: with no profile service there is
+    // Same branch as the old page: with no profile service there is
     // nothing to pick, so the group holds one setup row instead of a
     // segmented control that cannot do anything.
     if !power_profiles_available() && command_exists("tlp") && !command_exists("tlpctl") {
@@ -4985,7 +4927,7 @@ fn power_profiles() -> Vec<String> {
 }
 
 /// True when a profile backend lists at least one profile, the same check
-/// the shipping page's `get_power_modes` makes.
+/// the old page's `get_power_modes` makes.
 fn power_profiles_available() -> bool {
     !power_profiles().is_empty()
 }
@@ -5118,7 +5060,7 @@ fn ring_arc(percent: f32) -> String {
     format!("M 31 2 A 29 29 0 {large} 1 {x:.3} {y:.3}")
 }
 
-// The shipping hero draws the last 24 hours from UPower's charge history.
+// The old hero draws the last 24 hours from UPower's charge history.
 fn battery_chart() -> (String, String) {
     let Some(devices) = run("upower", &["-e"]) else {
         return (String::new(), String::new());
@@ -5189,7 +5131,7 @@ fn data_battery() -> BatteryInfo {
     if path.is_empty() {
         return BatteryInfo {
             headline: "Plugged in".into(),
-            // The shipping page shows its status line here, which reads
+            // The old page shows its status line here, which reads
             // "Unknown" when upower has no battery to describe.
             detail: "Unknown".into(),
             percent: None,
@@ -8134,7 +8076,7 @@ fn privacy() -> Page {
         "Privacy & security",
         "Who can reach this computer, and what apps can do.",
     );
-    // The shipping hub stacks every tab's section; it draws no tab strip.
+    // The old hub stacks every tab's section; it draws no tab strip.
     privacy_bugs(privacy_firewall(p))
 }
 
@@ -8232,7 +8174,7 @@ fn privacy_firewall(mut p: Page) -> Page {
             }
         }
         None => {
-            // Same unchecked state as the shipping page: one row with a
+            // Same unchecked state as the old page: one row with a
             // Check firewall button instead of a switch, because nothing
             // privileged has been read yet.
             firewall.rows = vec![
@@ -8270,7 +8212,7 @@ fn privacy_bugs(mut p: Page) -> Page {
     let bug = crate::breadbug::load();
     let mut reports = group("Bug reports");
     if !bug.installed {
-        // The shipping page shows a centred empty state above the group.
+        // The old page shows a centred empty state above the group.
         let mut empty = Block {
             kind: "empty".into(),
             icon: crate::icons::commands("bug").into(),
@@ -8787,7 +8729,7 @@ fn updates_hero_block(
                 if total == 1 { "update" } else { "updates" }
             ),
             &format!(
-                "{}{}{}.{}",
+                "{}{}{snapshot_note}{}.{}",
                 if system == 0 {
                     String::new()
                 } else {
@@ -8807,14 +8749,11 @@ fn updates_hero_block(
                         if bread == 1 { "app" } else { "apps" }
                     )
                 },
-                format!(
-                    "{snapshot_note}{}",
-                    if kernel {
-                        " · includes a new kernel, restart after"
-                    } else {
-                        ""
-                    }
-                ),
+                if kernel {
+                    " · includes a new kernel, restart after"
+                } else {
+                    ""
+                },
                 firmware_sentence
             ),
         )
@@ -8876,7 +8815,7 @@ fn updates() -> Page {
         .any(|update| update.name == "linux" || update.name.starts_with("linux-"));
     let failed = pacman_error.is_some() || bakery_error.is_some();
     // Mirror Updates.svelte's summary: parts, snapshot note, kernel, then
-    // the firmware sentence, with the shipping failed-parts headline.
+    // the firmware sentence, with the old failed-parts headline.
     let (snapshots_configured, snapshots_live) = crate::backup::snapshot_available();
     let snapshot_note = if snapshots_live {
         " · snapshots aren't available in a live session"
@@ -8897,7 +8836,7 @@ fn updates() -> Page {
     p = p.push(h);
 
     if UPDATE_CONFIRMATION.load(std::sync::atomic::Ordering::Relaxed) {
-        // The shipping confirmAction wording for the same gate.
+        // The old confirmAction wording for the same gate.
         let (_, live) = crate::backup::snapshot_available();
         let message = if live {
             "Snapshots aren't available in a live session. Continue updating without a system snapshot?"
@@ -8960,7 +8899,7 @@ fn updates() -> Page {
             ..Row::default()
         });
     }
-    // No firmware error row: the shipping status treats a failed firmware
+    // No firmware error row: the old status treats a failed firmware
     // check as an empty list, and fwupdmgr's raw JSON error (which is what
     // firmware_result carries here) must not be dumped into the page.
     let disclosure = |id: &str, label: String, open: bool| Row {
@@ -9083,7 +9022,7 @@ fn updates() -> Page {
         }],
     );
 
-    // The shipping Updates hub stacks its Firmware and Channel sections
+    // The old Updates hub stacks its Firmware and Channel sections
     // under Updates (Hub.svelte renders every tab section), so stack them
     // here too instead of linking away to standalone pages.
     let mut fw = device_firmware_block(firmware, "upd-fw", "upd-fwdb", "upd-fw-foot");
@@ -9112,7 +9051,7 @@ fn disclosure_state() -> &'static Mutex<HashMap<String, bool>> {
 /// The default is memoized on first read so a later toggle flips the
 /// rendered state: without this, a disclosure whose page default is closed
 /// (Bread apps with more than six updates) needed two clicks to open,
-/// where the shipping <details> toggles on the first.
+/// where the old <details> toggles on the first.
 fn disclosure_open(id: &str, default: bool) -> bool {
     *disclosure_state()
         .lock()
@@ -10969,7 +10908,7 @@ fn memory() -> Page {
     for (index, provider) in cfg.providers.iter().enumerate() {
         let reload_note = match provider.kind.as_str() {
             "ollama" => " Release keeps the model unloaded until something asks for it; the next request pays a cold load.",
-            // The shipping app keys this table by the stored kind value
+            // The old app keys this table by the stored kind value
             // and daemon configs store llama_cpp, not its llamacpp key,
             // so that backend shows no note there; match that lookup.
             "llamacpp" => " Unload drops the model; the router reloads it on the next request.",
@@ -11056,8 +10995,7 @@ fn memory() -> Page {
         "The settings actually in force, and why. File changes apply when the daemon restarts."
             .into();
     let rules = live.get("rules").filter(|v| !v.is_null());
-    if present && rules.is_some() {
-        let rules = rules.unwrap();
+    if let Some(rules) = rules.filter(|_| present) {
         let list = |key: &str| {
             rules
                 .get(key)
@@ -11756,7 +11694,7 @@ fn service_active(unit: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// The shipping ServiceControl summary line: running state plus whether
+/// The old ServiceControl summary line: running state plus whether
 /// the unit starts at login. Enabled is read from the wants symlink as
 /// well as systemctl, so it stays correct where the user bus is absent.
 fn service_summary(unit: &str) -> String {
@@ -12481,8 +12419,11 @@ fn app_results_cell() -> &'static Mutex<AppSearch> {
     RESULTS.get_or_init(|| Mutex::new(AppSearch::default()))
 }
 
-fn aur_results_cell() -> &'static Mutex<(String, Vec<crate::apps::App>, Vec<String>)> {
-    static CELL: OnceLock<Mutex<(String, Vec<crate::apps::App>, Vec<String>)>> = OnceLock::new();
+/// What was searched for, the apps found, and any warnings.
+type AurResults = (String, Vec<crate::apps::App>, Vec<String>);
+
+fn aur_results_cell() -> &'static Mutex<AurResults> {
+    static CELL: OnceLock<Mutex<AurResults>> = OnceLock::new();
     CELL.get_or_init(|| Mutex::new((String::new(), Vec::new(), Vec::new())))
 }
 
@@ -12645,7 +12586,7 @@ fn firmware_page(
         "Firmware",
         "Updates for the computer itself: the BIOS, camera, dock and other parts that support it.",
     );
-    // The shipping get_updatable_firmware returns an empty list on any
+    // The old get_updatable_firmware returns an empty list on any
     // failure, so a failed check reads as "no parts" here too; fwupdmgr's
     // raw JSON error must not be dumped into the page (BSET-135). The
     // group itself is shared with the Updates page stacked section:
@@ -13998,7 +13939,7 @@ pub fn spec_blocks(blocks: Vec<Block>) -> Vec<crate::SpecBlock> {
 
 // ---- Actions -------------------------------------------------------------
 // Filled in page by page; a page reload always reflects what the write left
-// on disk, the same way the shipping views re-read after a command.
+// on disk, the same way the old views re-read after a command.
 
 #[derive(Debug, PartialEq)]
 struct Planned {
@@ -14159,7 +14100,7 @@ fn dispatch_action(page: &str, block: usize, row: usize, action: &str, current: 
         let error = network_action(&id, action, checked).err();
         let mut reloaded = load(page);
         if let Some(message) = error {
-            // Network/Places actions already build the shipping message
+            // Network/Places actions already build the old message
             // (join errors, place validation); show it verbatim in status.
             reloaded.status = message;
         }
@@ -16225,7 +16166,7 @@ mod display_tests {
     use super::*;
     use crate::displays::{parse_monitors, Monitor, Pending};
 
-    // Ground truth read from the shipping Svelte source:
+    // Ground truth read from the old Svelte source:
     //   DisplaysHub.svelte: Layout (Display.svelte) then Night light.
     //   Display.svelte: Arrangement canvas (300px stage, drag footer hint),
     //   one monitor card per selected output titled with preserveTitleCase:
@@ -17471,7 +17412,6 @@ system default destination: Canon-TS6360a\n";
         let status = crate::ime::Status {
             enabled: true,
             running: false,
-            installed: true,
         };
         let ime = ime_blocks(&status, &[("fcitx5-im", true), ("fcitx5-gtk", false)]);
         let page = keyboard_from("us", blocks, ime);
@@ -17575,9 +17515,9 @@ mod link_tests {
                 "open:{target} has no page"
             );
         }
-        // power-menu is a registry-only view in the shipping app, with no
+        // power-menu is a registry-only view in the old app, with no
         // link to it from anywhere, so it is not required here either.
-        // nightlight is the second Displays tab in the shipping app, so
+        // nightlight is the second Displays tab in the old app, so
         // Slint keeps it as a standalone page reachable from settings search
         // rather than a link row on the Displays page.
         // KeyboardHub embeds InputMethod inline and GetAppsHub embeds
@@ -17862,7 +17802,7 @@ mod connect_parity_tests {
 
     #[test]
     fn network_hero_composition_covers_wired_wifi_place_and_loading() {
-        // Wired with Wi-Fi on: the shipping view never puts the place name
+        // Wired with Wi-Fi on: the old view never puts the place name
         // on the wired sublabel.
         let mut data = network_data();
         data.info = Info {
@@ -18007,7 +17947,7 @@ mod connect_parity_tests {
         assert_eq!(rows[2].label, "House");
         assert_eq!(rows[2].hint, "Saved · Secured");
 
-        // Radio off replaces the list with the shipping empty line.
+        // Radio off replaces the list with the old empty line.
         let mut data = network_data();
         data.info.radio = false;
         data.info.ssid = None;
@@ -18677,7 +18617,7 @@ mod connect_parity_tests {
         assert_eq!(audio.detail, "You'll need to pair it again to use it.");
         assert_eq!(audio.label, "WH-1000XM4");
 
-        // The shipping confirmAction title/message and the Slint confirm
+        // The old confirmAction title/message and the Slint confirm
         // pattern are wired in spec.slint: the card's Forget toggles local
         // confirmation, Cancel clears it, and only confirmed emits removal.
         let spec = include_str!("../ui/spec.slint");
@@ -20509,7 +20449,6 @@ mod updates_storage_tests {
     fn bakery_update_rows_use_the_svelte_short_version() {
         let row = bakery_update_row(&crate::updates::Pending {
             name: "bos-settings".into(),
-            current: "0.9.0".into(),
             latest: "0.9.1-dev.20261002094801+63126c4".into(),
         });
         assert_eq!(row.id, "upd:bakery:bos-settings");
@@ -20555,12 +20494,14 @@ mod shell_tests {
             rows: ids.iter().map(|id| toggle(id, id, "", false)).collect(),
             ..Block::default()
         };
-        let mut page = Page::default();
-        page.blocks = vec![
-            block("screen", &["scale:eDP-1", "turn:eDP-1", "vrr:eDP-1"]),
-            block("night", &["night-light"]),
-            block("empty", &[]),
-        ];
+        let mut page = Page {
+            blocks: vec![
+                block("screen", &["scale:eDP-1", "turn:eDP-1", "vrr:eDP-1"]),
+                block("night", &["night-light"]),
+                block("empty", &[]),
+            ],
+            ..Page::default()
+        };
         leave_out_for_knead(&mut page);
         let left: Vec<_> = page
             .blocks

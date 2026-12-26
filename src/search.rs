@@ -438,7 +438,7 @@ pub fn search(query: &str, limit: usize) -> Vec<SearchHit> {
         })
         .filter(|(score, _)| *score > 0)
         .collect();
-    scored.sort_by(|a, b| b.0.cmp(&a.0));
+    scored.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
     scored.truncate(limit);
     scored.into_iter().map(|(_, hit)| hit).collect()
 }

@@ -11,7 +11,7 @@ static QUERY: Mutex<String> = Mutex::new(String::new());
 static CATEGORY: Mutex<String> = Mutex::new(String::new());
 static CONFLICT: Mutex<Option<Conflict>> = Mutex::new(None);
 // Bind signatures whose Options disclosure is expanded. Collapsed is the
-// default, matching the shipping app's closed <details> per bind.
+// default, matching the old app's closed <details> per bind.
 static OPTIONS_OPEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 fn options_open(id: &str) -> bool {
@@ -471,7 +471,7 @@ pub fn action(id: &str, action: &str) -> Result<(), String> {
         .strip_prefix("shortcut-key:")
         .filter(|_| action == "confirmed")
     {
-        // The chip row carries the Remove confirmation (the shipping app
+        // The chip row carries the Remove confirmation (the old app
         // puts Remove on the bind's top row), so a confirmed removal
         // arrives on the shortcut-key id rather than a separate row.
         let reference = pointer(&root, signature)?;
@@ -758,7 +758,7 @@ fn action_options(bind: &Value, id: &str) -> Vec<Row> {
     rows
 }
 
-/// The Find a shortcut group filter, matching the shipping app's
+/// The Find a shortcut group filter, matching the old app's
 /// groupOf: media commands first, then exec binds, then everything else.
 /// The empty first entry is the all-groups choice.
 fn filter_groups() -> Vec<String> {
@@ -784,7 +784,7 @@ fn group_of(bind: &Value) -> &'static str {
     }
 }
 
-/// The main modifier choices, matching the shipping SelectField: the
+/// The main modifier choices, matching the old SelectField: the
 /// configured value first, then the fixed alternatives, deduplicated.
 fn main_mod_options(current: &str) -> Vec<String> {
     let mut options: Vec<String> = Vec::new();

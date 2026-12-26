@@ -108,8 +108,7 @@ fn mute(value: &serde_json::Value) -> bool {
 }
 
 pub fn devices(kind: &str) -> Vec<Device> {
-    let command = if kind == "sinks" { "list" } else { "list" };
-    let Some(raw) = text(&["-f", "json", command, kind]) else {
+    let Some(raw) = text(&["-f", "json", "list", kind]) else {
         return Vec::new();
     };
     let Ok(rows) = serde_json::from_str::<serde_json::Value>(&raw) else {

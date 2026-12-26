@@ -103,11 +103,6 @@ pub fn status() -> Status {
     }
 }
 
-pub fn apply(cfg: &Config) -> Result<Status, String> {
-    save(cfg)?;
-    Ok(status())
-}
-
 pub fn clamp_temp(temperature: u32) -> u32 {
     temperature.clamp(1000, 6500)
 }

@@ -5,7 +5,6 @@ use std::process::Command;
 pub struct Status {
     pub enabled: bool,
     pub running: bool,
-    pub installed: bool,
 }
 
 fn config_dir() -> std::path::PathBuf {
@@ -72,7 +71,6 @@ pub fn status() -> Status {
     Status {
         enabled: env_path().is_file(),
         running: running(),
-        installed: installed("fcitx5"),
     }
 }
 
@@ -122,13 +120,6 @@ pub fn set_enabled(enabled: bool) -> Result<(), String> {
         .spawn()
         .map_err(|error| error.to_string())?;
     Ok(())
-}
-
-pub fn open_config() -> Result<(), String> {
-    Command::new("fcitx5-configtool")
-        .spawn()
-        .map(|_| ())
-        .map_err(|error| error.to_string())
 }
 
 #[cfg(test)]

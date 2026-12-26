@@ -1,6 +1,6 @@
 // Defaults match frontend/src/lib/styles/app.css. main.rs overwrites the
 // colours from the live bread-theme stylesheet, so the accent follows the
-// wallpaper the same way the shipping app does.
+// wallpaper the same way the old app does.
 
 export global Theme {
     in-out property <color> bg: #0e0f11;
@@ -43,7 +43,7 @@ export global Theme {
     in-out property <string> display: "Varela Round";
 }
 
-// A lucide glyph as vector geometry. The shipping app draws these with
+// A lucide glyph as vector geometry. The old app draws these with
 // @lucide/svelte; the commands come from src/icons.rs (24x24 viewbox, 2px round
 // stroke). Vector beats the old 64px PNGs, which the software renderer had to
 // rescale and tint, and it lets the stroke follow the theme.
@@ -77,7 +77,7 @@ export global FocusView {
     in-out property <int> serial;
 }
 
-// Keyboard support for a pointer control: Tab focus with the shipping
+// Keyboard support for a pointer control: Tab focus with the old
 // :focus-visible ring, and Space or Enter to activate. Clicking never takes
 // focus, so the ring only shows for keyboard use.
 export component FocusTarget inherits FocusScope {
@@ -246,7 +246,7 @@ export component PillButton inherits Rectangle {
         // A bare fixed-size VectorIcon stays at the layout's top while the
         // Text stretches and centres, so the glyph floated to the button's
         // top corner. The centring wrapper (same pattern as the sidebar
-        // nav icons) puts the icon on the text line, like the shipping
+        // nav icons) puts the icon on the text line, like the old
         // flex align-items:center rows.
         if root.icon != "": VerticalLayout {
             horizontal-stretch: 0;

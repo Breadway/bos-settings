@@ -1,6 +1,6 @@
 //! Startup-page app icon resolution and decoding.
 //!
-//! The shipping Startup page stores its rows in `hypr/autostart.json` as
+//! The old Startup page stores its rows in `hypr/autostart.json` as
 //! command/label/enabled records. They have no `Icon=` field of their own, so
 //! an entry's icon comes from the desktop entry it names (`gtk-launch
 //! app.desktop`) or an XDG autostart `.desktop` file whose `Exec=` matches the
@@ -673,7 +673,7 @@ mod tests {
         );
         write(
             &apps,
-            &"abs.desktop".to_string(),
+            "abs.desktop",
             &format!(
                 "[Desktop Entry]\nName=Abs\nExec=abs-bin\nIcon={}\n",
                 abs_icon.display()

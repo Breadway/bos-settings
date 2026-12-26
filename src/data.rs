@@ -1,7 +1,7 @@
 //! Home and Appearance, the two pages with their own layout rather than shared
 //! page data.
 //!
-//! Home reads the same sources the shipping dashboard does (nmcli, bluetoothctl,
+//! Home reads the same sources the old dashboard does (nmcli, bluetoothctl,
 //! upower, df, pacman, bakery). Appearance reads and writes
 //! `hypr/settings.json` with the same merge the Tauri command uses: only the
 //! keys this page owns are replaced, everything else in the file stays, and the
@@ -19,7 +19,7 @@ pub struct ConnectedDevice {
     pub battery: Option<u32>,
 }
 
-/// Battery rows from the shipping `get_power_info` command, before the
+/// Battery rows from the old `get_power_info` command, before the
 /// frontend derives its Home strings. `status` is the human label
 /// (`Fully charged`, `On battery`, ...), and the two time fields are only
 /// filled for the state where upower's estimate is meaningful.
@@ -72,7 +72,7 @@ pub struct Home {
     pub lede: String,
     pub tiles: Vec<QuickTileData>,
     pub summaries: Vec<Summary>,
-    /// Status notes in shipping order, with the updates note split out so
+    /// Status notes in the old app's order, with the updates note split out so
     /// the fast phase can apply before the slow update check lands. It
     /// belongs at `update_note_index` in this list (after the Wi-Fi and
     /// Bluetooth notes, before the storage note); see `home_status_text`.
@@ -83,12 +83,6 @@ pub struct Home {
     pub update_count: usize,
     pub update_error: bool,
     pub backup_ready: bool,
-    pub wifi_on: bool,
-    pub bluetooth_on: bool,
-    pub automatic_power: bool,
-    pub power_mode: String,
-    pub power_profiles: Vec<String>,
-    pub airplane_on: bool,
 }
 
 /// The greeting Home.svelte derives from the hour and the account name
@@ -119,7 +113,7 @@ pub fn greeting_for_hour(hour: u32, person: &str) -> String {
     }
 }
 
-/// The status line under the Home summaries: the notes in shipping order
+/// The status line under the Home summaries: the notes in the old app's order
 /// with the (possibly deferred) updates note inserted at its index.
 pub fn home_status_text(home: &Home) -> String {
     let mut parts: Vec<&str> = home.notes.iter().map(String::as_str).collect();
@@ -151,7 +145,7 @@ pub fn load_home_fast() -> Home {
     let mut notes = Vec::new();
     notes.extend(wifi.note.clone());
     notes.extend(bluetooth.note.clone());
-    // The updates note belongs here in the shipping order (Wi-Fi,
+    // The updates note belongs here in the old order (Wi-Fi,
     // Bluetooth, updates, storage); the slow phase fills it in.
     let update_note_index = notes.len();
     notes.extend(storage_note);
@@ -284,12 +278,6 @@ pub fn load_home_fast() -> Home {
         update_count: 0,
         update_error: false,
         backup_ready,
-        wifi_on: wifi.on,
-        bluetooth_on: bt_on,
-        automatic_power,
-        power_mode: modes.current,
-        power_profiles: modes.profiles,
-        airplane_on,
     }
 }
 
@@ -357,7 +345,7 @@ pub fn power_choice() -> (bool, String, Vec<String>) {
 /// first render with every read still pending: Wi-Fi, Bluetooth and
 /// Night light say "Checking…", Do not disturb and Power mode say "Not
 /// available", Airplane mode says "No radios found", and every tile is
-/// disabled and off. No summary cards exist yet in the shipping app
+/// disabled and off. No summary cards exist yet in the old app
 /// either (they are all behind loaded power, devices or storage).
 pub fn home_placeholder_tiles() -> Vec<QuickTileData> {
     let tile = |id: &'static str, title: &str, detail: &str, glyph: &'static str| QuickTileData {
@@ -380,7 +368,7 @@ pub fn home_placeholder_tiles() -> Vec<QuickTileData> {
 
 /// Home before any slow read lands, for the first painted frame. The
 /// greeting and account come from local file reads (milliseconds), the
-/// lede is the shipping no-data base line, and the tiles are the
+/// lede is the old no-data base line, and the tiles are the
 /// placeholders above; summaries stay empty until power, devices and
 /// storage load, exactly as in Home.svelte.
 pub fn home_skeleton() -> Home {
@@ -403,12 +391,6 @@ pub fn home_skeleton() -> Home {
         update_count: 0,
         update_error: false,
         backup_ready: false,
-        wifi_on: false,
-        bluetooth_on: false,
-        automatic_power: false,
-        power_mode: String::new(),
-        power_profiles: Vec::new(),
-        airplane_on: false,
     }
 }
 
@@ -1173,8 +1155,8 @@ fn dir_size_allocated(path: &Path) -> Option<u64> {
 }
 
 fn local_hour() -> u32 {
-    // The shipping greeting uses the machine's local hour. UTC is hours off
-    // on this laptop (AWST), which is why the prototype said morning at 13:00.
+    // The old greeting uses the machine's local hour. UTC is hours off
+    // on this laptop (AWST), which is why this app said morning at 13:00.
     let Ok(out) = Command::new("date").args(["+%H"]).output() else {
         return 12;
     };
@@ -1814,7 +1796,7 @@ pub fn current_wallpaper() -> (Option<String>, String) {
     (path, name)
 }
 
-fn library(dir: &PathBuf) -> Vec<LibItem> {
+fn library(dir: &std::path::Path) -> Vec<LibItem> {
     fn walk(dir: &std::path::Path, depth: usize, out: &mut Vec<PathBuf>) {
         if depth == 0 || out.len() >= MAX_THUMBS {
             return;
@@ -1914,29 +1896,6 @@ pub fn save_text(size: i64, font: &str) -> Result<(), String> {
     prefs.text_size = size as u32;
     prefs.font_family = font.to_string();
     crate::desktop::save_preferences(&prefs)
-}
-
-fn set_ini_key(text: &str, key: &str, value: &str) -> String {
-    let mut lines: Vec<String> = text.lines().map(String::from).collect();
-    let start = lines.iter().position(|l| l.trim() == "[Settings]");
-    let Some(start) = start else {
-        lines.push("[Settings]".into());
-        lines.push(format!("{key}={value}"));
-        return lines.join("\n") + "\n";
-    };
-    let end = (start + 1..lines.len())
-        .find(|&i| lines[i].trim().starts_with('['))
-        .unwrap_or(lines.len());
-    let found = (start + 1..end).find(|&i| {
-        lines[i]
-            .split_once('=')
-            .is_some_and(|(k, _)| k.trim() == key)
-    });
-    match found {
-        Some(i) => lines[i] = format!("{key}={value}"),
-        None => lines.insert(end, format!("{key}={value}")),
-    }
-    lines.join("\n") + "\n"
 }
 
 // ---- About ----

@@ -497,7 +497,7 @@ export component AppearancePage inherits VerticalLayout {
         title: "Windows";
         Rectangle { height: 14px; }
         Rectangle {
-            // --gi/--go/--r/--bw: the shipping preview scales the values by
+            // --gi/--go/--r/--bw: the old preview scales the values by
             // 0.6 and keeps a 2px seam so the panes never merge into a blank.
             height: 118px;
             border-radius: 12px;
@@ -540,7 +540,7 @@ export component AppearancePage inherits VerticalLayout {
                 }
             }
             // Slint clips rectangularly, so the 12px container radius the
-            // shipping overflow:hidden gives needs the corner masks.
+            // old overflow:hidden gives needs the corner masks.
             CornerMask { corner: 0; size: 12px; x: 0; y: 0; }
             CornerMask { corner: 1; size: 12px; x: parent.width - 12px; y: 0; }
             CornerMask { corner: 2; size: 12px; x: 0; y: parent.height - 12px; }
