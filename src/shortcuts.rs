@@ -570,10 +570,10 @@ pub fn action(id: &str, action: &str) -> Result<(), String> {
             .ok_or("Enter shortcut action JSON")?;
         let mut replacement = serde_json::from_str::<serde_json::Map<String, Value>>(raw)
             .map_err(|error| error.to_string())?;
-        if !replacement
+        if replacement
             .get("action")
             .and_then(Value::as_str)
-            .is_some_and(|action| !action.is_empty())
+            .is_none_or(str::is_empty)
         {
             return Err("An action name is required".into());
         }

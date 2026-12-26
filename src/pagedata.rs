@@ -4733,7 +4733,7 @@ fn power() -> Page {
             ..Row::default()
         }];
     }
-    if !power_profiles_available() && !(command_exists("tlp") && !command_exists("tlpctl")) {
+    if !power_profiles_available() && (!command_exists("tlp") || command_exists("tlpctl")) {
         performance.rows = vec![Row {
             kind: "hint".into(),
             id: "power-modes-missing".into(),
