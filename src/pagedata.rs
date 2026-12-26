@@ -305,11 +305,8 @@ fn item(id: &str, icon: &str, label: &str, hint: &str) -> Row {
 
 /// Settings that Knead has nothing for yet. A switch that does nothing is worse
 /// than none. A name ending in `:` stands for everything that starts with it.
-const NOT_IN_KNEAD: [&str; 10] = [
+const NOT_IN_KNEAD: [&str; 7] = [
     "turn:",
-    "vrr:",
-    "night-light",
-    "night-enabled",
     "zoom",
     "zoom-level",
     "cursor-size",
@@ -20497,7 +20494,7 @@ mod shell_tests {
         let mut page = Page {
             blocks: vec![
                 block("screen", &["scale:eDP-1", "turn:eDP-1", "vrr:eDP-1"]),
-                block("night", &["night-light"]),
+                block("pointer", &["follow-mouse"]),
                 block("empty", &[]),
             ],
             ..Page::default()
@@ -20508,7 +20505,7 @@ mod shell_tests {
             .iter()
             .map(|b| (b.title.as_str(), b.rows.len()))
             .collect();
-        assert_eq!(left, [("screen", 1), ("empty", 0)]);
+        assert_eq!(left, [("screen", 2), ("empty", 0)]);
     }
 
     #[test]

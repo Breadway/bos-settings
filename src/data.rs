@@ -136,7 +136,7 @@ pub fn load_home_fast() -> Home {
     let power = load_power();
     let (storage, storage_note) = storage();
     let night = crate::nightlight::load();
-    let night_installed = !crate::desktop::is_knead() && command_exists("hyprsunset");
+    let night_installed = command_exists("hyprsunset");
     let dnd = notification_state();
     let automatic_power = automatic_power();
     let modes = power_modes();
@@ -176,8 +176,6 @@ pub fn load_home_fast() -> Home {
         } else {
             "Off"
         }
-    } else if crate::desktop::is_knead() {
-        "Not in Knead yet"
     } else {
         "Not installed"
     };
