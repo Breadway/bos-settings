@@ -81,6 +81,12 @@ pub fn reload() -> Result<(), String> {
     }
 }
 
+pub fn save_preferences(prefs: &crate::prefs::Preferences) -> Result<(), String> {
+    crate::prefs::save_to(prefs, &crate::config::config_dir(), is_knead())?;
+    let _ = reload();
+    Ok(())
+}
+
 fn look_file() -> PathBuf {
     std::env::var_os("KNEAD_LUA_DIR")
         .map(PathBuf::from)

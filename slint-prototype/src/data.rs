@@ -1914,7 +1914,7 @@ pub fn save_text(size: i64, font: &str) -> Result<(), String> {
     let mut prefs = crate::prefs::load();
     prefs.text_size = size as u32;
     prefs.font_family = font.to_string();
-    crate::prefs::save(&prefs)
+    crate::desktop::save_preferences(&prefs)
 }
 
 fn set_ini_key(text: &str, key: &str, value: &str) -> String {

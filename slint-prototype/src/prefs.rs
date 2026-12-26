@@ -199,12 +199,6 @@ fn save_gtk(prefs: &Preferences, config_dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-pub fn save(prefs: &Preferences) -> Result<(), String> {
-    save_to(prefs, &config_dir(), crate::desktop::is_knead())?;
-    let _ = crate::desktop::reload();
-    Ok(())
-}
-
 /// Knead reads the JSON, so it can do without Hyprland's own config.
 pub fn save_to(prefs: &Preferences, config_dir: &Path, knead: bool) -> Result<(), String> {
     validate(prefs)?;

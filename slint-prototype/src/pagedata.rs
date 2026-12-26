@@ -12223,7 +12223,7 @@ fn preferences_action(page: &str, id: &str, action: &str) -> Result<(), String> 
                     "scroll-factor" => prefs.scroll_factor = value,
                     _ => return Ok(()),
                 }
-                return crate::prefs::save(&prefs);
+                return crate::desktop::save_preferences(&prefs);
             }
             if action == "toggle" {
                 match id {
@@ -12232,7 +12232,7 @@ fn preferences_action(page: &str, id: &str, action: &str) -> Result<(), String> 
                     "disable-typing" => prefs.disable_while_typing = !prefs.disable_while_typing,
                     _ => return Ok(()),
                 }
-                return crate::prefs::save(&prefs);
+                return crate::desktop::save_preferences(&prefs);
             }
             if action == "select" && id == "click-method" {
                 prefs.click_method = if prefs.click_method == "clickfinger" {
@@ -12240,7 +12240,7 @@ fn preferences_action(page: &str, id: &str, action: &str) -> Result<(), String> 
                 } else {
                     "clickfinger".into()
                 };
-                return crate::prefs::save(&prefs);
+                return crate::desktop::save_preferences(&prefs);
             }
             if let Some(index) = action
                 .strip_prefix("seg:")
@@ -12254,7 +12254,7 @@ fn preferences_action(page: &str, id: &str, action: &str) -> Result<(), String> 
                             "clickfinger"
                         }
                         .into();
-                        return crate::prefs::save(&prefs);
+                        return crate::desktop::save_preferences(&prefs);
                     }
                     "follow-mouse" => {
                         let (value, _) =
@@ -12299,7 +12299,7 @@ fn preferences_action(page: &str, id: &str, action: &str) -> Result<(), String> 
                     }
                     _ => return Ok(()),
                 }
-                return crate::prefs::save(&prefs);
+                return crate::desktop::save_preferences(&prefs);
             }
             if action == "action" && id == "kmag" {
                 return Command::new("kmag")
@@ -12324,11 +12324,11 @@ fn preferences_action(page: &str, id: &str, action: &str) -> Result<(), String> 
                 match id {
                     "text-size" => {
                         prefs.text_size = [14, 16, 18].get(index).copied().unwrap_or(14);
-                        return crate::prefs::save(&prefs);
+                        return crate::desktop::save_preferences(&prefs);
                     }
                     "cursor-size" => {
                         prefs.cursor_size = [24, 32, 48].get(index).copied().unwrap_or(24);
-                        return crate::prefs::save(&prefs);
+                        return crate::desktop::save_preferences(&prefs);
                     }
                     _ => return Ok(()),
                 }
