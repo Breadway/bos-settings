@@ -535,10 +535,40 @@ fn save_rules(layout: &[Monitor]) -> Result<(), String> {
 
 const OVERRIDES: &str = "bos-settings-display-overrides.lua";
 
-/// Use the layout at the next login too.
+/// Knead does not say how a screen is turned or synced, because it cannot do
+/// either yet. What was saved for Hyprland must not be lost over that.
+fn with_saved(
+    mut layout: Vec<Monitor>,
+    rules: &[serde_json::Map<String, serde_json::Value>],
+) -> Vec<Monitor> {
+    if crate::desktop::is_knead() {
+        keep_unknown(&mut layout, rules);
+    }
+    layout
+}
+
+fn keep_unknown(layout: &mut [Monitor], rules: &[serde_json::Map<String, serde_json::Value>]) {
+    for monitor in layout {
+        let known = |rule: &&serde_json::Map<String, serde_json::Value>| {
+            rule["output"].as_str() == Some(monitor.name.as_str())
+        };
+        let Some(rule) = rules.iter().find(known) else {
+            continue;
+        };
+        let number = |key: &str| rule.get(key).and_then(serde_json::Value::as_u64);
+        monitor.transform = number("transform").unwrap_or(0).min(7) as u32;
+        monitor.vrr = number("vrr").unwrap_or(0).min(2) as u32;
+    }
+}
+
+/// Use the layout at the next login too, in either desktop.
 fn persist(layout: &[Monitor]) -> Result<(), String> {
     validate(layout)?;
-    if !crate::desktop::is_knead() {
+    let layout = &with_saved(layout.to_vec(), &read_rule_objects());
+    // Hyprland reads its own file last, so that has to agree even when the
+    // change was made in Knead. Without Hyprland there is nothing to tell.
+    let hyprland = crate::config::config_dir().join("hypr/hyprland.lua");
+    if !crate::desktop::is_knead() || hyprland.exists() {
         let mut lua = String::from("-- Managed by BOS Settings.\n");
         for monitor in sources_first(layout).iter().filter(|m| !m.disabled) {
             lua += &(statement(monitor)? + "\n");
@@ -553,7 +583,7 @@ pub fn write_layout(layout: &[Monitor]) -> Result<(), String> {
     validate(layout)?;
     if crate::desktop::is_knead() {
         // Knead uses the file as soon as it is saved.
-        return save_rules(layout);
+        return save_rules(&with_saved(layout.to_vec(), &read_rule_objects()));
     }
     for monitor in sources_first(layout) {
         let code = statement(monitor)?;
@@ -719,6 +749,17 @@ mod tests {
             disabled: false,
             available_modes: vec!["1920x1080@60.00".into()],
         }
+    }
+
+    #[test]
+    fn a_change_in_knead_keeps_how_a_screen_is_turned() {
+        let rule = serde_json::json!({ "output": "DVI-I-1", "transform": 1, "vrr": 2 });
+        let rules = [rule.as_object().cloned().unwrap()];
+        let mut layout = [monitor("DVI-I-1"), monitor("eDP-1")];
+        layout[0].scale = 1.25;
+        keep_unknown(&mut layout, &rules);
+        assert_eq!((layout[0].transform, layout[0].vrr), (1, 2));
+        assert_eq!((layout[0].scale, layout[1].transform), (1.25, 0));
     }
 
     #[test]
