@@ -242,7 +242,8 @@ fn main() -> anyhow::Result<()> {
     apply_palette(&window);
     apply_metrics(&window);
     window.set_search_icon(icons::SEARCH.into());
-    window.set_nav_items(slint::ModelRc::new(slint::VecModel::from(nav_items(0))));
+    set_nav(&window, 0);
+    window.set_tasks(slint::ModelRc::new(slint::VecModel::from(home_tasks())));
 
     // First painted frame is the full shell: sidebar plus the Home
     // skeleton (greeting, lede, placeholder tiles and attention rows in
@@ -258,42 +259,43 @@ fn main() -> anyhow::Result<()> {
     // half (tiles, lede, summaries) first, then its slow half (update
     // count and cache sizes) with the sidebar badge, and Appearance and
     // About on their own threads so neither waits behind Home.
+    let home_state = std::sync::Arc::new(std::sync::Mutex::new(HomeState::default()));
     let load_weak = window.as_weak();
+    let load_state = home_state.clone();
     std::thread::spawn(move || {
         // The slow phase runs beside the fast phase instead of after it:
         // both touch disjoint fields, and the fast half still applies the
         // moment it lands while the bakery dry run continues behind it.
-        let (fast, slow) = std::thread::scope(|scope| {
+        let slow = std::thread::scope(|scope| {
             let slow = scope.spawn(data::load_home_slow);
-            let fast = data::load_home_fast();
-            let first = fast.clone();
+            let first = data::load_home_fast();
             let weak = load_weak.clone();
+            let state = load_state.clone();
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(window) = weak.upgrade() {
-                    apply_home_data(&window, &first, true, false);
+                    let mut state = state.lock().unwrap();
+                    // A tile clicked during startup already has newer data.
+                    if state.fast.is_none() {
+                        state.fast = Some(first);
+                    }
+                    state.show(&window);
                 }
             });
-            let slow = slow.join().unwrap_or(data::HomeSlow {
+            slow.join().unwrap_or(data::HomeSlow {
                 cache_bytes: None,
                 update_count: 0,
                 update_error: true,
                 note: Some("Updates: update check failed.".into()),
-            });
-            (fast, slow)
+            })
         });
-        let mut home = fast;
-        home.cache_bytes = slow.cache_bytes;
-        home.update_count = slow.update_count;
-        home.update_error = slow.update_error;
-        home.update_note = slow.note;
         let _ = slint::invoke_from_event_loop(move || {
             let Some(window) = load_weak.upgrade() else {
                 return;
             };
-            window.set_nav_items(slint::ModelRc::new(slint::VecModel::from(nav_items(
-                home.update_count,
-            ))));
-            apply_home(&window, &home);
+            set_nav(&window, slow.update_count);
+            let mut state = load_state.lock().unwrap();
+            state.slow = Some(slow);
+            state.show(&window);
             parity_marker("home");
             startup_marker("home ready");
         });
@@ -391,16 +393,26 @@ fn main() -> anyhow::Result<()> {
             return;
         }
         let action = id.to_string();
+        // Dim the tile until the change lands; that also stops a second
+        // click from undoing the first.
+        let tiles = window.get_tiles();
+        for index in 0..tiles.row_count() {
+            if let Some(mut tile) = tiles.row_data(index).filter(|tile| tile.id == id) {
+                tile.enabled = false;
+                tiles.set_row_data(index, tile);
+            }
+        }
         let weak = window.as_weak();
+        let state = home_state.clone();
         std::thread::spawn(move || {
             let mut navigate: Option<String> = None;
             let result = match action.as_str() {
                 "wifi" => {
-                    let on = data::load_home().wifi_on;
+                    let on = data::wifi_on();
                     data::set_wifi_radio(!on)
                 }
                 "bluetooth" => {
-                    let on = data::load_home().bluetooth_on;
+                    let on = data::bluetooth_on();
                     data::set_bluetooth_power(!on)
                 }
                 "night" => {
@@ -410,42 +422,42 @@ fn main() -> anyhow::Result<()> {
                 }
                 "dnd" => data::toggle_dnd(),
                 "power" => {
-                    let home = data::load_home();
-                    if home.automatic_power {
+                    let (automatic, current, profiles) = data::power_choice();
+                    if automatic {
                         Err("Automatic power mode is on".into())
-                    } else if home.power_profiles.is_empty() {
+                    } else if profiles.is_empty() {
                         // Home.svelte opens Power when TLP profiles can be set
                         // up instead of cycling an empty list.
                         navigate = Some("power".into());
                         Ok(())
                     } else {
-                        let index = home
-                            .power_profiles
-                            .iter()
-                            .position(|profile| profile == &home.power_mode);
+                        let index = profiles.iter().position(|profile| profile == &current);
                         let next_index = match index {
-                            Some(index) => (index + 1) % home.power_profiles.len(),
+                            Some(index) => (index + 1) % profiles.len(),
                             None => 0,
                         };
-                        data::set_power_mode(&home.power_profiles[next_index])
+                        data::set_power_mode(&profiles[next_index])
                     }
                 }
-                "plane" => {
-                    let home = data::load_home();
-                    data::set_airplane(!home.airplane_on)
-                }
+                "plane" => data::set_airplane(!data::airplane_on()),
                 _ => Ok(()),
             };
-            let home = data::load_home();
+            // No tile changes the update count or the cache size, so only
+            // the fast half is read again.
+            let home = data::load_home_fast();
             let _ = slint::invoke_from_event_loop(move || {
                 let Some(window) = weak.upgrade() else {
                     return;
                 };
+                {
+                    let mut state = state.lock().unwrap();
+                    state.fast = Some(home);
+                    state.show(&window);
+                }
                 if let Some(page) = navigate {
                     window.set_page(page.into());
                     return;
                 }
-                apply_home(&window, &home);
                 if let Err(error) = result {
                     window.set_home_status(format!("Could not apply that change: {error}").into());
                 }
@@ -518,7 +530,7 @@ fn main() -> anyhow::Result<()> {
         let shot = slint::Timer::default();
         shot.start(
             slint::TimerMode::SingleShot,
-            std::time::Duration::from_millis(1500),
+            std::time::Duration::from_millis(5000),
             move || {
                 if let Some(window) = weak.upgrade() {
                     match window
@@ -728,7 +740,13 @@ fn main() -> anyhow::Result<()> {
     });
     {
         let loader = loader.clone();
-        window.on_page_changed(move || loader.check());
+        let weak = window.as_weak();
+        window.on_page_changed(move || {
+            if let Some(window) = weak.upgrade() {
+                apply_place(&window);
+            }
+            loader.check();
+        });
     }
     {
         let loader = loader.clone();
@@ -744,6 +762,7 @@ fn main() -> anyhow::Result<()> {
     });
     // Covers the initial page (including --page for screenshots), which no
     // changed-page event fires for.
+    apply_place(&window);
     loader.check();
 
     let writes = std::sync::Arc::new(std::sync::Mutex::new(()));
@@ -1362,12 +1381,20 @@ fn apply_page(window: &AppWindow, page: pagedata::Page) {
         ..
     } = page;
     window.set_page_crumb(crumb.into());
+    // Called the same here as in the tabs.
+    let open = window.get_page();
+    let known = PAGES.iter().find(|(id, ..)| *id == open.as_str());
+    let title = known.map_or(title, |(_, label, _)| (*label).to_string());
     window.set_page_title(title.into());
     window.set_page_lede(lede.into());
     window.set_page_status(status.into());
-    window.set_page_blocks(slint::ModelRc::new(slint::VecModel::from(
-        pagedata::spec_blocks(blocks),
-    )));
+    let mut blocks = pagedata::spec_blocks(blocks);
+    for block in &mut blocks {
+        let title = block.title.as_str();
+        block.advanced = ADVANCED.contains(&(open.as_str(), title));
+    }
+    window.set_page_advanced(blocks.iter().any(|b| b.advanced));
+    window.set_page_blocks(slint::ModelRc::new(slint::VecModel::from(blocks)));
 }
 
 fn save_png(path: &str, frame: &slint::SharedPixelBuffer<slint::Rgba8Pixel>) -> Result<(), String> {
@@ -1391,15 +1418,22 @@ fn apply_palette(window: &AppWindow) {
         palette.bg,
         0.3,
     )));
-    // bg-2 and surface-2 are fixed in frontend/src/lib/styles/app.css; the
-    // runtime palette only replaces bg, surface and the accent, so leave the
-    // defaults from theme.slint alone.
+    // Mixed the way the shell mixes its panels, so the two match.
+    theme.set_surface(theme::solid(theme::mix(palette.bg, palette.accent, 0.07)));
+    theme.set_surface_2(theme::solid(theme::mix(palette.bg, palette.accent, 0.16)));
+    theme.set_bg_2(theme::solid(theme::mix(palette.bg, palette.accent, 0.03)));
+    if prefs::load().reduce_motion {
+        theme.set_quick(0);
+        theme.set_move(0);
+    }
+    theme.set_track(theme::with_alpha(palette.fg, 0.14));
+    theme.set_hover(theme::with_alpha(palette.fg, 0.05));
     theme.set_fg(theme::solid(palette.fg));
-    theme.set_muted(theme::with_alpha(palette.fg, 0.58));
-    theme.set_faint(theme::with_alpha(palette.fg, 0.38));
+    theme.set_muted(theme::with_alpha(palette.fg, 0.66));
+    theme.set_faint(theme::with_alpha(palette.fg, 0.5));
     theme.set_accent(theme::solid(palette.accent));
     theme.set_on_accent(theme::solid(palette.on_accent));
-    theme.set_red(theme::solid(palette.red));
+    // Red always means danger, so it does not follow the wallpaper.
     theme.set_avatar(theme::avatar_image(palette.accent));
     theme.set_line(theme::with_alpha(palette.fg, 0.08));
     // app.css: color-mix(in oklab, accent 18%, transparent). Keep it
@@ -1407,9 +1441,6 @@ fn apply_palette(window: &AppWindow) {
     // cards) the way the shipping app does.
     theme.set_accent_soft(theme::with_alpha(palette.accent, 0.18));
     theme.set_accent_line(theme::with_alpha(palette.accent, 0.55));
-    if font_installed("Outfit") {
-        theme.set_display("Outfit".into());
-    }
     if font_installed("Varela Round") {
         theme.set_body("Varela Round".into());
     }
@@ -1426,9 +1457,9 @@ fn apply_metrics(window: &AppWindow) {
         // Before the compositor has mapped us there is no useful size.
         return;
     }
-    let rail = width <= 900.0;
-    let sidebar = if rail { 64.0 } else { 236.0 };
-    let content = (width - sidebar - 1.0 - 64.0).clamp(0.0, 716.0);
+    let rail = width <= 960.0;
+    let sidebar = if rail { 76.0 } else { 290.0 };
+    let content = (width - sidebar - 1.0 - 64.0).clamp(0.0, 760.0);
     if window.get_sidebar_width() != sidebar {
         window.set_sidebar_width(sidebar);
     }
@@ -1765,8 +1796,25 @@ fn attention_rows(
     ]
 }
 
-fn apply_home(window: &AppWindow, home: &data::Home) {
-    apply_home_data(window, home, false, false);
+/// The latest result of each half of the Home load. They land and refresh
+/// independently, so neither can overwrite the other with older data.
+#[derive(Default)]
+struct HomeState {
+    fast: Option<data::Home>,
+    slow: Option<data::HomeSlow>,
+}
+
+impl HomeState {
+    fn show(&self, window: &AppWindow) {
+        let Some(mut home) = self.fast.clone() else {
+            return;
+        };
+        let pending = self.slow.is_none();
+        if let Some(slow) = self.slow.clone() {
+            home.merge_slow(slow);
+        }
+        apply_home_data(window, &home, pending, false);
+    }
 }
 
 /// Apply Home with its still-pending halves marked: the update check
@@ -1923,59 +1971,207 @@ fn join_border(color: slint::Color, alpha: f32) -> String {
     )
 }
 
+/// Groups in the sidebar: id, name, what is inside, icon.
+const GROUPS: [(&str, &str, &str, &str); 9] = [
+    ("home", "Home", "", "home"),
+    (
+        "connect",
+        "Internet & devices",
+        "Wi-Fi, Bluetooth, printers",
+        "wifi",
+    ),
+    (
+        "look",
+        "Look & feel",
+        "Wallpaper, bar, lock screen",
+        "palette",
+    ),
+    ("screen", "Screen & sound", "Displays, volume", "monitor"),
+    (
+        "input",
+        "Mouse & keyboard",
+        "Speed, layout, shortcuts",
+        "keyboard",
+    ),
+    ("apps", "Apps", "Install, default apps", "grid"),
+    ("care", "Updates & backup", "Keep things safe", "download"),
+    ("people", "Privacy & people", "Users, security", "shield"),
+    (
+        "computer",
+        "This computer",
+        "Battery, storage, time",
+        "info",
+    ),
+];
+
+/// Pages: id, name, group. Each group lists its most used page first.
+const PAGES: [(&str, &str, &str); 26] = [
+    ("home", "Home", "home"),
+    ("network", "Wi-Fi & network", "connect"),
+    ("bluetooth", "Bluetooth", "connect"),
+    ("printers", "Printers", "connect"),
+    ("sharing", "Sharing", "connect"),
+    ("appearance", "Wallpaper & theme", "look"),
+    ("desktop", "Desktop & bar", "look"),
+    ("lock", "Lock screen", "look"),
+    ("notifications", "Notifications", "look"),
+    ("displays", "Displays", "screen"),
+    ("sound", "Sound", "screen"),
+    ("mouse", "Mouse & touchpad", "input"),
+    ("keyboard", "Keyboard", "input"),
+    ("a11y", "Accessibility", "input"),
+    ("getapps", "Get apps", "apps"),
+    ("defaults", "Default apps", "apps"),
+    ("startup", "Open at login", "apps"),
+    ("updates", "Updates", "care"),
+    ("restore", "Backup & restore", "care"),
+    ("users", "Users", "people"),
+    ("privacy", "Privacy & security", "people"),
+    ("power", "Battery & power", "computer"),
+    ("storage", "Storage", "computer"),
+    ("memory", "Memory", "computer"),
+    ("datetime", "Date & language", "computer"),
+    ("about", "About", "computer"),
+];
+
+/// Sections most people never need: the page, and the title.
+const ADVANCED: [(&str, &str); 15] = [
+    ("updates", "Secure boot"),
+    ("updates", "Secure Boot"),
+    ("updates", "Bread apps channel"),
+    ("privacy", "Apps included in reports"),
+    ("privacy", "What a report contains"),
+    ("privacy", "On this computer"),
+    ("memory", "Automation"),
+    ("memory", "Model backends"),
+    ("memory", "Background jobs"),
+    ("memory", "What the daemon thinks"),
+    ("memory", "What this host can do"),
+    ("memory", "Recent changes"),
+    ("desktop", "Bar style sheet"),
+    ("keyboard", "fcitx5"),
+    ("keyboard", "Packages"),
+];
+
+/// Pages that are reached from another page, and that page.
+const INNER: [(&str, &str); 10] = [
+    ("nightlight", "displays"),
+    ("ime", "keyboard"),
+    ("bread", "desktop"),
+    ("firmware", "updates"),
+    ("channel", "updates"),
+    ("packages", "updates"),
+    ("aur", "updates"),
+    ("snapshots", "restore"),
+    ("backup", "restore"),
+    ("power-menu", "power"),
+];
+
+fn update_badge(count: usize) -> String {
+    match count {
+        0 => String::new(),
+        1..=99 => count.to_string(),
+        _ => "99+".into(),
+    }
+}
+
 fn nav_items(update_count: usize) -> Vec<NavItem> {
-    // Same order and labels as frontend/src/lib/sidebar.ts. `badge` is the
-    // small mark the shipping sidebar draws; "soon" stands in for pages this
-    // prototype does not implement.
-    let rows = [
-        ("home", "Home", "", "home", "", true),
-        ("network", "Wi-Fi & network", "CONNECT", "wifi", "", false),
-        ("bluetooth", "Bluetooth", "", "bluetooth", "", false),
-        ("sharing", "Sharing", "", "share", "NEW", false),
-        ("displays", "Displays", "DEVICES", "monitor", "", false),
-        ("sound", "Sound", "", "volume", "", false),
-        ("power", "Power & battery", "", "battery", "", false),
-        ("mouse", "Mouse & touchpad", "", "mouse", "", false),
-        ("keyboard", "Keyboard", "", "keyboard", "", false),
-        ("printers", "Printers", "", "printer", "", false),
-        (
-            "appearance",
-            "Appearance",
-            "PERSONALISE",
-            "palette",
-            "",
-            true,
-        ),
-        ("desktop", "Desktop & bar", "", "window", "", false),
-        ("lock", "Lock screen", "", "lock", "", false),
-        ("notifications", "Notifications", "", "bell", "NEW", false),
-        ("defaults", "Default apps", "APPS", "grid", "", false),
-        ("getapps", "Get apps", "", "package", "NEW", false),
-        ("startup", "Startup", "", "power", "", false),
-        ("updates", "Updates", "SYSTEM", "download", "", false),
-        ("restore", "Backup & restore", "", "history", "", false),
-        ("storage", "Storage", "", "drive", "NEW", false),
-        ("memory", "Memory", "", "memory", "", false),
-        ("privacy", "Privacy & security", "", "shield", "", false),
-        ("users", "Users", "", "users", "", false),
-        ("datetime", "Date & language", "", "globe", "", false),
-        ("a11y", "Accessibility", "", "a11y", "", false),
-        ("about", "About", "", "info", "", false),
-    ];
-    rows.into_iter()
-        .map(|(id, label, section, glyph, badge, live)| NavItem {
-            id: id.into(),
-            label: label.into(),
-            section: section.into(),
-            icon: icons::commands(glyph).into(),
-            badge: if id == "updates" && update_count > 0 {
-                update_count.to_string().into()
-            } else {
-                badge.into()
+    PAGES
+        .iter()
+        .map(|(id, label, group)| NavItem {
+            id: (*id).into(),
+            label: (*label).into(),
+            group: (*group).into(),
+            icon: "".into(),
+            badge: match *id {
+                "updates" => update_badge(update_count).into(),
+                _ => "".into(),
             },
-            live,
         })
         .collect()
+}
+
+fn nav_groups(update_count: usize) -> Vec<NavGroup> {
+    let group = |(id, label, hint, icon): &(&str, &str, &str, &str)| NavGroup {
+        id: (*id).into(),
+        label: (*label).into(),
+        hint: (*hint).into(),
+        icon: icons::commands(icon).into(),
+        page: PAGES
+            .iter()
+            .find(|(_, _, group)| group == id)
+            .map_or("home", |(page, ..)| page)
+            .into(),
+        badge: match *id {
+            "care" => update_badge(update_count).into(),
+            _ => "".into(),
+        },
+    };
+    GROUPS.iter().map(group).collect()
+}
+
+fn set_nav(window: &AppWindow, update_count: usize) {
+    let groups = slint::VecModel::from(nav_groups(update_count));
+    window.set_nav_groups(slint::ModelRc::new(groups));
+}
+
+/// Tell the window which group the open page is in, and where Back goes.
+fn apply_place(window: &AppWindow) {
+    let page = window.get_page();
+    let inner = INNER.iter().find(|(id, _)| *id == page.as_str());
+    let shown = inner.map_or(page.as_str(), |(_, parent)| parent);
+    let found = PAGES.iter().find(|(id, ..)| *id == shown);
+    let (label, group) = found.map_or(("Home", "home"), |(_, label, group)| (label, group));
+    let size = PAGES.iter().filter(|(_, _, g)| *g == group).count();
+    let mut pages = nav_items(0);
+    pages.retain(|p| p.group.as_str() == group);
+    window.set_nav_items(slint::ModelRc::new(slint::VecModel::from(pages)));
+    window.set_group(group.into());
+    window.set_group_size(size as i32);
+    let index = GROUPS.iter().position(|(id, ..)| *id == group);
+    window.set_group_index(index.unwrap_or(0) as i32);
+    window.set_parent_page(inner.map_or("", |(_, parent)| parent).into());
+    window.set_parent_label(label.into());
+}
+
+/// What people most often come here for, in their own words.
+fn home_tasks() -> Vec<HomeTask> {
+    [
+        (
+            "Change the wallpaper",
+            "Colours follow the picture",
+            "palette",
+            "appearance",
+        ),
+        ("Install an app", "Browse and search", "package", "getapps"),
+        ("Connect to Wi-Fi", "Networks and VPN", "wifi", "network"),
+        (
+            "Pair headphones or a mouse",
+            "Bluetooth devices",
+            "bluetooth",
+            "bluetooth",
+        ),
+        (
+            "Learn the shortcuts",
+            "And change them",
+            "keyboard",
+            "keyboard",
+        ),
+        (
+            "Set up a second screen",
+            "Position, size and mirroring",
+            "monitor",
+            "displays",
+        ),
+    ]
+    .into_iter()
+    .map(|(label, hint, icon, page)| HomeTask {
+        label: label.into(),
+        hint: hint.into(),
+        icon: icons::commands(icon).into(),
+        page: page.into(),
+    })
+    .collect()
 }
 
 #[allow(dead_code)]

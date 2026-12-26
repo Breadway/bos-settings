@@ -2,7 +2,7 @@
 // ViewScaffold, Group, Row, Switch, SelectField, SliderField, ui-item,
 // dev-card, hero-card and chips. The page data comes from src/pagedata.rs.
 
-import { Theme, PageTitle, Lede, GroupBox, SettingRow, PillButton, Toggle, AccentSlider, VectorIcon } from "theme.slint";
+import { Theme, PageTitle, Lede, GroupBox, SettingRow, PillButton, Toggle, AccentSlider, VectorIcon, FocusTarget } from "theme.slint";
 import { TextEdit } from "std-widgets.slint";
 
 // Editor draft shared by an edited input row and its Done button (place Name,
@@ -89,6 +89,8 @@ export struct SpecBlock {
     rows: [SpecRow],
     chips: [string],
     chip: int,
+    // Only shown once someone asks for it.
+    advanced: bool,
 }
 
 // Native <select> look with the shipping field's auto width:
@@ -99,8 +101,8 @@ component SelectControl inherits Rectangle {
     callback clicked();
     height: 40px;
     width: max(128px, label.preferred-width + 58px);
-    border-radius: 10px;
-    background: Theme.bg;
+    border-radius: Theme.radius-sm;
+    background: Theme.surface-2;
     opacity: enabled ? 1 : 0.5;
     label := Text {
         x: 11px;
@@ -108,7 +110,7 @@ component SelectControl inherits Rectangle {
         text: root.text;
         font-family: Theme.body;
         color: Theme.fg;
-        font-size: 13.5px;
+        font-size: Theme.text;
         vertical-alignment: center;
     }
     VectorIcon {
@@ -118,6 +120,11 @@ component SelectControl inherits Rectangle {
         commands: "M6 9 L12 15 L18 9";
         tint: Theme.fg;
     }
+    accessible-role: combobox;
+    accessible-value: root.text;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+    FocusTarget { enabled: root.enabled; activate => { root.clicked(); } }
     TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
 }
 
@@ -146,7 +153,7 @@ component ChoiceControl inherits Rectangle {
         for option in root.options: Text {
             text: option;
             font-family: Theme.body;
-            font-size: 13.5px;
+            font-size: Theme.text;
             horizontal-alignment: left;
         }
     }
@@ -159,7 +166,7 @@ component ChoiceControl inherits Rectangle {
         // WebKitGTK renders SelectField's dark native select face as #343434
         // (measured in the source-built Svelte captures); SelectField.svelte
         // sets background-color var(--bg) but native appearance paints it.
-        background: #343434;
+        background: Theme.surface-2;
     }
     label := Text {
         x: 11px;
@@ -167,7 +174,7 @@ component ChoiceControl inherits Rectangle {
         text: root.options.length > 0 ? root.options[Math.max(root.selected, 0)] : "";
         font-family: Theme.body;
         color: Theme.fg;
-        font-size: 13.5px;
+        font-size: Theme.text;
         vertical-alignment: center;
         overflow: elide;
         width: parent.width - 40px;
@@ -178,6 +185,12 @@ component ChoiceControl inherits Rectangle {
         icon-size: 12px;
         commands: "M6 9 L12 15 L18 9";
         tint: Theme.fg;
+    }
+    // The option the arrow keys are on while the list is open.
+    property <int> highlight: 0;
+    function open() {
+        root.highlight = max(root.selected, 0);
+        popup.show();
     }
     popup := PopupWindow {
         x: 0px;
@@ -192,10 +205,38 @@ component ChoiceControl inherits Rectangle {
             background: Theme.bg;
             border-width: 1px;
             border-color: Theme.line;
+            keys := FocusScope {
+                focus-on-click: false;
+                init => { self.focus(); }
+                key-pressed(event) => {
+                    if (event.text == Key.DownArrow) {
+                        root.highlight = min(root.highlight + 1, root.options.length - 1);
+                    } else if (event.text == Key.UpArrow) {
+                        root.highlight = max(root.highlight - 1, 0);
+                    } else if (event.text == Key.Return || event.text == Key.Space) {
+                        root.picked(root.highlight);
+                        popup.close();
+                    } else if (event.text == Key.Escape || event.text == Key.Tab) {
+                        popup.close();
+                    }
+                    return accept;
+                }
+            }
             Flickable {
                 width: 100%;
                 height: 100%;
                 content-height: root.options.length * 32px + 12px;
+                property <int> followed: root.highlight;
+                function follow() {
+                    let top = root.highlight * 32px;
+                    if (top < -self.content-y) {
+                        self.content-y = -top;
+                    } else if (top + 42px > self.height - self.content-y) {
+                        self.content-y = self.height - top - 42px;
+                    }
+                }
+                init => { self.follow(); }
+                changed followed => { self.follow(); }
                 choices := VerticalLayout {
                     height: root.options.length * 32px + 12px;
                     padding: 6px;
@@ -204,17 +245,21 @@ component ChoiceControl inherits Rectangle {
                     for option[index] in root.options: Rectangle {
                         height: 30px;
                         border-radius: 7px;
-                        background: index == root.selected ? Theme.accent-soft : transparent;
+                        background: index == root.selected
+                            ? Theme.accent-soft
+                            : (index == root.highlight || option-touch.has-hover ? Theme.fg.with-alpha(0.06) : transparent);
+                        border-width: index == root.highlight ? 1px : 0px;
+                        border-color: Theme.accent-line;
                         Text {
                             x: 10px;
                             y: (parent.height - self.height) / 2;
                             text: option;
                             font-family: Theme.body;
                             color: index == root.selected ? Theme.fg : Theme.muted;
-                            font-size: 13px;
+                            font-size: Theme.text-small;
                             vertical-alignment: center;
                         }
-                        TouchArea {
+                        option-touch := TouchArea {
                             x: 0px;
                             y: 0px;
                             width: 100%;
@@ -229,13 +274,18 @@ component ChoiceControl inherits Rectangle {
             }
         }
     }
+    accessible-role: combobox;
+    accessible-value: label.text;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { root.open(); } }
+    FocusTarget { enabled: root.enabled; activate => { root.open(); } }
     TouchArea {
         x: 0px;
         y: 0px;
         width: 100%;
         height: 100%;
         enabled: root.enabled;
-        clicked => { popup.show(); }
+        clicked => { root.open(); }
     }
 }
 
@@ -246,8 +296,8 @@ component SegControl inherits Rectangle {
     callback picked(int);
     // app.css .ui-seg: 3px padding around 6px-vertical-padding buttons at
     // 12.5px text, so the track stands 35px tall and each pill 29px.
-    height: 35px;
-    border-radius: 10px;
+    height: Theme.control;
+    border-radius: Theme.radius-sm;
     background: Theme.surface-2;
     HorizontalLayout {
         padding: 3px;
@@ -268,12 +318,17 @@ component SegControl inherits Rectangle {
                 Text {
                     text: option;
                     font-family: Theme.body;
-                    font-size: 12.5px;
+                    font-size: Theme.text-small;
                     // .ui-seg button:hover only lifts the text colour.
                     color: index == root.selected || seg-touch.has-hover ? Theme.fg : Theme.muted;
                     vertical-alignment: center;
                 }
             }
+            accessible-role: radio-button;
+            accessible-label: option;
+            accessible-checked: index == root.selected;
+            accessible-action-default => { root.picked(index); }
+            FocusTarget { radius: 8px; activate => { root.picked(index); } }
             seg-touch := TouchArea { clicked => { root.picked(index); } }
         }
     }
@@ -285,16 +340,21 @@ component CheckBox inherits Rectangle {
     width: 20px;
     height: 20px;
     border-radius: 5px;
-    background: root.checked ? #2f6fb3 : Theme.surface-2;
+    background: root.checked ? Theme.accent : Theme.surface-2;
     border-width: 1px;
     border-color: root.checked ? transparent : Theme.line;
     if root.checked: VerticalLayout {
         alignment: center;
         HorizontalLayout {
             alignment: center;
-            VectorIcon { icon-size: 14px; commands: "M20 6 L9 17 L4 12"; tint: #ffffff; }
+            VectorIcon { icon-size: 14px; commands: "M20 6 L9 17 L4 12"; tint: Theme.on-accent; }
         }
     }
+    accessible-role: checkbox;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    accessible-action-default => { root.toggled(!root.checked); }
+    FocusTarget { radius: 5px; activate => { root.toggled(!root.checked); } }
     TouchArea { clicked => { root.toggled(!root.checked); } }
 }
 
@@ -305,11 +365,11 @@ component InputBox inherits Rectangle {
     in property <length> box-width: 150px;
     // GetAppsHub.svelte's .search input has no field class or rule in
     // app.css, so WebKitGTK paints its dark color-scheme UA control:
-    // #2d2d2d fill, 1px #474747 border, small radius and 3px text inset.
+    // Theme.surface-2 fill, 1px transparent border, small radius and 3px text inset.
     in property <bool> native: false;
     in property <bool> text-field: false;
-    in property <length> box-height: 34px;
-    in property <length> text-size: 13px;
+    in property <length> box-height: Theme.control;
+    in property <length> text-size: Theme.text-small;
     in property <bool> commit-on-blur: false;
     out property <bool> has-focus: text-input.has-focus;
     private property <bool> dirty: false;
@@ -321,10 +381,10 @@ component InputBox inherits Rectangle {
     // Clip long placeholder and typed text at the box edge like a native
     // input; without this the placeholder Text paints past the border.
     clip: true;
-    border-radius: root.native ? 4px : (root.text-field ? 10px : 9px);
-    background: root.native ? #2d2d2d : Theme.bg;
+    border-radius: Theme.radius-sm;
+    background: Theme.bg;
     border-width: 1px;
-    border-color: root.native ? #474747 : (root.text-field ? transparent : Theme.line);
+    border-color: text-input.has-focus ? Theme.accent : (root.native ? transparent : (root.text-field ? transparent : Theme.line));
     changed has-focus => {
         if !self.has-focus && root.commit-on-blur && root.dirty {
             root.dirty = false;
@@ -332,9 +392,9 @@ component InputBox inherits Rectangle {
         }
     }
     text-input := TextInput {
-        x: root.native ? 3px : 10px;
+        x: 14px;
         y: 0;
-        width: parent.width - (root.native ? 6px : 20px);
+        width: parent.width - 28px;
         height: 100%;
         text <=> root.text;
         input-type: root.secret ? InputType.password : InputType.text;
@@ -361,12 +421,12 @@ component InputBox inherits Rectangle {
         }
     }
     if root.text == "" && root.placeholder != "": Text {
-        x: root.native ? 4px : 11px;
+        x: 14px;
         y: 0;
         height: 100%;
         text: root.placeholder;
         font-family: Theme.body;
-        color: root.native ? Theme.fg : Theme.faint;
+        color: Theme.faint;
         opacity: root.native ? 0.66 : 1;
         font-size: root.text-size;
         vertical-alignment: center;
@@ -424,11 +484,9 @@ component PickCard inherits Rectangle {
     min-height: card-height;
     preferred-height: card-height;
     border-radius: Theme.radius;
-    background: Theme.surface;
-    border-width: 1px;
-    // Sound.svelte .pick:hover: border moves to accent at 35% over line.
-    // The checked card keeps its accent-line border, as .dev-card.on does.
-    border-color: data.checked ? Theme.accent-line : (pick-touch.has-hover ? Theme.accent.mix(Theme.line, 0.65) : Theme.line);
+    background: data.checked ? Theme.accent-soft : (pick-touch.has-hover ? Theme.surface-2.mix(Theme.fg, 0.92) : Theme.surface-2);
+    border-width: data.checked ? 2px : 0px;
+    border-color: Theme.accent;
     VerticalLayout {
         padding: 12px;
         alignment: start;
@@ -450,7 +508,7 @@ component PickCard inherits Rectangle {
                     font-weight: 400;
                     width: max(0px, root.width - 70px);
                     color: Theme.fg;
-                    font-size: 13.5px;
+                    font-size: Theme.text;
                     horizontal-alignment: left;
                     wrap: word-wrap;
                 }
@@ -459,13 +517,18 @@ component PickCard inherits Rectangle {
                     font-family: Theme.body;
                     width: max(0px, root.width - 70px);
                     color: Theme.muted;
-                    font-size: 12px;
+                    font-size: Theme.text-small;
                     horizontal-alignment: left;
                     wrap: word-wrap;
                 }
             }
         }
     }
+    accessible-role: radio-button;
+    accessible-label: data.label;
+    accessible-checked: data.checked;
+    accessible-action-default => { root.picked(); }
+    FocusTarget { radius: Theme.radius; activate => { root.picked(); } }
     pick-touch := TouchArea { clicked => { root.picked(); } }
 }
 
@@ -497,8 +560,8 @@ component SoundIconButton inherits Rectangle {
 component SoundSmallButton inherits Rectangle {
     in property <string> text;
     callback clicked();
-    height: 27px;
-    border-radius: 10px;
+    height: 36px;
+    border-radius: Theme.radius-sm;
     // .btn.small is a .btn: hover mixes surface-2 80% with fg (app.css:72).
     background: touch.has-hover ? Theme.surface-2.mix(Theme.fg, 0.2) : Theme.surface-2;
     border-width: 1px;
@@ -511,7 +574,7 @@ component SoundSmallButton inherits Rectangle {
             text: root.text;
             font-family: Theme.body;
             color: Theme.fg;
-            font-size: 12.5px;
+            font-size: Theme.text-small;
             vertical-alignment: center;
         }
     }
@@ -537,7 +600,7 @@ component SoundSecondaryButton inherits Rectangle {
             text: root.text;
             font-family: Theme.body;
             color: Theme.fg;
-            font-size: 13.5px;
+            font-size: Theme.text;
             vertical-alignment: center;
         }
     }
@@ -563,7 +626,7 @@ component SoundDeviceVolume inherits Rectangle {
     AccentSlider {
         x: 51px;
         y: 6px;
-        width: max(0px, root.width - 103px);
+        width: max(0px, root.width - 122px);
         height: 24px;
         value: data.amount;
         minimum: data.min;
@@ -571,14 +634,14 @@ component SoundDeviceVolume inherits Rectangle {
         changed(v) => { root.act("slider:" + round(v)); }
     }
     Text {
-        x: root.width - 39px;
+        x: root.width - 60px;
         y: 4px;
-        width: 38px;
+        width: 59px;
         height: 28px;
         text: data.value;
         font-family: Theme.body;
         color: Theme.muted;
-        font-size: 12px;
+        font-size: Theme.text-small;
         horizontal-alignment: right;
         vertical-alignment: center;
     }
@@ -604,7 +667,7 @@ component SoundStreamRow inherits Rectangle {
                 text: data.label;
                 font-family: Theme.body;
                 color: Theme.fg;
-                font-size: 13.5px;
+                font-size: Theme.text;
                 horizontal-alignment: left;
                 wrap: word-wrap;
             }
@@ -613,7 +676,7 @@ component SoundStreamRow inherits Rectangle {
                 text: data.hint;
                 font-family: Theme.body;
                 color: Theme.muted;
-                font-size: 12px;
+                font-size: Theme.text-small;
                 horizontal-alignment: left;
                 wrap: word-wrap;
             }
@@ -636,7 +699,7 @@ component SoundStreamRow inherits Rectangle {
                 width: 38px;
                 font-family: Theme.body;
                 color: Theme.muted;
-                font-size: 12px;
+                font-size: Theme.text-small;
                 horizontal-alignment: right;
                 vertical-alignment: center;
             }
@@ -655,8 +718,8 @@ component Chip inherits Rectangle {
     // fill, 1px line border, 10px radius and 13px text.
     in property <bool> button-style: false;
     callback clicked();
-    height: button-style ? 34px : 30px;
-    border-radius: button-style ? 10px : 99px;
+    height: 36px;
+    border-radius: Theme.radius-sm;
     // .btn.primary wins over the plain .btn surface when both style flags
     // are set (Get apps source chips: "buttons primary").
     // Hover (app.css): plain .btn chips take the surface-2/fg mix, primary
@@ -698,6 +761,10 @@ component Chip inherits Rectangle {
             vertical-alignment: center;
         }
     }
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => { root.clicked(); }
+    FocusTarget { radius: min(root.border-radius, root.height / 2); activate => { root.clicked(); } }
     touch := TouchArea { clicked => { root.clicked(); } }
 }
 
@@ -732,8 +799,8 @@ component HeroCard inherits Rectangle {
     callback toggled(bool);
     border-radius: Theme.radius;
     background: Theme.surface;
-    border-width: 1px;
-    border-color: Theme.line;
+    border-width: false ? 2px : 0px;
+    border-color: Theme.accent;
     HorizontalLayout {
         padding: root.ring >= 0 ? 19px : 18px;
         spacing: 16px;
@@ -773,7 +840,7 @@ component HeroCard inherits Rectangle {
                     text: round(root.ring) + "%";
                     font-family: Theme.body;
                     color: Theme.fg;
-                    font-size: 13px;
+                    font-size: Theme.text-small;
                     horizontal-alignment: center;
                     vertical-alignment: center;
                 }
@@ -800,7 +867,7 @@ component HeroCard inherits Rectangle {
                 text: root.busy-mode == 1 ? "Updating…" : root.busy-mode == 2 ? "Checking for updates…" : root.title;
                 font-family: Theme.body;
                 color: Theme.fg;
-                font-size: 18px;
+                font-size: Theme.text-heading;
                 font-weight: 500;
                 horizontal-alignment: left;
                 wrap: word-wrap;
@@ -809,13 +876,13 @@ component HeroCard inherits Rectangle {
                 text: root.busy-mode == 1 ? "You can keep working. Don't turn the computer off." : root.busy-mode == 2 ? "This takes a few seconds." : root.sub;
                 font-family: Theme.body;
                 color: Theme.muted;
-                font-size: 12.5px;
+                font-size: Theme.text-small;
                 horizontal-alignment: left;
                 wrap: word-wrap;
             }
             // Storage.svelte .bar: 8px tall, 12px under the sub text
             // (9px past this layout's 3px spacing), accent fill, amber
-            // (#d6b25e) when past 85% full. The warning sits 8px under the
+            // (#e2b95b) when past 85% full. The warning sits 8px under the
             // bar in the same amber, still inside the card.
             if root.bar >= 0: Rectangle { height: 9px; }
             if root.bar >= 0: Rectangle {
@@ -828,15 +895,15 @@ component HeroCard inherits Rectangle {
                     width: parent.width * Math.max(0, Math.min(1, root.bar));
                     height: 100%;
                     border-radius: 99px;
-                    background: root.bar > 0.85 ? #d6b25e : Theme.accent;
+                    background: root.bar > 0.85 ? #e2b95b : Theme.accent;
                 }
             }
             if root.warn != "": Rectangle { height: 5px; }
             if root.warn != "": Text {
                 text: root.warn;
                 font-family: Theme.body;
-                color: #d6b25e;
-                font-size: 12px;
+                color: #e2b95b;
+                font-size: Theme.text-small;
                 horizontal-alignment: left;
                 wrap: word-wrap;
             }
@@ -886,13 +953,15 @@ component HeroCard inherits Rectangle {
                     enabled: root.busy-mode == 0;
                     clicked => { root.action-clicked(); }
                 }
-                if root.toggle-visible: Toggle {
-                    checked: root.on;
-                    toggled(v) => { root.toggled(v); }
+                if root.toggle-visible: VerticalLayout {
+                    alignment: center;
+                    Toggle {
+                        checked: root.on;
+                        toggled(v) => { root.toggled(v); }
+                    }
                 }
                 if root.action2 != "" && root.busy-mode == 0: PillButton {
                     text: root.action2;
-                    small: true;
                     ghost: root.action2-ghost;
                     clicked => { root.action2-clicked(); }
                 }
@@ -916,7 +985,7 @@ component AccountButton inherits Rectangle {
     callback clicked;
     opacity: enabled ? 1 : 0.5;
     height: 36px;
-    border-radius: compact ? 9px : 10px;
+    border-radius: Theme.radius-sm;
     // Hover: primary brightens 1.06x (.btn.primary:hover), the red-outlined
     // dng row button takes a 12% red wash (Users.svelte .row .btn.dng:hover),
     // and every other .btn here (including danger, which is a plain .btn
@@ -943,18 +1012,23 @@ component AccountButton inherits Rectangle {
             VectorIcon {
                 icon-size: 15px;
                 commands: root.icon;
-                tint: root.primary ? Theme.on-accent : (root.dng ? #f0a39c : Theme.fg);
+                tint: root.primary ? Theme.on-accent : (root.dng ? Theme.red : Theme.fg);
             }
         }
         Text {
             text: root.text;
             font-family: Theme.body;
-            color: root.primary ? Theme.on-accent : (root.dng ? #f0a39c : (root.danger ? Theme.red : Theme.fg));
+            color: root.primary ? Theme.on-accent : (root.dng ? Theme.red : (root.danger ? Theme.red : Theme.fg));
             font-size: root.compact ? 12.5px : 13px;
             font-weight: root.primary ? 600 : 400;
             vertical-alignment: center;
         }
     }
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+    FocusTarget { enabled: root.enabled; radius: root.border-radius; activate => { root.clicked(); } }
     touch := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
 }
 
@@ -1039,7 +1113,7 @@ component MonitorStage inherits Rectangle {
                 text: "Mirrored";
                 font-family: Theme.body;
                 color: Theme.on-accent;
-                font-size: 10.5px;
+                font-size: Theme.text-tiny;
                 vertical-alignment: center;
             }
         }
@@ -1051,7 +1125,7 @@ component MonitorStage inherits Rectangle {
             text: mon.label;
             font-family: Theme.body;
             color: Theme.muted;
-            font-size: 11px;
+            font-size: Theme.text-tiny;
             horizontal-alignment: center;
             vertical-alignment: center;
             overflow: elide;
@@ -1097,7 +1171,9 @@ component SpecRowView inherits VerticalLayout {
     property <string> confirmation-id;
     private property <bool> blur-sent: false;
     private property <bool> reveal: false;
-    width: 100%;
+    // No percentage width here: Slint inlines any component whose root has
+    // one, which compiled this whole renderer once per call site. Every
+    // parent is a vertical layout, so rows already fill the width.
     spacing: 0px;
     alignment: start;
 
@@ -1130,30 +1206,23 @@ component SpecRowView inherits VerticalLayout {
             horizontal-stretch: 1;
             alignment: center;
             spacing: 1px;
-            Rectangle {
-                height: 17px;
-                Text {
-                    y: -1px;
-                    width: 100%;
-                    text: data.label;
-                    font-family: Theme.body;
-                    color: Theme.fg;
-                    font-size: 13.5px;
-                    horizontal-alignment: left;
-                    wrap: word-wrap;
-                }
+            Text {
+                width: 100%;
+                text: data.label;
+                font-family: Theme.body;
+                color: Theme.fg;
+                font-size: Theme.text;
+                horizontal-alignment: left;
+                wrap: word-wrap;
             }
-            if data.hint != "": Rectangle {
-                height: 15px;
-                Text {
-                    width: 100%;
-                    text: data.hint;
-                    font-family: Theme.body;
-                    color: Theme.muted;
-                    font-size: 12px;
-                    horizontal-alignment: left;
-                    wrap: word-wrap;
-                }
+            if data.hint != "": Text {
+                width: 100%;
+                text: data.hint;
+                font-family: Theme.body;
+                color: Theme.muted;
+                font-size: Theme.text-small;
+                horizontal-alignment: left;
+                wrap: word-wrap;
             }
         }
         VerticalLayout {
@@ -1173,10 +1242,13 @@ component SpecRowView inherits VerticalLayout {
                     checked: data.checked;
                     toggled(v) => { root.act("toggle"); }
                 }
-                if data.tag == "toggle": Toggle {
-                    checked: data.checked;
-                    enabled: data.enabled;
-                    toggled(v) => { root.act("toggle"); }
+                if data.tag == "toggle": VerticalLayout {
+                    alignment: center;
+                    Toggle {
+                        checked: data.checked;
+                        enabled: data.enabled;
+                        toggled(v) => { root.act("toggle"); }
+                    }
                 }
             }
         }
@@ -1198,29 +1270,21 @@ component SpecRowView inherits VerticalLayout {
             horizontal-stretch: 1;
             alignment: center;
             spacing: 1px;
-            Rectangle {
-                height: 19px;
-                Text {
-                    y: -1px;
-                    width: 100%;
-                    text: data.label;
-                    font-family: Theme.body;
-                    color: Theme.fg;
-                    font-size: 13.5px;
-                    horizontal-alignment: left;
-                }
+            Text {
+                width: 100%;
+                text: data.label;
+                font-family: Theme.body;
+                color: Theme.fg;
+                font-size: Theme.text;
+                horizontal-alignment: left;
             }
-            Rectangle {
-                height: 17px;
-                Text {
-                    y: -2px;
-                    width: 100%;
-                    text: data.hint;
-                    font-family: Theme.body;
-                    color: Theme.muted;
-                    font-size: 12px;
-                    horizontal-alignment: left;
-                }
+            Text {
+                width: 100%;
+                text: data.hint;
+                font-family: Theme.body;
+                color: Theme.muted;
+                font-size: Theme.text-small;
+                horizontal-alignment: left;
             }
         }
         VerticalLayout {
@@ -1266,7 +1330,7 @@ component SpecRowView inherits VerticalLayout {
             text: "New password for " + data.detail;
             font-family: Theme.display;
             color: Theme.fg;
-            font-size: 18px;
+            font-size: Theme.text-heading;
             font-weight: 500;
         }
         VerticalLayout {
@@ -1276,7 +1340,7 @@ component SpecRowView inherits VerticalLayout {
                 text: "New password";
                 font-family: Theme.body;
                 color: Theme.fg;
-                font-size: 13px;
+                font-size: Theme.text-small;
             }
             new-password := InputBox { placeholder: ""; secret: true; box-width: 320px; }
         }
@@ -1287,7 +1351,7 @@ component SpecRowView inherits VerticalLayout {
                 text: "Type it again";
                 font-family: Theme.body;
                 color: Theme.fg;
-                font-size: 13px;
+                font-size: Theme.text-small;
             }
             confirmation := InputBox { placeholder: ""; secret: true; box-width: 320px; }
         }
@@ -1295,7 +1359,7 @@ component SpecRowView inherits VerticalLayout {
             text: "The two passwords don't match.";
             font-family: Theme.body;
             color: Theme.red;
-            font-size: 12.5px;
+            font-size: Theme.text-small;
         }
         HorizontalLayout {
             width: 100%;
@@ -1329,14 +1393,14 @@ component SpecRowView inherits VerticalLayout {
             text: "Add a person";
             font-family: Theme.display;
             color: Theme.fg;
-            font-size: 18px;
+            font-size: Theme.text-heading;
             font-weight: 500;
         }
         Text {
             text: "They get their own home folder and settings.";
             font-family: Theme.body;
             color: Theme.muted;
-            font-size: 13px;
+            font-size: Theme.text-small;
         }
         VerticalLayout {
             spacing: 6px;
@@ -1345,7 +1409,7 @@ component SpecRowView inherits VerticalLayout {
                 text: "Name";
                 font-family: Theme.body;
                 color: Theme.fg;
-                font-size: 13px;
+                font-size: Theme.text-small;
             }
             name-field := InputBox { placeholder: "Alex Smith"; box-width: 320px; }
         }
@@ -1356,14 +1420,14 @@ component SpecRowView inherits VerticalLayout {
                 text: "Username";
                 font-family: Theme.body;
                 color: Theme.fg;
-                font-size: 13px;
+                font-size: Theme.text-small;
             }
             user-field := InputBox { placeholder: "alex"; box-width: 320px; }
             Text {
                 text: "Lowercase letters, numbers, _ and -. Used to log in.";
                 font-family: Theme.body;
                 color: Theme.muted;
-                font-size: 12px;
+                font-size: Theme.text-small;
             }
         }
         VerticalLayout {
@@ -1373,7 +1437,7 @@ component SpecRowView inherits VerticalLayout {
                 text: "Password";
                 font-family: Theme.body;
                 color: Theme.fg;
-                font-size: 13px;
+                font-size: Theme.text-small;
             }
             add-password := InputBox { placeholder: ""; secret: true; box-width: 320px; }
         }
@@ -1409,14 +1473,14 @@ component SpecRowView inherits VerticalLayout {
             text: "Remove " + data.detail + "?";
             font-family: Theme.display;
             color: Theme.fg;
-            font-size: 18px;
+            font-size: Theme.text-heading;
             font-weight: 500;
         }
         Text {
             text: "Deletes the account and its home directory. This cannot be undone.";
             font-family: Theme.body;
             color: Theme.muted;
-            font-size: 13px;
+            font-size: Theme.text-small;
             wrap: word-wrap;
         }
         HorizontalLayout {
@@ -1471,7 +1535,7 @@ component SpecRowView inherits VerticalLayout {
                 text: data.label;
                 font-family: Theme.body;
                 color: Theme.fg;
-                font-size: 13.5px;
+                font-size: Theme.text;
                 horizontal-alignment: left;
                 wrap: word-wrap;
             }
@@ -1479,7 +1543,7 @@ component SpecRowView inherits VerticalLayout {
                 text: data.hint;
                 font-family: Theme.body;
                 color: Theme.muted;
-                font-size: 12px;
+                font-size: Theme.text-small;
                 horizontal-alignment: left;
                 wrap: word-wrap;
             }
@@ -1519,10 +1583,13 @@ component SpecRowView inherits VerticalLayout {
                     enabled: data.enabled && !root.locked;
                     clicked => { root.act("action2"); }
                 }
-                if data.tag == "toggle": Toggle {
-                    checked: data.checked;
-                    enabled: data.enabled;
-                    toggled(v) => { root.act("toggle"); }
+                if data.tag == "toggle": VerticalLayout {
+                    alignment: center;
+                    Toggle {
+                        checked: data.checked;
+                        enabled: data.enabled;
+                        toggled(v) => { root.act("toggle"); }
+                    }
                 }
             }
         }
@@ -1540,7 +1607,7 @@ component SpecRowView inherits VerticalLayout {
             width: 100%;
             font-family: Theme.body;
             color: Theme.muted;
-            font-size: 12.5px;
+            font-size: Theme.text-small;
             wrap: word-wrap;
             horizontal-alignment: left;
         }
@@ -1667,17 +1734,15 @@ component SpecRowView inherits VerticalLayout {
 
     if data.kind == "warnbox": VerticalLayout {
         width: 100%;
-        padding-top: 4px;
+        padding-top: 14px;
         padding-bottom: 10px;
-        padding-left: 1px;
-        padding-right: 1px;
         Rectangle {
             width: 100%;
             height: warn-layout.preferred-height;
             border-radius: 10px;
-            background: #d6b25e1a;
+            background: #e2b95b1a;
             border-width: 1px;
-            border-color: #d6b25e59;
+            border-color: #e2b95b59;
             warn-layout := HorizontalLayout {
                 width: 100%;
                 padding-left: 13px;
@@ -1700,7 +1765,7 @@ component SpecRowView inherits VerticalLayout {
                     horizontal-stretch: 1;
                     font-family: Theme.body;
                     color: #ead6a2;
-                    font-size: 12.5px;
+                    font-size: Theme.text-small;
                     wrap: word-wrap;
                     horizontal-alignment: left;
                 }
@@ -1760,7 +1825,7 @@ component SpecRowView inherits VerticalLayout {
                     text: data.label;
                     font-family: Theme.body;
                     color: Theme.fg;
-                    font-size: 13.5px;
+                    font-size: Theme.text;
                     horizontal-alignment: left;
                     wrap: word-wrap;
                 }
@@ -1768,7 +1833,7 @@ component SpecRowView inherits VerticalLayout {
                     text: data.hint;
                     font-family: Theme.body;
                     color: Theme.muted;
-                    font-size: 12px;
+                    font-size: Theme.text-small;
                     horizontal-alignment: left;
                 }
             }
@@ -1814,7 +1879,7 @@ component SpecRowView inherits VerticalLayout {
             width: 100%;
             font-family: Theme.body;
             color: Theme.red;
-            font-size: 12.5px;
+            font-size: Theme.text-small;
             wrap: word-wrap;
             horizontal-alignment: left;
         }
@@ -1831,7 +1896,7 @@ component SpecRowView inherits VerticalLayout {
             width: 100%;
             font-family: Theme.body;
             color: data.tag == "bad" ? Theme.red : Theme.muted;
-            font-size: 12.5px;
+            font-size: Theme.text-small;
             wrap: word-wrap;
             horizontal-alignment: left;
         }
@@ -1852,7 +1917,7 @@ component SpecRowView inherits VerticalLayout {
                 text: data.label;
                 font-family: Theme.body;
                 color: Theme.fg;
-                font-size: 13.5px;
+                font-size: Theme.text;
                 horizontal-alignment: left;
                 wrap: word-wrap;
             }
@@ -1860,7 +1925,7 @@ component SpecRowView inherits VerticalLayout {
                 text: data.hint;
                 font-family: Theme.body;
                 color: Theme.muted;
-                font-size: 12px;
+                font-size: Theme.text-small;
                 horizontal-alignment: left;
                 wrap: word-wrap;
             }
@@ -1893,7 +1958,7 @@ component SpecRowView inherits VerticalLayout {
                 text: data.label;
                 font-family: Theme.body;
                 color: Theme.fg;
-                font-size: 13.5px;
+                font-size: Theme.text;
                 horizontal-alignment: left;
                 wrap: word-wrap;
             }
@@ -1909,14 +1974,14 @@ component SpecRowView inherits VerticalLayout {
                     text: data.value;
                     secret: !root.reveal;
                     box-width: 204px;
-                    box-height: 26px;
-                    text-size: 13.5px;
+                    box-height: Theme.control;
+                    text-size: Theme.text-small;
                     commit-on-blur: data.commit-on-blur;
                     accepted(text) => { root.act("input:" + text); }
                 }
                 peek := Rectangle {
-                    width: 26px;
-                    height: 26px;
+                    width: Theme.control;
+                    height: Theme.control;
                     border-radius: 6px;
                     background: transparent;
                     VerticalLayout {
@@ -1954,7 +2019,7 @@ component SpecRowView inherits VerticalLayout {
                 text: data.label;
                 font-family: Theme.body;
                 color: Theme.fg;
-                font-size: 13.5px;
+                font-size: Theme.text;
                 horizontal-alignment: left;
                 wrap: word-wrap;
             }
@@ -1970,15 +2035,15 @@ component SpecRowView inherits VerticalLayout {
                     text: data.value;
                     placeholder: data.placeholder;
                     box-width: 190px;
-                    box-height: 26px;
-                    text-size: 13.5px;
+                    box-height: Theme.control;
+                    text-size: Theme.text-small;
                     commit-on-blur: data.commit-on-blur;
                     accepted(text) => { root.act("input:" + text); }
                 }
                 Rectangle {
-                    width: 30px;
-                    height: 26px;
-                    border-radius: 6px;
+                    width: Theme.control;
+                    height: Theme.control;
+                    border-radius: Theme.radius-sm;
                     // FileField.svelte button:hover: on-surface at 10% over
                     // the row surface, here as a 10% mix toward fg.
                     background: browse-touch.has-hover ? Theme.surface.mix(Theme.fg, 0.1) : Theme.surface;
@@ -2039,7 +2104,7 @@ component SpecRowView inherits VerticalLayout {
                     text: data.label;
                     font-family: Theme.body;
                     color: Theme.fg;
-                    font-size: 13.5px;
+                    font-size: Theme.text;
                     horizontal-alignment: left;
                     wrap: word-wrap;
                 }
@@ -2047,7 +2112,7 @@ component SpecRowView inherits VerticalLayout {
                     text: data.hint;
                     font-family: Theme.body;
                     color: Theme.muted;
-                    font-size: 12px;
+                    font-size: Theme.text-small;
                     horizontal-alignment: left;
                     wrap: word-wrap;
                 }
@@ -2074,7 +2139,7 @@ component SpecRowView inherits VerticalLayout {
                 text: data.label;
                 font-family: "monospace";
                 color: Theme.fg;
-                font-size: 12px;
+                font-size: Theme.text-small;
                 wrap: word-wrap;
                 horizontal-alignment: left;
             }
@@ -2091,7 +2156,7 @@ component SpecRowView inherits VerticalLayout {
             text: data.label;
             font-family: Theme.display;
             color: Theme.fg;
-            font-size: 18px;
+            font-size: Theme.text-heading;
             font-weight: 500;
             horizontal-alignment: left;
             wrap: word-wrap;
@@ -2110,7 +2175,7 @@ component SpecRowView inherits VerticalLayout {
             border-radius: Theme.radius-sm;
             background: transparent;
             border-width: 1px;
-            border-color: #e0736a66;
+            border-color: Theme.red.with-alpha(0.5);
             HorizontalLayout {
                 padding-left: 14px;
                 padding-right: 14px;
@@ -2119,7 +2184,7 @@ component SpecRowView inherits VerticalLayout {
                     text: data.label;
                     font-family: Theme.body;
                     color: Theme.red;
-                    font-size: 13px;
+                    font-size: Theme.text-small;
                     vertical-alignment: center;
                 }
             }
@@ -2145,7 +2210,7 @@ component SpecRowView inherits VerticalLayout {
             text: data.label;
             font-family: Theme.body;
             color: Theme.fg;
-            font-size: 13.5px;
+            font-size: Theme.text;
             horizontal-alignment: left;
             wrap: word-wrap;
         }
@@ -2153,7 +2218,7 @@ component SpecRowView inherits VerticalLayout {
             text: data.hint;
             font-family: Theme.body;
             color: Theme.muted;
-            font-size: 12.5px;
+            font-size: Theme.text-small;
             horizontal-alignment: left;
             wrap: word-wrap;
         }
@@ -2166,7 +2231,7 @@ component SpecRowView inherits VerticalLayout {
                 border-radius: Theme.radius-sm;
                 background: transparent;
                 border-width: 1px;
-                border-color: #e0736a66;
+                border-color: Theme.red.with-alpha(0.5);
                 HorizontalLayout {
                     padding-left: 14px;
                     padding-right: 14px;
@@ -2175,7 +2240,7 @@ component SpecRowView inherits VerticalLayout {
                         text: data.action;
                         font-family: Theme.body;
                         color: Theme.red;
-                        font-size: 13px;
+                        font-size: Theme.text-small;
                         vertical-alignment: center;
                     }
                 }
@@ -2247,7 +2312,7 @@ component SpecRowView inherits VerticalLayout {
             text: data.label;
             font-family: Theme.body;
             color: Theme.fg;
-            font-size: 13.5px;
+            font-size: Theme.text;
             horizontal-alignment: left;
         }
         Rectangle { height: 8px; }
@@ -2257,9 +2322,9 @@ component SpecRowView inherits VerticalLayout {
             spacing: 6px;
             alignment: start;
             for option[index] in data.options: Rectangle {
-                height: 24px;
-                border-radius: 99px;
-                background: Theme.fg;
+                height: 32px;
+                border-radius: 16px;
+                background: Theme.surface-2;
                 HorizontalLayout {
                     padding-left: 12px;
                     padding-right: 6px;
@@ -2268,14 +2333,14 @@ component SpecRowView inherits VerticalLayout {
                     Text {
                         text: option;
                         font-family: Theme.body;
-                        color: Theme.bg;
-                        font-size: 12px;
+                        color: Theme.fg;
+                        font-size: Theme.text-small;
                         vertical-alignment: center;
                     }
                     VerticalLayout {
                         alignment: center;
                         // TagsField.svelte .remove: 0.6 opacity, 1 on hover.
-                        VectorIcon { icon-size: 10px; commands: "M18 6 L6 18 M6 6 L18 18"; tint: Theme.bg; opacity: tag-touch.has-hover ? 1 : 0.6; }
+                        VectorIcon { icon-size: 10px; commands: "M18 6 L6 18 M6 6 L18 18"; tint: Theme.fg; opacity: tag-touch.has-hover ? 1 : 0.6; }
                     }
                 }
                 tag-touch := TouchArea {
@@ -2314,13 +2379,13 @@ component SpecRowView inherits VerticalLayout {
                 text: data.label;
                 font-family: Theme.body;
                 color: Theme.fg;
-                font-size: 13.5px;
+                font-size: Theme.text;
             }
             Text {
                 text: data.hint;
                 font-family: Theme.body;
                 color: Theme.muted;
-                font-size: 12px;
+                font-size: Theme.text-small;
                 wrap: word-wrap;
                 width: 100%;
             }
@@ -2337,8 +2402,8 @@ component SpecRowView inherits VerticalLayout {
                     text: "Name";
                     font-family: Theme.body;
                     color: Theme.muted;
-                    font-size: 12px;
-                    width: 88px;
+                    font-size: Theme.text-small;
+                    width: 116px;
                     horizontal-alignment: left;
                     vertical-alignment: center;
                 }
@@ -2355,8 +2420,8 @@ component SpecRowView inherits VerticalLayout {
                     text: "Address";
                     font-family: Theme.body;
                     color: Theme.muted;
-                    font-size: 12px;
-                    width: 88px;
+                    font-size: Theme.text-small;
+                    width: 116px;
                     horizontal-alignment: left;
                     vertical-alignment: center;
                 }
@@ -2373,8 +2438,8 @@ component SpecRowView inherits VerticalLayout {
                     text: "Workload scope";
                     font-family: Theme.body;
                     color: Theme.muted;
-                    font-size: 12px;
-                    width: 88px;
+                    font-size: Theme.text-small;
+                    width: 116px;
                     horizontal-alignment: left;
                     vertical-alignment: center;
                 }
@@ -2404,7 +2469,7 @@ component SpecRowView inherits VerticalLayout {
                     text: "May act";
                     font-family: Theme.body;
                     color: Theme.fg;
-                    font-size: 12.5px;
+                    font-size: Theme.text-small;
                     vertical-alignment: center;
                 }
                 Rectangle { width: 12px; height: 1px; }
@@ -2436,7 +2501,7 @@ component SpecRowView inherits VerticalLayout {
                     text: data.label;
                     font-family: Theme.body;
                     color: Theme.fg;
-                    font-size: 13.5px;
+                    font-size: Theme.text;
                     vertical-alignment: center;
                 }
                 for badge[index] in data.badges: Rectangle {
@@ -2451,7 +2516,7 @@ component SpecRowView inherits VerticalLayout {
                             text: badge;
                             font-family: Theme.body;
                             color: badge == "In use" ? Theme.accent : Theme.muted;
-                            font-size: 10.5px;
+                            font-size: Theme.text-tiny;
                             vertical-alignment: center;
                         }
                     }
@@ -2461,15 +2526,15 @@ component SpecRowView inherits VerticalLayout {
                 text: data.hint;
                 font-family: Theme.body;
                 color: Theme.muted;
-                font-size: 12px;
+                font-size: Theme.text-small;
                 wrap: word-wrap;
                 horizontal-alignment: left;
             }
             if data.detail != "": Text {
                 text: data.detail;
                 font-family: Theme.body;
-                color: #d6b25e;
-                font-size: 12px;
+                color: #e2b95b;
+                font-size: Theme.text-small;
                 wrap: word-wrap;
                 horizontal-alignment: left;
             }
@@ -2505,7 +2570,7 @@ component SpecRowView inherits VerticalLayout {
                     text: data.label;
                     font-family: Theme.body;
                     color: Theme.muted;
-                    font-size: 12.5px;
+                    font-size: Theme.text-small;
                     vertical-alignment: center;
                 }
             }
@@ -2524,7 +2589,7 @@ component SpecRowView inherits VerticalLayout {
                 text: data.label;
                 font-family: Theme.body;
                 color: Theme.fg;
-                font-size: 13.5px;
+                font-size: Theme.text;
                 horizontal-stretch: 1;
                 horizontal-alignment: left;
             }
@@ -2532,7 +2597,7 @@ component SpecRowView inherits VerticalLayout {
                 text: data.value;
                 font-family: Theme.body;
                 color: Theme.muted;
-                font-size: 12px;
+                font-size: Theme.text-small;
                 vertical-alignment: center;
             }
         }
@@ -2565,32 +2630,24 @@ component SpecRowView inherits VerticalLayout {
             alignment: center;
             padding-left: 1px;
             spacing: 2px;
-            Rectangle {
-                height: 17px;
-                Text {
-                    x: 1px;
-                    y: -1px;
-                    width: 100%;
-                    text: data.label;
-                    font-family: Theme.body;
-                    color: Theme.fg;
-                    font-size: 13.5px;
-                    horizontal-alignment: left;
-                    wrap: word-wrap;
-                }
+            Text {
+                x: 1px;
+                width: 100%;
+                text: data.label;
+                font-family: Theme.body;
+                color: Theme.fg;
+                font-size: Theme.text;
+                horizontal-alignment: left;
+                wrap: word-wrap;
             }
-            if data.hint != "": Rectangle {
-                height: 15px;
-                Text {
-                    y: -1px;
-                    width: 100%;
-                    text: data.hint;
-                    font-family: Theme.body;
-                    color: Theme.muted;
-                    font-size: 12px;
-                    horizontal-alignment: left;
-                    wrap: word-wrap;
-                }
+            if data.hint != "": Text {
+                width: 100%;
+                text: data.hint;
+                font-family: Theme.body;
+                color: Theme.muted;
+                font-size: Theme.text-small;
+                horizontal-alignment: left;
+                wrap: word-wrap;
             }
         }
         VerticalLayout {
@@ -2614,7 +2671,7 @@ component SpecRowView inherits VerticalLayout {
     // editing fields live behind the Options disclosure row that follows.
     if data.kind == "shortcut-key": HorizontalLayout {
         width: 100%;
-        padding-top: root.first ? 0px : 10px;
+        padding-top: 12px;
         padding-bottom: 0px;
         padding-left: 2px;
         padding-right: 3px;
@@ -2629,7 +2686,7 @@ component SpecRowView inherits VerticalLayout {
                 text: data.label;
                 font-family: Theme.body;
                 color: Theme.fg;
-                font-size: 13.5px;
+                font-size: Theme.text;
                 horizontal-alignment: left;
                 wrap: word-wrap;
                 vertical-alignment: center;
@@ -2653,14 +2710,14 @@ component SpecRowView inherits VerticalLayout {
                     text: "Press a key";
                     font-family: Theme.body;
                     color: Theme.fg;
-                    font-size: 12.5px;
+                    font-size: Theme.text-small;
                     vertical-alignment: center;
                 }
                 if !key-capture.has-focus && data.options.length == 0: Text {
                     text: "Set shortcut";
                     font-family: Theme.body;
                     color: Theme.muted;
-                    font-size: 12.5px;
+                    font-size: Theme.text-small;
                     vertical-alignment: center;
                 }
                 // Centring wrapper: the chip group is 19px tall inside the
@@ -2681,7 +2738,7 @@ component SpecRowView inherits VerticalLayout {
                             width: self.preferred-width + 2px;
                             font-family: Theme.body;
                             color: Theme.muted;
-                            font-size: 11px;
+                            font-size: Theme.text-tiny;
                             opacity: 0.4;
                             horizontal-alignment: center;
                             vertical-alignment: center;
@@ -2702,7 +2759,7 @@ component SpecRowView inherits VerticalLayout {
                                     text: chip-label;
                                     font-family: Theme.body;
                                     color: Theme.muted;
-                                    font-size: 11px;
+                                    font-size: Theme.text-tiny;
                                     letter-spacing: 0.44px;
                                     vertical-alignment: center;
                                 }
@@ -2745,8 +2802,8 @@ component SpecRowView inherits VerticalLayout {
             // Match .remove's measured vertical center in the row.
             padding-bottom: 2px;
             Rectangle {
-                height: 26px;
-                border-radius: 8px;
+                height: 33px;
+                border-radius: Theme.radius-sm;
                 background: transparent;
                 border-width: 1px;
                 // Keybinds.svelte .remove: 1px red at 45% alpha, transparent
@@ -2758,9 +2815,8 @@ component SpecRowView inherits VerticalLayout {
                     alignment: center;
                     Text {
                         text: "Remove";
-                        font-family: Theme.body;
                         color: Theme.red;
-                        font-size: 13.5px;
+                        font-size: Theme.text-small;
                         vertical-alignment: center;
                     }
                 }
@@ -2793,13 +2849,10 @@ component SpecRowView inherits VerticalLayout {
             VerticalLayout {
                 horizontal-stretch: 0;
                 alignment: center;
-                Path {
-                    width: 9px;
-                    height: 9px;
-                    viewbox-width: 1;
-                    viewbox-height: 1;
-                    commands: "M 0 0 L 1 0.5 L 0 1 Z";
-                    fill: Theme.faint;
+                VectorIcon {
+                    icon-size: 17px;
+                    commands: "M9 6 L15 12 L9 18";
+                    tint: Theme.muted;
                 }
             }
             Text {
@@ -2808,7 +2861,7 @@ component SpecRowView inherits VerticalLayout {
                 // Keybinds.svelte .bind-bottom > summary: faint, lifting to
                 // muted on hover.
                 color: options-touch.has-hover ? Theme.muted : Theme.faint;
-                font-size: 11.5px;
+                font-size: Theme.text-tiny;
                 vertical-alignment: center;
                 horizontal-stretch: 1;
                 horizontal-alignment: left;
@@ -2845,7 +2898,7 @@ component SpecRowView inherits VerticalLayout {
                     text: data.label;
                     font-family: Theme.body;
                     color: Theme.red;
-                    font-size: 12.5px;
+                    font-size: Theme.text-small;
                     vertical-alignment: center;
                 }
             }
@@ -2884,7 +2937,7 @@ component SpecRowView inherits VerticalLayout {
                 text: data.label;
                 font-family: Theme.body;
                 color: Theme.fg;
-                font-size: 13px;
+                font-size: Theme.text-small;
                 horizontal-stretch: 1;
                 horizontal-alignment: left;
                 wrap: word-wrap;
@@ -2909,10 +2962,10 @@ component SpecRowView inherits VerticalLayout {
     // Install or an Installed span right; 12px/16px padding, 8px gap below.
     if data.kind == "optional": HorizontalLayout {
         width: 100%;
-        padding-top: 9px;
-        padding-bottom: 25px;
-        padding-left: 17px;
-        padding-right: 17px;
+        padding-top: 14px;
+        padding-bottom: 14px;
+        padding-left: 2px;
+        padding-right: 2px;
         spacing: 12px;
         VerticalLayout {
             horizontal-stretch: 1;
@@ -2921,18 +2974,16 @@ component SpecRowView inherits VerticalLayout {
             Text {
                 text: data.label;
                 font-family: Theme.body;
-                font-weight: 700;
                 color: Theme.fg;
-                font-size: 13.5px;
+                font-size: Theme.text;
                 horizontal-alignment: left;
             }
             if data.hint != "": Text {
                 text: data.hint;
                 font-family: Theme.body;
                 // Optional.svelte .meta p inherits --on-surface with opacity .8.
-                color: Theme.fg;
-                opacity: 0.8;
-                font-size: 12px;
+                color: Theme.muted;
+                font-size: Theme.text-small;
                 horizontal-alignment: left;
                 wrap: word-wrap;
             }
@@ -2944,17 +2995,17 @@ component SpecRowView inherits VerticalLayout {
             // Optional.svelte's bare button (not .btn): 12px side padding,
             // 4px top/bottom, 8px radius, accent fill, normal 13.5px text.
             if data.enabled: Rectangle {
-                height: 24px;
-                width: optional-button-label.preferred-width + 24px;
-                border-radius: 8px;
+                height: 36px;
+                width: optional-button-label.preferred-width + 32px;
+                border-radius: Theme.radius-sm;
                 background: Theme.accent;
                 optional-button-label := Text {
-                    x: 12px;
+                    x: 16px;
                     y: (parent.height - self.height) / 2;
                     text: data.action;
                     font-family: Theme.body;
                     color: Theme.on-accent;
-                    font-size: 13.5px;
+                    font-size: Theme.text;
                     vertical-alignment: center;
                 }
                 TouchArea { clicked => { root.act("action"); } }
@@ -2965,7 +3016,7 @@ component SpecRowView inherits VerticalLayout {
                 // Optional.svelte .done: opacity .65 inherited --on-surface.
                 color: Theme.fg;
                 opacity: 0.65;
-                font-size: 12px;
+                font-size: Theme.text-small;
                 vertical-alignment: center;
             }
         }
@@ -2992,7 +3043,7 @@ component SpecRowView inherits VerticalLayout {
                     text: data.avatar;
                     font-family: Theme.body;
                     color: Theme.accent;
-                    font-size: 14px;
+                    font-size: Theme.text;
                     horizontal-alignment: center;
                     vertical-alignment: center;
                 }
@@ -3009,7 +3060,7 @@ component SpecRowView inherits VerticalLayout {
                     text: data.label;
                     font-family: Theme.body;
                     color: Theme.fg;
-                    font-size: 13.5px;
+                    font-size: Theme.text;
                     horizontal-alignment: left;
                 }
                 if data.detail != "": Rectangle {
@@ -3024,7 +3075,7 @@ component SpecRowView inherits VerticalLayout {
                             text: data.detail;
                             font-family: Theme.body;
                             color: Theme.muted;
-                            font-size: 10px;
+                            font-size: Theme.text-tiny;
                             vertical-alignment: center;
                         }
                     }
@@ -3034,7 +3085,7 @@ component SpecRowView inherits VerticalLayout {
                 text: data.hint;
                 font-family: Theme.body;
                 color: Theme.muted;
-                font-size: 12px;
+                font-size: Theme.text-small;
                 horizontal-alignment: left;
                 wrap: word-wrap;
             }
@@ -3070,7 +3121,7 @@ component SpecRowView inherits VerticalLayout {
         spacing: 10px;
         Rectangle {
             horizontal-stretch: 1;
-            height: 34px;
+            height: Theme.control;
             inline-field := InputBox {
                 width: parent.width;
                 box-width: 0px;
@@ -3116,32 +3167,24 @@ component SpecRowView inherits VerticalLayout {
             alignment: center;
             padding-left: 1px;
             spacing: 2px;
-            Rectangle {
-                height: 17px;
-                Text {
-                    x: 1px;
-                    y: -1px;
-                    width: 100%;
-                    text: data.label;
-                    font-family: Theme.body;
-                    color: data.tag == "missing" ? Theme.muted : Theme.fg;
-                    font-size: 13.5px;
-                    horizontal-alignment: left;
-                    wrap: word-wrap;
-                }
+            Text {
+                x: 1px;
+                width: 100%;
+                text: data.label;
+                font-family: Theme.body;
+                color: data.tag == "missing" ? Theme.muted : Theme.fg;
+                font-size: Theme.text;
+                horizontal-alignment: left;
+                wrap: word-wrap;
             }
-            if data.hint != "": Rectangle {
-                height: 15px;
-                Text {
-                    y: -1px;
-                    width: 100%;
-                    text: data.hint;
-                    font-family: Theme.body;
-                    color: Theme.muted;
-                    font-size: 12px;
-                    horizontal-alignment: left;
-                    wrap: word-wrap;
-                }
+            if data.hint != "": Text {
+                width: 100%;
+                text: data.hint;
+                font-family: Theme.body;
+                color: Theme.muted;
+                font-size: Theme.text-small;
+                horizontal-alignment: left;
+                wrap: word-wrap;
             }
         }
 
@@ -3192,8 +3235,8 @@ component SpecRowView inherits VerticalLayout {
                     text: data.value;
                     font-family: Theme.body;
                     color: data.kind == "value" ? Theme.fg : Theme.muted;
-                    font-size: data.kind == "value" ? 13.5px : 12px;
-                    width: data.kind == "slider" ? 34px : self.preferred-width;
+                    font-size: Theme.text-small;
+                    width: data.kind == "slider" ? 62px : self.preferred-width;
                     horizontal-alignment: right;
                     vertical-alignment: center;
                 }
@@ -3201,7 +3244,7 @@ component SpecRowView inherits VerticalLayout {
                     text: data.value;
                     font-family: Theme.body;
                     color: Theme.fg;
-                    font-size: 13.5px;
+                    font-size: Theme.text;
                     horizontal-alignment: right;
                     vertical-alignment: center;
                 }
@@ -3225,7 +3268,7 @@ component SpecRowView inherits VerticalLayout {
                             text: data.value;
                             font-family: Theme.body;
                             color: Theme.muted;
-                            font-size: 10.5px;
+                            font-size: Theme.text-tiny;
                             vertical-alignment: center;
                         }
                     }
@@ -3339,7 +3382,7 @@ component SpecRowView inherits VerticalLayout {
             spacing: 8px;
             Text { text: "Hidden network"; color: Theme.fg; vertical-alignment: center; }
             hidden := Toggle { toggled(value) => { self.checked = value; } }
-            Text { text: "It doesn't announce its name."; color: Theme.muted; font-size: 12px; vertical-alignment: center; }
+            Text { text: "It doesn't announce its name."; color: Theme.muted; font-size: Theme.text-small; vertical-alignment: center; }
         }
         HorizontalLayout {
             alignment: start;
@@ -3443,14 +3486,14 @@ component SpecRowView inherits VerticalLayout {
             font-family: Theme.body;
             font-weight: 700;
             color: Theme.muted;
-            font-size: 13.5px;
+            font-size: Theme.text;
             horizontal-alignment: center;
         }
         Text {
             text: data.hint;
             font-family: Theme.body;
             color: Theme.muted;
-            font-size: 12px;
+            font-size: Theme.text-small;
             wrap: word-wrap;
             horizontal-alignment: center;
         }
@@ -3473,7 +3516,7 @@ component SpecRowView inherits VerticalLayout {
             width: 100%;
             font-family: Theme.body;
             color: Theme.red;
-            font-size: 12.5px;
+            font-size: Theme.text-small;
             wrap: word-wrap;
             horizontal-alignment: left;
         }
@@ -3492,7 +3535,7 @@ component SpecRowView inherits VerticalLayout {
             width: 100%;
             font-family: Theme.body;
             color: Theme.muted;
-            font-size: 12.5px;
+            font-size: Theme.text-small;
             wrap: word-wrap;
             horizontal-alignment: left;
         }
@@ -3510,20 +3553,17 @@ component SpecRowView inherits VerticalLayout {
             VerticalLayout {
                 horizontal-stretch: 0;
                 alignment: center;
-                Path {
-                    width: 11px;
-                    height: 11px;
-                    viewbox-width: 1;
-                    viewbox-height: 1;
-                    commands: "M 0 0 L 1 0.5 L 0 1 Z";
-                    fill: Theme.fg;
+                VectorIcon {
+                    icon-size: 17px;
+                    commands: "M9 6 L15 12 L9 18";
+                    tint: Theme.muted;
                 }
             }
             Text {
                 text: data.label;
                 font-family: Theme.body;
                 color: Theme.fg;
-                font-size: 13.5px;
+                font-size: Theme.text;
                 vertical-alignment: center;
                 horizontal-stretch: 1;
                 horizontal-alignment: left;
@@ -3532,7 +3572,7 @@ component SpecRowView inherits VerticalLayout {
                 text: data.value;
                 font-family: Theme.body;
                 color: Theme.fg;
-                font-size: 12px;
+                font-size: Theme.text-small;
                 vertical-alignment: center;
             }
         }
@@ -3550,11 +3590,11 @@ component DevCardWithConfirm inherits Rectangle {
     in property <SpecRow> data;
     callback row-action(string);
     property <bool> confirming-action: false;
-    height: root.confirming-action ? 196px : 116px;
+    height: root.confirming-action ? 230px : 150px;
     border-radius: Theme.radius;
     background: Theme.surface;
-    border-width: 1px;
-    border-color: data.checked ? Theme.accent-line : Theme.line;
+    border-width: data.checked ? 2px : 0px;
+    border-color: Theme.accent;
     VerticalLayout {
         padding: 14px;
         spacing: 10px;
@@ -3574,7 +3614,7 @@ component DevCardWithConfirm inherits Rectangle {
                     text: data.label;
                     font-family: Theme.body;
                     color: Theme.fg;
-                    font-size: 13.5px;
+                    font-size: Theme.text;
                     horizontal-alignment: left;
                     wrap: word-wrap;
                 }
@@ -3582,7 +3622,7 @@ component DevCardWithConfirm inherits Rectangle {
                     text: data.hint;
                     font-family: Theme.body;
                     color: Theme.muted;
-                    font-size: 12px;
+                    font-size: Theme.text-small;
                     horizontal-alignment: left;
                     wrap: word-wrap;
                 }
@@ -3617,7 +3657,7 @@ component DevCardWithConfirm inherits Rectangle {
                 text: "Forget " + data.label + "?";
                 font-family: Theme.body;
                 color: Theme.fg;
-                font-size: 13.5px;
+                font-size: Theme.text;
                 font-weight: 500;
                 horizontal-alignment: left;
                 wrap: word-wrap;
@@ -3626,7 +3666,7 @@ component DevCardWithConfirm inherits Rectangle {
                 text: data.detail;
                 font-family: Theme.body;
                 color: Theme.muted;
-                font-size: 12px;
+                font-size: Theme.text-small;
                 horizontal-alignment: left;
                 wrap: word-wrap;
             }
@@ -3653,68 +3693,6 @@ component DevCardWithConfirm inherits Rectangle {
 }
 
 
-component DevCard inherits Rectangle {
-    in property <SpecRow> data;
-    callback row-action(string);
-    height: 116px;
-    border-radius: Theme.radius;
-    background: Theme.surface;
-    border-width: 1px;
-    border-color: data.checked ? Theme.accent-line : Theme.line;
-    VerticalLayout {
-        padding: 14px;
-        spacing: 10px;
-        alignment: start;
-        HorizontalLayout {
-            spacing: 10px;
-            alignment: start;
-            VerticalLayout {
-                horizontal-stretch: 0;
-                alignment: start;
-                IconTile { icon: data.icon; tile-size: 36px; tile-radius: 11px; }
-            }
-            VerticalLayout {
-                horizontal-stretch: 1;
-                spacing: 1px;
-                Text {
-                    text: data.label;
-                    font-family: Theme.body;
-                    color: Theme.fg;
-                    font-size: 13.5px;
-                    horizontal-alignment: left;
-                    wrap: word-wrap;
-                }
-                Text {
-                    text: data.hint;
-                    font-family: Theme.body;
-                    color: Theme.muted;
-                    font-size: 12px;
-                    horizontal-alignment: left;
-                    wrap: word-wrap;
-                }
-            }
-        }
-        VerticalLayout { vertical-stretch: 1; }
-        HorizontalLayout {
-            spacing: 6px;
-            alignment: start;
-            if data.action != "": PillButton {
-                text: data.action.starts-with("open:") ? "Open" : data.action;
-                small: true;
-                primary: data.primary;
-                ghost: !data.primary;
-                clicked => { root.row-action("action"); }
-            }
-            if data.value != "": PillButton {
-                text: data.value;
-                small: true;
-                ghost: true;
-                clicked => { root.row-action("action2"); }
-            }
-        }
-    }
-}
-
 // Updates.svelte:163-172 "Progress" group: the step list for an
 // update-everything run, nothing else by default. Single operations have
 // no steps and show no card on the Updates page (the hero carries the
@@ -3726,7 +3704,7 @@ component OperationCard inherits VerticalLayout {
     alignment: start;
     spacing: 0px;
     GroupBox {
-        title: "PROGRESS";
+        title: "Progress";
         if root.steps.length > 0: VerticalLayout {
             spacing: 8px;
             alignment: start;
@@ -3745,7 +3723,7 @@ component OperationCard inherits VerticalLayout {
                     text: step.label;
                     font-family: Theme.body;
                     color: step.state == "failed" ? Theme.red : (step.state == "waiting" ? Theme.muted : Theme.fg);
-                    font-size: 13px;
+                    font-size: Theme.text-small;
                     vertical-alignment: center;
                 }
             }
@@ -3778,6 +3756,15 @@ export component SpecPage inherits VerticalLayout {
     // to scroll to and the row label to mark. -1 and empty mean no focus.
     in property <int> focus-block: -1;
     in property <string> focus-label: "";
+    in property <bool> has-advanced;
+    property <bool> show-advanced: false;
+    changed title => { root.show-advanced = false; }
+    // Search can lead to an advanced setting.
+    changed focus-block => {
+        if (root.focus-block >= 0 && root.blocks[root.focus-block].advanced) {
+            root.show-advanced = true;
+        }
+    }
     callback act(int, int, string);
     callback block-act(int, string);
     callback chip(int, int);
@@ -3789,14 +3776,6 @@ export component SpecPage inherits VerticalLayout {
         height: root.header ? page-header.preferred-height : 0px;
         spacing: 0px;
         alignment: start;
-        HorizontalLayout {
-            spacing: 6px;
-            alignment: start;
-            Text { text: root.crumb; font-family: Theme.body; color: Theme.faint; font-size: 12px; }
-            Text { text: "›"; font-family: Theme.body; color: Theme.faint; font-size: 12px; }
-            Text { text: root.title; font-family: Theme.body; color: Theme.muted; font-size: 12px; }
-        }
-        Rectangle { height: 8px; }
         PageTitle { text: root.title; }
         if root.lede != "": Rectangle { height: 6px; }
         if root.lede != "": Lede { text: root.lede; }
@@ -3805,14 +3784,13 @@ export component SpecPage inherits VerticalLayout {
             text: root.status;
             font-family: Theme.body;
             color: Theme.red;
-            font-size: 12px;
+            font-size: Theme.text-small;
             wrap: word-wrap;
         }
         Rectangle { height: 18px; }
     }
 
     VerticalLayout {
-        spacing: 14px;
         alignment: start;
         // Pages without a hero keep the progress card at the top; hero
         // pages render it under the hero, where Updates.svelte puts its
@@ -3824,10 +3802,11 @@ export component SpecPage inherits VerticalLayout {
         }
         for block[index] in root.blocks: VerticalLayout {
             spacing: 0px;
-            alignment: start;
             width: 100%;
+            property <bool> shown: !block.advanced || root.show-advanced;
+            padding-bottom: shown ? 16px : 0px;
 
-            if block.kind == "group": GroupBox {
+            if shown && block.kind == "group": GroupBox {
                 title: block.title;
                 literal: block.literal;
                 hint: block.hint;
@@ -3847,7 +3826,7 @@ export component SpecPage inherits VerticalLayout {
             // A closed <details> summary attached directly to its Group card
             // (GetAppsHub.svelte Recommended apps): summary line then card,
             // no 14px page gap between them.
-            if block.kind == "foldgroup": VerticalLayout {
+            if shown && block.kind == "foldgroup": VerticalLayout {
                 width: 100%;
                 spacing: 0px;
                 alignment: start;
@@ -3864,28 +3843,22 @@ export component SpecPage inherits VerticalLayout {
                         VerticalLayout {
                             horizontal-stretch: 0;
                             alignment: center;
-                            if block.tag == "open": Path {
-                                width: 11px;
-                                height: 11px;
-                                viewbox-width: 1;
-                                viewbox-height: 1;
-                                commands: "M 0 0 L 1 0 L 0.5 1 Z";
-                                fill: Theme.fg;
+                            if block.tag == "open": VectorIcon {
+                                icon-size: 17px;
+                                commands: "M6 9 L12 15 L18 9";
+                                tint: Theme.muted;
                             }
-                            if block.tag != "open": Path {
-                                width: 11px;
-                                height: 11px;
-                                viewbox-width: 1;
-                                viewbox-height: 1;
-                                commands: "M 0 0 L 1 0.5 L 0 1 Z";
-                                fill: Theme.fg;
+                            if block.tag != "open": VectorIcon {
+                                icon-size: 17px;
+                                commands: "M9 6 L15 12 L9 18";
+                                tint: Theme.muted;
                             }
                         }
                         Text {
                             text: block.action;
                             font-family: Theme.body;
                             color: Theme.fg;
-                            font-size: 13.5px;
+                            font-size: Theme.text;
                             vertical-alignment: center;
                             horizontal-stretch: 1;
                             horizontal-alignment: left;
@@ -3916,7 +3889,7 @@ export component SpecPage inherits VerticalLayout {
 
             // A bare surface panel with no Group heading (GetAppsHub's
             // .search form): 12px/14px padding, radius 14, surface fill.
-            if block.kind == "panel": Rectangle {
+            if shown && block.kind == "panel": Rectangle {
                 width: 100%;
                 background: Theme.surface;
                 border-width: 1px;
@@ -3941,11 +3914,11 @@ export component SpecPage inherits VerticalLayout {
 
             // Users.svelte:157 `.card` has no heading or inner padding: the
             // rows carry their own 11px 16px padding and dividers.
-            if block.kind == "usercard": Rectangle {
+            if shown && block.kind == "usercard": Rectangle {
                 width: 100%;
                 background: Theme.surface;
-                border-width: index == root.focus-block ? 2px : 1px;
-                border-color: index == root.focus-block ? Theme.accent : Theme.line;
+                border-width: index == root.focus-block ? 2px : 0px;
+                border-color: Theme.accent;
                 border-radius: Theme.radius;
                 VerticalLayout {
                     width: 100%;
@@ -3964,7 +3937,7 @@ export component SpecPage inherits VerticalLayout {
             // Rows drawn directly on the page background, outside any card:
             // Lock screen's preview button and fold-out, Get apps' chips
             // and status lines.
-            if block.kind == "bare": VerticalLayout {
+            if shown && block.kind == "bare": VerticalLayout {
                 width: 100%;
                 spacing: 0px;
                 alignment: start;
@@ -3977,7 +3950,7 @@ export component SpecPage inherits VerticalLayout {
                 }
             }
 
-            if block.kind == "hero": HeroCard {
+            if shown && block.kind == "hero": HeroCard {
                 icon: block.icon;
                 title: block.title;
                 sub: block.hint;
@@ -4008,7 +3981,7 @@ export component SpecPage inherits VerticalLayout {
 
             // The Progress group sits under the hero (Updates.svelte:163):
             // the 14px spacer matches the page gap between blocks.
-            if index == 0 && block.kind == "hero" && root.progress-visible: VerticalLayout {
+            if shown && index == 0 && block.kind == "hero" && root.progress-visible: VerticalLayout {
                 spacing: 0px;
                 alignment: start;
                 Rectangle { height: 14px; }
@@ -4019,7 +3992,7 @@ export component SpecPage inherits VerticalLayout {
                 }
             }
 
-            if block.kind == "chips": HorizontalLayout {
+            if shown && block.kind == "chips": HorizontalLayout {
                 spacing: 6px;
                 alignment: start;
                 for chip[chip-index] in block.chips: Chip {
@@ -4030,7 +4003,7 @@ export component SpecPage inherits VerticalLayout {
                 }
             }
 
-            if block.kind == "devgrid": GridLayout {
+            if shown && block.kind == "devgrid": GridLayout {
                 spacing: 10px;
                 property <int> cols: max(1, Math.floor((root.width / 1px + 10) / 230));
                 property <length> card-width: (root.width - (cols - 1) * 10px) / cols;
@@ -4043,7 +4016,7 @@ export component SpecPage inherits VerticalLayout {
                 }
             }
 
-            if block.kind == "picks": GroupBox {
+            if shown && block.kind == "picks": GroupBox {
                 title: block.title;
                 hint: block.hint;
                 attention: index == root.focus-block;
@@ -4051,13 +4024,11 @@ export component SpecPage inherits VerticalLayout {
                 // minmax(190px, 1fr)) with 10px gaps and 2px 0 10px padding.
                 GridLayout {
                     spacing: 10px;
-                    padding-top: 2px;
+                    padding-top: 14px;
                     padding-bottom: 10px;
-                    padding-left: 1px;
-                    padding-right: 1px;
                     // The group's inner width: the 716px content column minus
                     // 16px padding each side and the 1px card border.
-                    property <length> inner: max(0px, root.width - 34px);
+                    property <length> inner: max(0px, root.width - 40px);
                     property <int> cols: max(1, Math.floor((inner / 1px + 10) / 200));
                     property <length> card-width: (inner - (cols - 1) * 10px) / cols;
                     for row[row-index] in block.rows: VerticalLayout {
@@ -4095,20 +4066,17 @@ export component SpecPage inherits VerticalLayout {
                                 VerticalLayout {
                                     horizontal-stretch: 0;
                                     alignment: center;
-                                    Path {
-                                        width: 7px;
-                                        height: 9px;
-                                        viewbox-width: 1;
-                                        viewbox-height: 1;
-                                        commands: row.checked ? "M 0 0 L 1 0 L 0.5 1 Z" : "M 0 0 L 1 0.5 L 0 1 Z";
-                                        fill: Theme.muted;
+                                    VectorIcon {
+                                        icon-size: 17px;
+                                        commands: row.checked ? "M6 9 L12 15 L18 9" : "M9 6 L15 12 L9 18";
+                                        tint: Theme.muted;
                                     }
                                 }
                                 Text {
                                     text: row.label;
                                     font-family: Theme.body;
                                     color: Theme.muted;
-                                    font-size: 13px;
+                                    font-size: Theme.text-small;
                                     vertical-alignment: center;
                                     horizontal-stretch: 1;
                                     horizontal-alignment: left;
@@ -4124,7 +4092,7 @@ export component SpecPage inherits VerticalLayout {
                             padding-bottom: 10px;
                             padding-left: 1px;
                             padding-right: 1px;
-                            property <length> hidden-inner: max(0px, root.width - 34px);
+                            property <length> hidden-inner: max(0px, root.width - 40px);
                             property <int> hidden-cols: max(1, Math.floor((hidden-inner / 1px + 10) / 200));
                             property <length> hidden-card-width: (hidden-inner - (hidden-cols - 1) * 10px) / hidden-cols;
                             for hrow[hrow-index] in block.rows: VerticalLayout {
@@ -4151,34 +4119,34 @@ export component SpecPage inherits VerticalLayout {
                 }
             }
 
-            if block.kind == "note": Text {
+            if shown && block.kind == "note": Text {
                 text: block.value;
                 font-family: Theme.body;
                 color: Theme.muted;
-                font-size: 12.5px;
+                font-size: Theme.text-small;
                 wrap: word-wrap;
                 horizontal-alignment: left;
             }
 
-            if block.kind == "ok": Text {
+            if shown && block.kind == "ok": Text {
                 text: block.value;
                 font-family: Theme.body;
                 color: Theme.accent;
-                font-size: 12.5px;
+                font-size: Theme.text-small;
                 wrap: word-wrap;
                 horizontal-alignment: left;
             }
 
-            if block.kind == "error": Text {
+            if shown && block.kind == "error": Text {
                 text: block.value;
                 font-family: Theme.body;
                 color: Theme.red;
-                font-size: 12.5px;
+                font-size: Theme.text-small;
                 wrap: word-wrap;
                 horizontal-alignment: left;
             }
 
-            if block.kind == "empty": VerticalLayout {
+            if shown && block.kind == "empty": VerticalLayout {
                 width: 100%;
                 spacing: 0px;
                 alignment: start;
@@ -4205,7 +4173,7 @@ export component SpecPage inherits VerticalLayout {
                         text: block.title;
                         font-family: Theme.body;
                         color: Theme.muted;
-                        font-size: 13.5px;
+                        font-size: Theme.text;
                         font-weight: 700;
                         horizontal-alignment: center;
                     }
@@ -4217,7 +4185,7 @@ export component SpecPage inherits VerticalLayout {
                             text: block.hint;
                             font-family: Theme.body;
                             color: Theme.muted;
-                            font-size: 12px;
+                            font-size: Theme.text-small;
                             horizontal-alignment: center;
                             wrap: word-wrap;
                         }
@@ -4245,6 +4213,18 @@ export component SpecPage inherits VerticalLayout {
             }
         }
 
+        if root.has-advanced: HorizontalLayout {
+            alignment: start;
+            padding-top: 8px;
+            padding-bottom: 16px;
+            PillButton {
+                text: root.show-advanced ? "Hide advanced settings" : "Show advanced settings";
+                icon: root.show-advanced ? "M6 15 L12 9 L18 15" : "M6 9 L12 15 L18 9";
+                ghost: true;
+                clicked => { root.show-advanced = !root.show-advanced; }
+            }
+        }
+
         // Updates.svelte:234-236: the streamed log at the foot of the
         // page as a closed Details disclosure; LogView.svelte caps the
         // box at 200px and grows it only to the lines present.
@@ -4263,20 +4243,17 @@ export component SpecPage inherits VerticalLayout {
                     VerticalLayout {
                         horizontal-stretch: 0;
                         alignment: center;
-                        Path {
-                            width: 11px;
-                            height: 11px;
-                            viewbox-width: 1;
-                            viewbox-height: 1;
-                            commands: root.log-open ? "M 0 0 L 1 0 L 0.5 1 Z" : "M 0 0 L 1 0.5 L 0 1 Z";
-                            fill: Theme.muted;
+                        VectorIcon {
+                            icon-size: 17px;
+                            commands: root.log-open ? "M6 9 L12 15 L18 9" : "M9 6 L15 12 L9 18";
+                            tint: Theme.muted;
                         }
                     }
                     Text {
                         text: "Details";
                         font-family: Theme.body;
                         color: Theme.muted;
-                        font-size: 13px;
+                        font-size: Theme.text-small;
                         vertical-alignment: center;
                         horizontal-alignment: left;
                     }
@@ -4311,7 +4288,7 @@ export component SpecPage inherits VerticalLayout {
                             text: root.operation-log;
                             font-family: "monospace";
                             color: Theme.fg;
-                            font-size: 12px;
+                            font-size: Theme.text-small;
                             wrap: word-wrap;
                             horizontal-alignment: left;
                         }

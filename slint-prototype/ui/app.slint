@@ -1,6 +1,6 @@
-import { Theme } from "theme.slint";
-import { Sidebar, NavItem } from "sidebar.slint";
-import { HomePage, QuickTile, AttentionRow, HomeSummary } from "home.slint";
+import { Theme, FocusView, PillButton } from "theme.slint";
+import { Sidebar, NavItem, NavGroup, Tabs } from "sidebar.slint";
+import { HomePage, QuickTile, AttentionRow, HomeSummary, HomeTask } from "home.slint";
 import { AppearancePage, MonitorOption, ThemeCard, ThemePreviewTokens, WallpaperThumb } from "appearance.slint";
 import { AboutPage, AboutCheck } from "about.slint";
 import { SpecPage, SpecBlock, SpecRow, UpdateStep } from "spec.slint";
@@ -12,7 +12,7 @@ export struct SearchHit {
     target: string,
 }
 
-export { Theme, NavItem, QuickTile, AttentionRow, HomeSummary, ThemeCard, ThemePreviewTokens, WallpaperThumb, AboutCheck, SpecBlock, SpecRow, UpdateStep }
+export { Theme, NavItem, NavGroup, QuickTile, AttentionRow, HomeSummary, HomeTask, ThemeCard, ThemePreviewTokens, WallpaperThumb, AboutCheck, SpecBlock, SpecRow, UpdateStep }
 
 export component AppWindow inherits Window {
     title: "BOS Settings";
@@ -22,7 +22,7 @@ export component AppWindow inherits Window {
     min-height: 640px;
     background: Theme.bg;
     default-font-family: "Varela Round";
-    default-font-size: 13.5px;
+    default-font-size: Theme.text;
     icon: @image-url("../../src/icons/128x128.png");
     in-out property <string> page: "home";
     in-out property <string> page-status: "";
@@ -33,11 +33,24 @@ export component AppWindow inherits Window {
 
     // Responsive widths, set from main.rs (a binding to self.width would put
     // the layout and the window size in a dependency cycle).
-    in-out property <length> sidebar-width: 236px;
-    in-out property <length> content-width: 716px;
+    in-out property <length> sidebar-width: 290px;
+    in-out property <length> content-width: 760px;
     in-out property <bool> rail: false;
 
     in property <[NavItem]> nav-items;
+    in property <[NavGroup]> nav-groups;
+    // The group the open page is in, and how many pages that has.
+    in property <string> group;
+    in property <int> group-size;
+    in property <int> group-index;
+    // Pages arrive from below, from 0 to 1.
+    property <float> arrived: 1;
+    property <bool> arriving: true;
+    animate arrived { duration: root.arriving ? Theme.move : 0ms; easing: ease-out-quint; }
+    // For pages inside another page: where Back goes, and its name.
+    in property <string> parent-page;
+    in property <string> parent-label;
+    in property <[HomeTask]> tasks;
     in property <string> account-name;
     in property <string> account-initial;
     in property <string> account-host;
@@ -97,6 +110,7 @@ export component AppWindow inherits Window {
     in property <string> page-title;
     in property <string> page-lede;
     in property <[SpecBlock]> page-blocks;
+    in property <bool> page-advanced;
     callback page-act(int, int, string);
     callback page-block-act(int, string);
     callback page-chip(int, int);
@@ -118,7 +132,20 @@ export component AppWindow inherits Window {
     // the page right away, replacing the old 80ms poll of this property.
     changed page => {
         root.page-scroll = 0px;
+        root.arriving = false;
+        root.arrived = 0;
+        arrive.running = true;
         root.page-changed();
+    }
+    // One frame later, so that the start is drawn too.
+    arrive := Timer {
+        interval: 16ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.arriving = true;
+            root.arrived = 1;
+        }
     }
     callback page-changed();
     // Native widgets report sound changes (see sound.rs); the handler in
@@ -155,7 +182,26 @@ export component AppWindow inherits Window {
     // It takes focus at startup and whenever the palette closes, so
     // Ctrl+K works before the user clicks anything and can reopen the
     // palette after Escape, backdrop click, or a chosen result.
+    // Tab reached a page control outside the viewport: bring it into view.
+    // Sidebar controls sit left of the page and scroll their own list.
+    property <int> focus-serial: FocusView.serial;
+    changed focus-serial => { root.reveal-focus(); }
+    function reveal-focus() {
+        if (FocusView.x < root.sidebar-width) { return; }
+        let top = FocusView.top + scroller.scroll-offset;
+        let bottom = FocusView.bottom + scroller.scroll-offset;
+        if (top < scroller.scroll-offset + 40px) {
+            root.page-scroll = max(0px, top - 40px);
+        } else if (bottom > scroller.scroll-offset + scroller.height - 40px) {
+            root.page-scroll = min(scroller.max-scroll, bottom - scroller.height + 40px);
+        }
+    }
+    function scroll-page(delta: length) {
+        root.page-scroll = min(scroller.max-scroll, max(0px, scroller.scroll-offset + delta));
+    }
+
     app-keys := FocusScope {
+        focus-on-tab-navigation: false;
         init => {
             self.focus();
         }
@@ -189,14 +235,34 @@ export component AppWindow inherits Window {
                 app-keys.focus();
                 return accept;
             }
+            if (!root.search-open) {
+                if (event.text == Key.PageDown) {
+                    root.scroll-page(scroller.height * 0.85);
+                    return accept;
+                }
+                if (event.text == Key.PageUp) {
+                    root.scroll-page(-scroller.height * 0.85);
+                    return accept;
+                }
+                if (event.text == Key.Home) {
+                    root.page-scroll = 0px;
+                    return accept;
+                }
+                if (event.text == Key.End) {
+                    root.page-scroll = scroller.max-scroll;
+                    return accept;
+                }
+            }
             return reject;
         }
     HorizontalLayout {
         Sidebar {
             width: root.sidebar-width;
             rail: root.rail;
-            items: nav-items;
-            current <=> page;
+            groups: root.nav-groups;
+            current: root.group;
+            position: root.group-index;
+            opened(id) => { root.page = id; }
             account-name: account-name;
             account-initial: account-initial;
             account-host: account-host;
@@ -210,7 +276,6 @@ export component AppWindow inherits Window {
                 root.search-requested();
             }
         }
-        Rectangle { width: 1px; background: Theme.line; }
         scroller := Rectangle {
             horizontal-stretch: 1;
             background: Theme.bg;
@@ -248,17 +313,17 @@ export component AppWindow inherits Window {
                     return EventResult.accept;
                 }
                 content-page := VerticalLayout {
-                    y: -scroller.scroll-offset;
+                    y: 26px * (1 - root.arrived) - scroller.scroll-offset;
+                    opacity: root.arrived;
                     width: parent.width;
                     // Without this the layout is squeezed to the viewport
                     // height, so max-scroll is always 0 and wheel scrolling
                     // clamps to the top.
                     height: self.preferred-height;
-                    animate y { duration: 120ms; easing: ease-out; }
                     alignment: start;
                     HorizontalLayout {
-                        padding-top: 24px;
-                        padding-bottom: 70px;
+                        padding-top: 34px;
+                        padding-bottom: 80px;
                         padding-left: max(
                             32px,
                             Math.floor(
@@ -270,6 +335,21 @@ export component AppWindow inherits Window {
                             width: root.content-width;
                             spacing: 0px;
                             alignment: start;
+                            if root.group-size > 1 && root.parent-page == "": Tabs {
+                                items: root.nav-items;
+                                current: root.page;
+                                opened(id) => { root.page = id; }
+                            }
+                            if root.parent-page != "": HorizontalLayout {
+                                alignment: start;
+                                PillButton {
+                                    text: "Back to " + root.parent-label;
+                                    icon: "M15 6 L9 12 L15 18";
+                                    small: true;
+                                    clicked => { root.page = root.parent-page; }
+                                }
+                            }
+                            if root.group-size > 1 || root.parent-page != "": Rectangle { height: 26px; }
                             if page == "home": HomePage {
                                 greeting: greeting;
                                 lede: lede;
@@ -277,9 +357,10 @@ export component AppWindow inherits Window {
                                 tiles: tiles;
                                 attention: attention;
                                 summaries: summaries;
+                                tasks: root.tasks;
                                 status: home-status;
                                 tile-clicked(id) => { root.tile-clicked(id); }
-                                attention-clicked(destination) => { root.page = destination; }
+                                opened(destination) => { root.page = destination; }
                             }
                             if page == "appearance": AppearancePage {
                                 gaps-in <=> gaps-in;
@@ -349,6 +430,7 @@ export component AppWindow inherits Window {
                                 operation-log: page == "updates" || page == "firmware" || page == "channel" || page == "restore" ? root.update-log : "";
                                 actions-locked: (page == "updates" || page == "firmware" || page == "channel" || page == "restore") && root.update-busy;
                                 blocks: root.page-blocks;
+                                has-advanced: root.page-advanced;
                                 focus-block: root.page-focus-block;
                                 focus-label: root.page-focus-label;
                                 act(b, r, a) => { root.page-act(b, r, a); }
@@ -366,12 +448,30 @@ export component AppWindow inherits Window {
                     y: 2px;
                     width: 6px;
                     height: scroller.height - 4px;
-                    Rectangle {
+                    thumb := Rectangle {
                         width: parent.width;
                         height: max(24px, parent.height * scroller.viewport-fraction);
                         y: (parent.height - self.height) * scroller.scroll-progress;
                         border-radius: 3px;
-                        background: Theme.surface-2;
+                        background: bar-touch.has-hover || bar-touch.pressed ? Theme.faint : Theme.surface-2;
+                    }
+                    // Wider than the thumb so it is easy to grab.
+                    bar-touch := TouchArea {
+                        x: -6px;
+                        width: parent.width + 8px;
+                        property <length> grab;
+                        function drag() {
+                            root.page-scroll = scroller.max-scroll * max(0, min(1,
+                                (self.mouse-y - self.grab) / max(1px, parent.height - thumb.height)));
+                        }
+                        pointer-event(event) => {
+                            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                                self.grab = self.mouse-y >= thumb.y && self.mouse-y <= thumb.y + thumb.height
+                                    ? self.mouse-y - thumb.y : thumb.height / 2;
+                                self.drag();
+                            }
+                        }
+                        moved => { if (self.pressed) { self.drag(); } }
                     }
                 }
             }
@@ -385,7 +485,9 @@ export component AppWindow inherits Window {
     // Kept in the tree and toggled with visible so the input exists to
     // take focus the moment the palette opens.
     Rectangle {
-        visible: root.search-open;
+        visible: root.search-open || self.opacity > 0.01;
+        opacity: root.search-open ? 1 : 0;
+        animate opacity { duration: Theme.quick; }
         x: 0px;
         y: 0px;
         width: root.width;
@@ -402,15 +504,18 @@ export component AppWindow inherits Window {
         }
     }
     Rectangle {
-        visible: root.search-open;
+        visible: root.search-open || self.opacity > 0.01;
+        opacity: root.search-open ? 1 : 0;
+        animate opacity { duration: Theme.quick; }
+        animate y { duration: Theme.move; easing: ease-out-back; }
         x: max(root.sidebar-width + 16px, (root.width - 600px) / 2);
-        y: 64px;
+        y: root.search-open ? 64px : 36px;
         width: min(600px, root.width - root.sidebar-width - 32px);
         height: 470px;
         background: Theme.surface;
         border-width: 1px;
         border-color: Theme.line;
-        border-radius: 12px;
+        border-radius: Theme.radius;
         clip: true;
         TouchArea {
             clicked => { }
@@ -430,6 +535,16 @@ export component AppWindow inherits Window {
                     font-family: Theme.body;
                     font-size: 15px;
                     color: Theme.fg;
+                    vertical-alignment: center;
+                    if root.search-query == "": Text {
+                        x: 0px;
+                        height: 100%;
+                        text: "What are you looking for?";
+                        font-family: Theme.body;
+                        font-size: 15px;
+                        color: Theme.faint;
+                        vertical-alignment: center;
+                    }
                     edited => { root.search-changed(root.search-query); }
                     key-pressed(event) => {
                         if (event.modifiers.control && (event.text == "k" || event.text == "K" || event.text == "\u{000b}")) {
@@ -453,6 +568,11 @@ export component AppWindow inherits Window {
                         if (event.text == Key.Return) {
                             root.search-choose(root.search-selected);
                             app-keys.focus();
+                            return accept;
+                        }
+                        // Keep Tab inside the palette instead of moving to
+                        // the page behind it.
+                        if (event.text == Key.Tab || event.text == Key.Backtab) {
                             return accept;
                         }
                         return reject;
@@ -481,6 +601,16 @@ export component AppWindow inherits Window {
                 );
                 mouse-drag-pan-enabled: false;
                 content-width: results-flick.width;
+                // Twelve results do not fit, so follow the arrow keys.
+                property <int> followed: root.search-selected;
+                changed followed => {
+                    let top = self.followed * 50px;
+                    if (top < -self.content-y) {
+                        self.content-y = -top;
+                    } else if (top + 42px > self.height - self.content-y) {
+                        self.content-y = self.height - top - 42px;
+                    }
+                }
                 results-list := VerticalLayout {
                     width: parent.width;
                     spacing: 8px;
@@ -488,7 +618,9 @@ export component AppWindow inherits Window {
                     for hit[idx] in root.search-results: Rectangle {
                         height: 42px;
                         border-radius: 8px;
-                        background: idx == root.search-selected ? Theme.accent-soft : transparent;
+                        background: idx == root.search-selected
+                            ? Theme.accent-soft
+                            : (hit-touch.has-hover ? Theme.fg.with-alpha(0.05) : transparent);
                         HorizontalLayout {
                             padding-left: 10px;
                             padding-right: 10px;
@@ -512,14 +644,14 @@ export component AppWindow inherits Window {
                                     overflow: elide;
                                 }
                             }
-                            Text {
+                            if idx == root.search-selected: Text {
                                 text: "↵";
                                 font-size: 13px;
                                 color: Theme.muted;
                                 vertical-alignment: center;
                             }
                         }
-                        TouchArea {
+                        hit-touch := TouchArea {
                             clicked => {
                                 root.search-choose(idx);
                                 app-keys.focus();

@@ -541,6 +541,7 @@ struct NotifPrefs {
 fn notification_prefs() -> Option<NotifPrefs> {
     let out = Command::new("busctl")
         .args([
+            "--timeout=2",
             "--user",
             "--json=short",
             "call",
@@ -5481,10 +5482,10 @@ fn stage_row(layout: &[crate::displays::Monitor], selected: &str) -> (Row, bool)
         .iter()
         .map(|group| {
             let source = group.source;
-            let mut label = source.name.clone();
+            let mut label = crate::displays::plain_name(&source.name);
             for mirror in &group.mirrors {
                 label.push_str(" + ");
-                label.push_str(&mirror.name);
+                label.push_str(&crate::displays::plain_name(&mirror.name));
             }
             StageMonitor {
                 name: source.name.clone(),
@@ -5602,14 +5603,17 @@ fn displays_page(
             .iter()
             .find(|monitor| monitor.name == selected_name)
             .unwrap_or(&layout[0]);
-        let mut block = group(&live.name);
+        let mut block = group(&crate::displays::plain_name(&live.name));
         block.preserve_title = true;
         if layout.len() > 1 {
             block.rows.push(Row {
                 kind: "seg".into(),
                 id: "display-select".into(),
                 label: "Display".into(),
-                options: layout.iter().map(|monitor| monitor.name.clone()).collect(),
+                options: layout
+                    .iter()
+                    .map(|monitor| crate::displays::plain_name(&monitor.name))
+                    .collect(),
                 selected: layout
                     .iter()
                     .position(|monitor| monitor.name == live.name)
@@ -5699,7 +5703,9 @@ fn displays_page(
             } else {
                 let choices = mirror_choices(layout, &live.name);
                 let mut options = vec!["Use as a separate display".to_string()];
-                options.extend(choices.iter().map(|name| format!("Mirror {name}")));
+                let mirror =
+                    |name: &String| format!("Mirror {}", crate::displays::plain_name(name));
+                options.extend(choices.iter().map(mirror));
                 let selected_index = if live.mirror_of.is_empty() {
                     0
                 } else {
@@ -13813,19 +13819,41 @@ fn keyboard() -> Page {
 
 /// Turns page data into Slint models, moving strings and vectors instead of
 /// cloning them: the whole page is transient, so peak memory is one copy.
+/// Headings are written as sentences, whatever the page data uses.
+fn sentence(title: &str) -> String {
+    let shouted = title.chars().any(char::is_alphabetic) && title == title.to_uppercase();
+    let text = if shouted {
+        title
+            .split(' ')
+            .map(|word| match word {
+                "VPN" | "USB" | "AUR" | "DNS" | "SSH" | "BOS" | "CSS" => word.to_string(),
+                other => other.to_lowercase(),
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    } else {
+        title.to_string()
+    };
+    let mut chars = text.chars();
+    chars.next().map_or_else(String::new, |first| {
+        first.to_uppercase().collect::<String>() + chars.as_str()
+    })
+}
+
 pub fn spec_blocks(blocks: Vec<Block>) -> Vec<crate::SpecBlock> {
     blocks
         .into_iter()
         .map(|block| {
             let title: slint::SharedString =
                 if (block.kind == "group" && !block.preserve_title) || block.kind == "picks" {
-                    block.title.to_uppercase().into()
+                    sentence(&block.title).into()
                 } else {
                     block.title.into()
                 };
             crate::SpecBlock {
                 kind: block.kind.into(),
                 title,
+                advanced: false,
                 literal: block.preserve_title,
                 hint: block.hint.into(),
                 icon: block.icon.into(),
@@ -15403,7 +15431,7 @@ mod sound_tests {
                 .iter()
                 .map(|block| block.title.to_string())
                 .collect::<Vec<_>>(),
-            vec!["OUTPUT", "INPUT", "APPS"]
+            vec!["Output", "Input", "Apps"]
         );
         assert_eq!(
             page.blocks
@@ -15820,7 +15848,7 @@ mod sound_tests {
                 .iter()
                 .map(|block| block.title.to_string())
                 .collect::<Vec<_>>(),
-            vec!["OUTPUT", "INPUT", "APPS"]
+            vec!["Output", "Input", "Apps"]
         );
     }
 }
@@ -16286,8 +16314,8 @@ mod display_tests {
         assert!(!night.rows[0].checked);
 
         let spec = super::spec_blocks(page.blocks.clone());
-        assert_eq!(spec[0].title, "ARRANGEMENT");
-        assert_eq!(spec[1].title, "NIGHT LIGHT");
+        assert_eq!(spec[0].title, "Arrangement");
+        assert_eq!(spec[1].title, "Night light");
     }
 
     #[test]
@@ -16299,7 +16327,7 @@ mod display_tests {
         assert_eq!(layout[0].available_modes.len(), 2);
         let page = displays_page(&layout, Some("eDP-1"), Pending::default(), false);
         let titles: Vec<&str> = page.blocks.iter().map(|b| b.title.as_str()).collect();
-        assert_eq!(titles, ["Arrangement", "eDP-1", "NIGHT LIGHT"]);
+        assert_eq!(titles, ["Arrangement", "Built-in screen", "NIGHT LIGHT"]);
 
         let arrangement = &page.blocks[0];
         assert_eq!(arrangement.kind, "group");
@@ -16310,7 +16338,7 @@ mod display_tests {
         assert_eq!(stage.stage.len(), 1);
         let panel = &stage.stage[0];
         assert_eq!(panel.name, "eDP-1");
-        assert_eq!(panel.label, "eDP-1");
+        assert_eq!(panel.label, "Built-in screen");
         assert_eq!((panel.x as i32, panel.y as i32), (0, 0));
         assert_eq!(
             (panel.box_width as u32, panel.box_height as u32),
@@ -16331,7 +16359,7 @@ mod display_tests {
 
         let display = &page.blocks[1];
         assert_eq!(display.kind, "group");
-        assert_eq!(display.title, "eDP-1");
+        assert_eq!(display.title, "Built-in screen");
         assert!(display.preserve_title);
         assert_eq!(display.hint, "", "no monitor size subline in Svelte");
         let rows = &display.rows;
@@ -16402,14 +16430,17 @@ mod display_tests {
 
         let spec = super::spec_blocks(page.blocks.clone());
         use slint::Model;
-        assert_eq!(spec[0].title, "ARRANGEMENT");
-        assert_eq!(spec[1].title, "eDP-1", "preserveTitleCase keeps eDP-1");
+        assert_eq!(spec[0].title, "Arrangement");
+        assert_eq!(spec[1].title, "Built-in screen");
         assert!(spec[1].literal);
         let stage = spec[0].rows.row_data(0).expect("stage row");
         assert_eq!(stage.kind, "monitor-stage");
         assert_eq!(stage.stage.row_count(), 1);
-        assert_eq!(stage.stage.row_data(0).expect("stage panel").label, "eDP-1");
-        assert_eq!(spec[2].title, "NIGHT LIGHT");
+        assert_eq!(
+            stage.stage.row_data(0).expect("stage panel").label,
+            "Built-in screen"
+        );
+        assert_eq!(spec[2].title, "Night light");
     }
 
     #[test]
@@ -16417,7 +16448,7 @@ mod display_tests {
         let layout = two_monitors();
         let page = displays_page(&layout, Some("eDP-1"), Pending::default(), false);
         let display = &page.blocks[1];
-        assert_eq!(display.title, "eDP-1");
+        assert_eq!(display.title, "Built-in screen");
         let labels: Vec<&str> = display.rows.iter().map(|r| r.label.as_str()).collect();
         assert_eq!(
             labels,
@@ -16431,12 +16462,12 @@ mod display_tests {
             ]
         );
         assert_eq!(display.rows[0].kind, "seg");
-        assert_eq!(display.rows[0].options, ["eDP-1", "HDMI-A-1"]);
+        assert_eq!(display.rows[0].options, ["Built-in screen", "HDMI 1"]);
         assert_eq!(display.rows[0].selected, 0);
         assert_eq!(display.rows[5].kind, "choice");
         assert_eq!(
             display.rows[5].options,
-            ["Use as a separate display", "Mirror HDMI-A-1"]
+            ["Use as a separate display", "Mirror HDMI 1"]
         );
         assert_eq!(display.rows[5].value, "Use as a separate display");
         assert_eq!(display.rows[5].selected, 0);
@@ -16470,7 +16501,7 @@ mod display_tests {
         assert_eq!(hint_ids, ["arrangement-mirrors-hint", "arrangement-hint"]);
         let stage = &arrangement.rows[0];
         assert_eq!(stage.stage.len(), 1);
-        assert_eq!(stage.stage[0].label, "eDP-1 + HDMI-A-1");
+        assert_eq!(stage.stage[0].label, "Built-in screen + HDMI 1");
         assert!(stage.stage[0].mirrored);
         let source = &page.blocks[1];
         let row = source.rows.last().expect("mirror row");
@@ -16481,11 +16512,11 @@ mod display_tests {
 
         let page = displays_page(&mirrored, Some("HDMI-A-1"), Pending::default(), false);
         let mirror = &page.blocks[1];
-        assert_eq!(mirror.title, "HDMI-A-1");
+        assert_eq!(mirror.title, "HDMI 1");
         let row = mirror.rows.last().expect("mirror row");
         assert_eq!(row.label, "Mirroring");
         assert_eq!(row.hint, "Showing the same picture as eDP-1.");
-        assert_eq!(row.value, "Mirror eDP-1");
+        assert_eq!(row.value, "Mirror Built-in screen");
         assert_eq!(row.selected, 1);
     }
 }
@@ -17301,7 +17332,7 @@ system default destination: Canon-TS6360a\n";
         });
         let blocks = crate::shortcuts::blocks_from(&root, "", "", &|_| false);
         let titles: Vec<&str> = blocks.iter().map(|block| block.title.as_str()).collect();
-        assert_eq!(titles, vec!["Find a shortcut", "Defaults", "Bindings"]);
+        assert_eq!(titles, vec!["Find a shortcut", "Defaults", "Shortcuts"]);
         let find = &blocks[0].rows;
         assert_eq!(find.len(), 2);
         assert_eq!(find[0].kind, "input");
@@ -17429,7 +17460,7 @@ system default destination: Canon-TS6360a\n";
                 "Keyboard layout",
                 "Find a shortcut",
                 "Defaults",
-                "Bindings",
+                "Shortcuts",
                 "fcitx5",
                 "Packages"
             ]
@@ -18881,7 +18912,7 @@ mod connect_parity_tests {
         // primary Start button plus Check again.
         let spec = include_str!("../ui/spec.slint");
         assert!(spec.contains("if root.action != \"\" && root.busy-mode != 2: PillButton"));
-        assert!(spec.contains("if root.toggle-visible: Toggle"));
+        assert!(spec.contains("if root.toggle-visible: VerticalLayout"));
         assert!(spec.contains("if block.action != \"\": PillButton"));
         assert!(spec.contains("if block.value != \"\": PillButton"));
         assert!(spec.contains("ghost: root.primary") || spec.contains("primary: block.primary"));
@@ -20213,9 +20244,9 @@ mod sharing_tests {
 
         // Group titles render uppercase via spec_blocks, like Group.svelte CSS.
         let rendered = super::spec_blocks(page.blocks.clone());
-        assert_eq!(rendered[0].title.as_str(), "NEARBY DEVICES");
-        assert_eq!(rendered[1].title.as_str(), "REMOTE LOGIN");
-        assert_eq!(rendered[2].title.as_str(), "THIS COMPUTER");
+        assert_eq!(rendered[0].title.as_str(), "Nearby devices");
+        assert_eq!(rendered[1].title.as_str(), "Remote login");
+        assert_eq!(rendered[2].title.as_str(), "This computer");
     }
 
     #[test]

@@ -92,6 +92,19 @@ pub fn load() -> Vec<Monitor> {
     parse_monitors(&rows)
 }
 
+/// What people call a screen, instead of the name of its socket.
+pub fn plain_name(output: &str) -> String {
+    let (kind, number) = output.rsplit_once('-').unwrap_or((output, ""));
+    let kind = match kind {
+        "eDP" | "LVDS" | "DSI" => return "Built-in screen".into(),
+        "HDMI-A" | "HDMI-B" => "HDMI",
+        "DP" => "DisplayPort",
+        "DVI-I" | "DVI-D" => "DVI",
+        _ => return output.into(),
+    };
+    format!("{kind} {number}")
+}
+
 /// The enabled outputs, matching Svelte's get_live_monitors: disabled outputs
 /// (only reported by `hyprctl monitors all`) are not part of the layout UI.
 pub fn load_live() -> Vec<Monitor> {

@@ -294,6 +294,7 @@ pub fn load_home_fast() -> Home {
 /// The slow half of Home: the package update check (pacman plus the
 /// bakery dry run) and the cache sizes, in parallel: the two
 /// `du` scans do not wait for the bakery dry run.
+#[derive(Clone)]
 pub struct HomeSlow {
     pub cache_bytes: Option<u64>,
     pub update_count: usize,
@@ -320,28 +321,34 @@ pub fn load_home_slow() -> HomeSlow {
     }
 }
 
-/// The full Home load used by tile refreshes: the slow phase (update
-/// check and cache scans) runs beside the fast phase instead of after
-/// it, then merges in. The phases touch disjoint fields, so the result
-/// is the same as running them in sequence, minus the fast phase's
-/// duration on the critical path.
-pub fn load_home() -> Home {
-    let (mut home, slow) = std::thread::scope(|scope| {
-        let slow = scope.spawn(load_home_slow);
-        let home = load_home_fast();
-        let slow = slow.join().unwrap_or(HomeSlow {
-            cache_bytes: None,
-            update_count: 0,
-            update_error: true,
-            note: Some("Updates: update check failed.".into()),
-        });
-        (home, slow)
-    });
-    home.cache_bytes = slow.cache_bytes;
-    home.update_count = slow.update_count;
-    home.update_error = slow.update_error;
-    home.update_note = slow.note;
-    home
+impl Home {
+    /// Merge in the slow half. The two phases touch disjoint fields.
+    pub fn merge_slow(&mut self, slow: HomeSlow) {
+        self.cache_bytes = slow.cache_bytes;
+        self.update_count = slow.update_count;
+        self.update_error = slow.update_error;
+        self.update_note = slow.note;
+    }
+}
+
+/// Single-setting reads for the Home tiles, so a click does not wait for
+/// the update check before it toggles.
+pub fn wifi_on() -> bool {
+    wifi().on
+}
+
+pub fn bluetooth_on() -> bool {
+    matches!(bluetooth().status, BtStatus::On)
+}
+
+pub fn airplane_on() -> bool {
+    airplane_state().1
+}
+
+/// Whether power mode is automatic, the current mode, and the choices.
+pub fn power_choice() -> (bool, String, Vec<String>) {
+    let modes = power_modes();
+    (automatic_power(), modes.current, modes.profiles)
 }
 
 /// The six quick tiles in their pre-data state, matching Home.svelte's
