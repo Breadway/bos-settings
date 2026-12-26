@@ -55,10 +55,6 @@ export component AppWindow inherits Window {
     in property <string> group;
     in property <int> group-size;
     in property <int> group-index;
-    // Pages settle into place below the tabs, from 0 to 1.
-    property <float> arrived: 1;
-    property <bool> arriving: true;
-    animate arrived { duration: root.arriving ? Theme.move : 0ms; easing: ease-out-quint; }
     // For pages inside another page: where Back goes, and its name.
     in property <string> parent-page;
     in property <string> parent-label;
@@ -141,21 +137,6 @@ export component AppWindow inherits Window {
     // place, so that switching never leaves an empty window.
     in-out property <string> shown-page;
     changed page => { root.page-changed(); }
-    changed shown-page => {
-        root.arriving = false;
-        root.arrived = 0;
-        arrive.running = true;
-    }
-    // One frame later, so that the start is drawn too.
-    arrive := Timer {
-        interval: 16ms;
-        running: false;
-        triggered => {
-            self.running = false;
-            root.arriving = true;
-            root.arrived = 1;
-        }
-    }
     callback page-changed();
     // Native widgets report sound changes (see sound.rs); the handler in
     // main.rs reloads the Sound page when it is showing.
@@ -359,7 +340,7 @@ export component AppWindow inherits Window {
                                     clicked => { root.page = root.parent-page; }
                                 }
                             }
-                            Rectangle { height: (root.group-size > 1 || root.parent-page != "" ? 26px : 0px) + 9px * (1 - root.arrived); }
+                            Rectangle { height: root.group-size > 1 || root.parent-page != "" ? 26px : 0px; }
                             if root.shown-page == "home": HomePage {
                                 greeting: greeting;
                                 lede: lede;
