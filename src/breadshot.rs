@@ -63,7 +63,7 @@ pub fn validate(cfg: &Config) -> Result<(), String> {
 /// breadshot exec binds from binds.json, or the documented defaults when no
 /// binds are defined.
 pub fn binds() -> Vec<(String, String)> {
-    let path = config::config_dir().join("hypr/binds.json");
+    let path = config::config_file("binds.json");
     let mut found = Vec::new();
     if let Ok(text) = std::fs::read_to_string(path) {
         if let Ok(root) = serde_json::from_str::<serde_json::Value>(&text) {

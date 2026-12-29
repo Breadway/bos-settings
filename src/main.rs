@@ -1412,9 +1412,9 @@ fn apply_search_results(window: &AppWindow, query: &str) {
 /// Where a page keeps its settings, shown with the advanced ones.
 const SOURCES: [(&str, &str); 14] = [
     ("network", "Saved in ~/.config/breadcrumbs (networks.toml and breadcrumbs.toml). Connections go through NetworkManager (nmcli)."),
-    ("displays", "Saved in ~/.config/hypr/monitors.json."),
-    ("mouse", "Saved in ~/.config/hypr/bos-settings-v2.json."),
-    ("keyboard", "Shortcuts are saved in ~/.config/hypr/binds.json."),
+    ("displays", "Saved in ~/.config/knead/monitors.json."),
+    ("mouse", "Saved in ~/.config/knead/bos-settings-v2.json."),
+    ("keyboard", "Shortcuts are saved in ~/.config/knead/binds.json."),
     ("lock", "Saved in ~/.config/breadlock/breadlock.toml."),
     ("desktop", "The bar is saved in ~/.config/breadbar/style.css, the launcher in ~/.config/breadbox/config.toml."),
     ("startup", "Saved in ~/.config/autostart."),

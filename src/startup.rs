@@ -1,6 +1,6 @@
 //! Startup-page app icon resolution and decoding.
 //!
-//! The old Startup page stores its rows in `hypr/autostart.json` as
+//! The old Startup page stores its rows in `autostart.json` (Knead's folder, else hypr) as
 //! command/label/enabled records. They have no `Icon=` field of their own, so
 //! an entry's icon comes from the desktop entry it names (`gtk-launch
 //! app.desktop`) or an XDG autostart `.desktop` file whose `Exec=` matches the
