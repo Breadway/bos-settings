@@ -3,7 +3,7 @@
 //!
 //! Home reads the same sources the old dashboard does (nmcli, bluetoothctl,
 //! upower, df, pacman, bakery). Appearance reads and writes
-//! `hypr/settings.json` with the same merge the Tauri command uses: only the
+//! `settings.json` (Knead's folder, else hypr) with the same merge the Tauri command uses: only the
 //! keys this page owns are replaced, everything else in the file stays, and the
 //! previous file is kept as a sibling backup. A failed Hyprland reload is
 //! reported, not hidden.
@@ -1483,11 +1483,7 @@ impl Default for Appearance {
 }
 
 fn settings_path() -> PathBuf {
-    let base = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
-        .unwrap_or_else(|| PathBuf::from(".config"));
-    base.join("hypr/settings.json")
+    crate::config::config_file("settings.json")
 }
 
 pub fn load_appearance() -> Appearance {
@@ -1535,16 +1531,7 @@ pub fn save_appearance(appearance: &Appearance) -> Result<(), String> {
         object.insert(key.clone(), value.clone());
     }
     let json = serde_json::to_string_pretty(&stored).map_err(|e| e.to_string())?;
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    if path.exists() {
-        let backup = path.with_extension("json.bak");
-        std::fs::copy(&path, &backup).map_err(|e| format!("could not back up settings: {e}"))?;
-    }
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, json).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
+    crate::config::write_shared("settings.json", &json).map_err(|e| e.to_string())?;
     if crate::desktop::is_knead() {
         // Colours picked from the wallpaper are kept there, and would win.
         let values = values.as_object().cloned().unwrap_or_default();
@@ -1871,7 +1858,7 @@ pub fn choose_wallpaper() -> Option<String> {
 }
 
 fn text_prefs() -> (i64, String) {
-    let path = config_dir().join("hypr/bos-settings-v2.json");
+    let path = crate::config::config_file("bos-settings-v2.json");
     let value: serde_json::Value = std::fs::read_to_string(path)
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())

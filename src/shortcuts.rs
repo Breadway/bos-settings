@@ -55,7 +55,7 @@ struct Conflict {
 }
 
 fn path() -> std::path::PathBuf {
-    crate::config::config_dir().join("hypr/binds.json")
+    crate::config::config_file("binds.json")
 }
 
 fn load() -> Result<Value, String> {
@@ -601,7 +601,7 @@ pub fn action(id: &str, action: &str) -> Result<(), String> {
     }
 
     let text = serde_json::to_string_pretty(&root).map_err(|error| error.to_string())?;
-    crate::config::atomic_write(&path(), &text).map_err(|error| error.to_string())?;
+    crate::config::write_shared("binds.json", &text).map_err(|error| error.to_string())?;
     *CONFLICT.lock().unwrap() = None;
     crate::util::hypr_reload();
     Ok(())
