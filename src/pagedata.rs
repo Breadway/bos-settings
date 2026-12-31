@@ -572,25 +572,10 @@ struct NotifPrefs {
 }
 
 fn notification_prefs() -> Option<NotifPrefs> {
-    let out = Command::new("busctl")
-        .args([
-            "--timeout=2",
-            "--user",
-            "--json=short",
-            "call",
-            "org.freedesktop.Notifications",
-            "/dev/breadway/Bar",
-            "dev.breadway.Bar",
-            "GetNotificationPreferences",
-        ])
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let value: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
-    let text = value.get("data")?.get(0)?.as_str()?.to_string();
-    let prefs: serde_json::Value = serde_json::from_str(&text).ok()?;
+    // One bounded reader for the bar (BSET-190): going through
+    // `notifications::load` means this page and Home share the same
+    // timeout and parser instead of a second hand-rolled copy.
+    let prefs = crate::notifications::load().ok()?;
     let apps = prefs
         .get("apps")
         .and_then(|v| v.as_object())
