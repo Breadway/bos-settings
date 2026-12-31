@@ -1,3 +1,4 @@
+import { AboutSlint } from "std-widgets.slint";
 import { Theme, PageTitle, GroupBox, SettingRow, PillButton, VectorIcon } from "theme.slint";
 
 export struct AboutCheck {
@@ -234,4 +235,7 @@ export component AboutPage inherits VerticalLayout {
             horizontal-alignment: left;
         }
     }
+
+    Rectangle { height: 8px; }
+    AboutSlint { height: 128px; }
 }
