@@ -178,8 +178,21 @@ pub fn parse_networks(text: &str) -> Vec<SavedNetwork> {
 /// across untouched, the same merge the old backend does.
 const MANAGED_NETWORK_KEYS: [&str; 3] = ["ssid", "password", "hidden"];
 
-fn write_networks(networks: &[SavedNetwork], passwords: &[(String, String)]) -> Result<(), String> {
-    write_networks_at(&networks_path(), networks, passwords)
+// Match breadcrumbs' flock. Only the outer read/modify/write entry points
+// take this guard. Dropping the file releases the lock.
+fn config_lock(path: &std::path::Path) -> Result<std::fs::File, String> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let dir = path.parent().ok_or("Missing config directory")?;
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .mode(0o600)
+        .open(dir.join(".lock"))
+        .map_err(|e| e.to_string())?;
+    file.lock().map_err(|e| e.to_string())?;
+    Ok(file)
 }
 
 fn write_networks_at(
@@ -247,6 +260,7 @@ pub fn save_network(
     hidden: bool,
     rename_from: Option<&str>,
 ) -> Result<(), String> {
+    let _lock = config_lock(&networks_path())?;
     save_network_with(
         &networks_path(),
         breadcrumbs_networks(),
@@ -267,6 +281,7 @@ pub fn save_network_at(
     hidden: bool,
     rename_from: Option<&str>,
 ) -> Result<(), String> {
+    let _lock = config_lock(path)?;
     let networks = std::fs::read_to_string(path)
         .map(|text| parse_networks(&text))
         .unwrap_or_default();
@@ -309,9 +324,11 @@ fn save_network_with(
 }
 
 pub fn forget_network(ssid: &str) -> Result<(), String> {
+    let path = networks_path();
+    let _lock = config_lock(&path)?;
     let mut networks = breadcrumbs_networks();
     networks.retain(|network| network.ssid != ssid);
-    write_networks(&networks, &[])
+    write_networks_at(&path, &networks, &[])
 }
 
 pub fn rename_network(old: &str, new: &str) -> Result<(), String> {
@@ -324,6 +341,7 @@ pub fn rename_network(old: &str, new: &str) -> Result<(), String> {
 /// written. The file is rewritten through the secure 0600 writer, never
 /// through a freshly built table that would drop fields.
 fn rename_network_at(path: &std::path::Path, old: &str, new: &str) -> Result<(), String> {
+    let _lock = config_lock(path)?;
     let new = new.trim();
     if new == old {
         return Ok(());
@@ -794,6 +812,7 @@ pub fn parse_places(text: &str) -> Vec<Place> {
 
 pub fn add_place() -> Result<String, String> {
     let path = breadcrumbs_path();
+    let _lock = config_lock(&path)?;
     let text = std::fs::read_to_string(&path).unwrap_or_default();
     let mut doc = text
         .parse::<toml_edit::DocumentMut>()
@@ -825,7 +844,7 @@ pub fn add_place() -> Result<String, String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
     }
-    std::fs::write(&path, doc.to_string()).map_err(|error| error.to_string())?;
+    crate::config::atomic_write(&path, &doc.to_string()).map_err(|e| e.to_string())?;
     Ok(name)
 }
 
@@ -834,6 +853,7 @@ fn mutate_place(
     change: impl FnOnce(&mut dyn toml_edit::TableLike) -> Result<(), String>,
 ) -> Result<(), String> {
     let path = breadcrumbs_path();
+    let _lock = config_lock(&path)?;
     let text = std::fs::read_to_string(&path).unwrap_or_default();
     let mut doc = text
         .parse::<toml_edit::DocumentMut>()
@@ -847,7 +867,7 @@ fn mutate_place(
         .and_then(|item| item.as_table_like_mut())
         .ok_or_else(|| format!("there is no place called {name}"))?;
     change(profile)?;
-    std::fs::write(path, doc.to_string()).map_err(|error| error.to_string())
+    crate::config::atomic_write(&path, &doc.to_string()).map_err(|e| e.to_string())
 }
 
 pub fn set_place_bool(name: &str, key: &str, value: bool) -> Result<(), String> {
@@ -913,6 +933,7 @@ pub fn remove_place_list(name: &str, key: &str, index: usize) -> Result<(), Stri
 
 pub fn remove_place(name: &str) -> Result<(), String> {
     let path = breadcrumbs_path();
+    let _lock = config_lock(&path)?;
     let text = std::fs::read_to_string(&path).unwrap_or_default();
     let mut doc = text
         .parse::<toml_edit::DocumentMut>()
@@ -935,7 +956,7 @@ pub fn remove_place(name: &str) -> Result<(), String> {
             settings.insert("default_profile", toml_edit::value(""));
         }
     }
-    std::fs::write(path, doc.to_string()).map_err(|error| error.to_string())
+    crate::config::atomic_write(&path, &doc.to_string()).map_err(|e| e.to_string())
 }
 
 pub fn leftover_places<'a>(
@@ -977,12 +998,13 @@ pub fn visible_places<'a>(
 }
 
 pub fn tidy_places() -> Result<(), String> {
+    let current = self::text("breadcrumbs", &["profile", "get"]);
     let path = breadcrumbs_path();
+    let _lock = config_lock(&path)?;
     let text = std::fs::read_to_string(&path).map_err(|error| error.to_string())?;
     let mut doc = text
         .parse::<toml_edit::DocumentMut>()
         .map_err(|error| error.to_string())?;
-    let current = self::text("breadcrumbs", &["profile", "get"]);
     let default = parse_advanced(&text).default_profile;
     let places = parse_places(&text);
     if let Some(profiles) = doc
@@ -1010,6 +1032,7 @@ pub fn rename_place_at(path: &std::path::Path, old: &str, new: &str) -> Result<(
     if !valid_id(new) {
         return Err("That name can't be used for a place.".into());
     }
+    let _lock = config_lock(path)?;
     let mut doc = std::fs::read_to_string(path)
         .unwrap_or_default()
         .parse::<toml_edit::DocumentMut>()
@@ -1041,11 +1064,12 @@ pub fn rename_place_at(path: &std::path::Path, old: &str, new: &str) -> Result<(
             settings.insert("default_profile", toml_edit::value(new));
         }
     }
-    std::fs::write(path, doc.to_string()).map_err(|error| error.to_string())
+    crate::config::atomic_write(path, &doc.to_string()).map_err(|e| e.to_string())
 }
 
 pub fn set_default_place(name: &str) -> Result<(), String> {
     let path = breadcrumbs_path();
+    let _lock = config_lock(&path)?;
     let text = std::fs::read_to_string(&path).unwrap_or_default();
     let mut doc = text
         .parse::<toml_edit::DocumentMut>()
@@ -1057,7 +1081,7 @@ pub fn set_default_place(name: &str) -> Result<(), String> {
         .as_table_like_mut()
         .ok_or("settings is not a table")?;
     settings.insert("default_profile", toml_edit::value(name));
-    std::fs::write(path, doc.to_string()).map_err(|error| error.to_string())
+    crate::config::atomic_write(&path, &doc.to_string()).map_err(|e| e.to_string())
 }
 
 pub fn switch_place(name: &str) -> Result<(), String> {
@@ -1139,6 +1163,7 @@ pub fn save_setting(key: &str, value: &str) -> Result<(), String> {
         return Err("unknown setting".into());
     }
     let path = breadcrumbs_path();
+    let _lock = config_lock(&path)?;
     let text = std::fs::read_to_string(&path).unwrap_or_default();
     let mut doc = text
         .parse::<toml_edit::DocumentMut>()
@@ -1413,6 +1438,26 @@ if [ "$1" = add ]; then cat > "$0.input"; else exit 1; fi
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("networks.toml");
         (dir, path)
+    }
+
+    #[test]
+    fn concurrent_saves_keep_every_network() {
+        let (dir, path) = temp_networks("parallel");
+        let start = std::sync::Barrier::new(8);
+        std::thread::scope(|scope| {
+            for i in 0..8 {
+                let (path, start) = (&path, &start);
+                scope.spawn(move || {
+                    start.wait();
+                    save_network_at(path, &format!("AP{i}"), Some("fixture"), false, None).unwrap();
+                });
+            }
+        });
+        assert_eq!(
+            parse_networks(&std::fs::read_to_string(path).unwrap()).len(),
+            8
+        );
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
