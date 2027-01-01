@@ -1,4 +1,4 @@
-import { Theme, FocusView, PillButton } from "theme.slint";
+import { Brand, Theme, FocusView, PillButton } from "theme.slint";
 import { Sidebar, NavItem, NavGroup, Tabs } from "sidebar.slint";
 import { HomePage, QuickTile, AttentionRow, HomeSummary, HomeTask } from "home.slint";
 import { AppearancePage, MonitorOption, ThemeCard, ThemePreviewTokens, KneadThemeCard, KneadSketch, WallpaperThumb } from "appearance.slint";
@@ -12,7 +12,7 @@ export struct SearchHit {
     target: string,
 }
 
-export { Theme, NavItem, NavGroup, QuickTile, AttentionRow, HomeSummary, HomeTask, ThemeCard, ThemePreviewTokens, KneadThemeCard, KneadSketch, WallpaperThumb, AboutCheck, SpecBlock, SpecRow, UpdateStep }
+export { Brand, Theme, NavItem, NavGroup, QuickTile, AttentionRow, HomeSummary, HomeTask, ThemeCard, ThemePreviewTokens, KneadThemeCard, KneadSketch, WallpaperThumb, AboutCheck, SpecBlock, SpecRow, UpdateStep }
 
 export component AppWindow inherits Window {
     title: "BOS Settings";
@@ -22,7 +22,7 @@ export component AppWindow inherits Window {
     min-height: 640px;
     background: Theme.bg;
     default-font-family: "Varela Round";
-    default-font-size: Theme.text;
+    default-font-size: Theme.text-clock;
     icon: @image-url("icon.png");
     in-out property <string> page: "home";
     in-out property <bool> knead;
@@ -481,7 +481,7 @@ export component AppWindow inherits Window {
                         height: max(24px, parent.height * scroller.viewport-fraction);
                         y: (parent.height - self.height) * scroller.scroll-progress;
                         border-radius: 3px;
-                        background: bar-touch.has-hover || bar-touch.pressed ? Theme.faint : Theme.surface-2;
+                        background: bar-touch.has-hover || bar-touch.pressed ? Theme.mute.with-alpha(60%) : Theme.raise2;
                     }
                     // Wider than the thumb so it is easy to grab.
                     bar-touch := TouchArea {
@@ -515,7 +515,7 @@ export component AppWindow inherits Window {
     Rectangle {
         visible: root.search-open || self.opacity > 0.01;
         opacity: root.search-open ? 1 : 0;
-        animate opacity { duration: Theme.quick; }
+        animate opacity { duration: Theme.fade; }
         x: 0px;
         y: 0px;
         width: root.width;
@@ -534,16 +534,16 @@ export component AppWindow inherits Window {
     Rectangle {
         visible: root.search-open || self.opacity > 0.01;
         opacity: root.search-open ? 1 : 0;
-        animate opacity { duration: Theme.quick; }
-        animate y { duration: Theme.move; easing: ease-out-back; }
+        animate opacity { duration: Theme.fade; }
+        animate y { duration: Theme.motion; easing: ease-out-back; }
         x: max(root.sidebar-width + 16px, (root.width - 600px) / 2);
         y: root.search-open ? 64px : 36px;
         width: min(600px, root.width - root.sidebar-width - 32px);
         height: 470px;
-        background: Theme.surface;
+        background: Theme.raise;
         border-width: 1px;
-        border-color: Theme.line;
-        border-radius: Theme.radius;
+        border-color: Theme.line-rest;
+        border-radius: Theme.radius-card;
         clip: true;
         TouchArea {
             clicked => { }
@@ -560,7 +560,7 @@ export component AppWindow inherits Window {
                     text <=> root.search-query;
                     horizontal-stretch: 1;
                     height: 28px;
-                    font-family: Theme.body;
+                    font-family: Theme.font;
                     font-size: 15px;
                     color: Theme.fg;
                     vertical-alignment: center;
@@ -568,9 +568,9 @@ export component AppWindow inherits Window {
                         x: 0px;
                         height: 100%;
                         text: "What are you looking for?";
-                        font-family: Theme.body;
+                        font-family: Theme.font;
                         font-size: 15px;
-                        color: Theme.faint;
+                        color: Theme.mute.with-alpha(60%);
                         vertical-alignment: center;
                     }
                     edited => { root.search-changed(root.search-query); }
@@ -608,18 +608,18 @@ export component AppWindow inherits Window {
                 }
                 Text {
                     text: "Esc";
-                    font-family: Theme.body;
+                    font-family: Theme.font;
                     font-size: 11px;
-                    color: Theme.muted;
+                    color: Theme.mute;
                     vertical-alignment: center;
                 }
             }
-            Rectangle { height: 1px; background: Theme.line; }
+            Rectangle { height: 1px; background: Theme.line-rest; }
             if root.search-results.length == 0: Text {
                 text: "No settings found. Try another name or keyword.";
-                font-family: Theme.body;
+                font-family: Theme.font;
                 font-size: 12.5px;
-                color: Theme.muted;
+                color: Theme.mute;
             }
             if root.search-results.length > 0: results-flick := Flickable {
                 width: 100%;
@@ -647,7 +647,7 @@ export component AppWindow inherits Window {
                         height: 42px;
                         border-radius: 8px;
                         background: idx == root.search-selected
-                            ? Theme.accent-soft
+                            ? Theme.accent.with-alpha(18%)
                             : (hit-touch.has-hover ? Theme.fg.with-alpha(0.05) : transparent);
                         HorizontalLayout {
                             padding-left: 10px;
@@ -659,23 +659,23 @@ export component AppWindow inherits Window {
                                 horizontal-stretch: 1;
                                 Text {
                                     text: hit.label;
-                                    font-family: Theme.body;
+                                    font-family: Theme.font;
                                     font-size: 13.5px;
                                     color: Theme.fg;
                                     overflow: elide;
                                 }
                                 Text {
                                     text: hit.context;
-                                    font-family: Theme.body;
+                                    font-family: Theme.font;
                                     font-size: 11px;
-                                    color: Theme.muted;
+                                    color: Theme.mute;
                                     overflow: elide;
                                 }
                             }
                             if idx == root.search-selected: Text {
                                 text: "↵";
                                 font-size: 13px;
-                                color: Theme.muted;
+                                color: Theme.mute;
                                 vertical-alignment: center;
                             }
                         }
@@ -690,9 +690,9 @@ export component AppWindow inherits Window {
             }
             Text {
                 text: "↑ ↓ to choose · Enter to open · Esc to close";
-                font-family: Theme.body;
+                font-family: Theme.font;
                 font-size: 11.5px;
-                color: Theme.muted;
+                color: Theme.mute;
             }
         }
     }
@@ -708,10 +708,10 @@ export component AppWindow inherits Window {
         Rectangle {
             width: min(460px, root.width - 48px);
             height: question.preferred-height;
-            background: Theme.surface;
+            background: Theme.raise;
             border-width: 1px;
-            border-color: Theme.line;
-            border-radius: Theme.radius;
+            border-color: Theme.line-rest;
+            border-radius: Theme.radius-card;
             clip: true;
             accessible-role: groupbox;
             accessible-label: "Keep these display settings?";
@@ -745,15 +745,15 @@ export component AppWindow inherits Window {
                 }
                 Text {
                     text: "Going back in " + root.display-left + (root.display-left == 1 ? " second" : " seconds") + " if you do nothing.";
-                    color: Theme.muted;
-                    font-size: Theme.text;
+                    color: Theme.mute;
+                    font-size: Theme.text-clock;
                     wrap: word-wrap;
                 }
                 Rectangle { height: 4px; }
                 track := Rectangle {
                     height: 6px;
                     border-radius: 3px;
-                    background: Theme.surface-2;
+                    background: Theme.raise2;
                     Rectangle {
                         x: 0px;
                         width: parent.width * max(0, root.display-left - 1) / max(1, root.display-total - 1);
@@ -769,7 +769,7 @@ export component AppWindow inherits Window {
                     for name[index] in ["Go back", "Keep changes"]: Rectangle {
                         width: choice.preferred-width + 8px;
                         height: choice.height + 8px;
-                        border-radius: Theme.radius-sm + 4px;
+                        border-radius: Theme.radius-control + 4px;
                         border-width: ask.by-key && ask.keep == (index == 1) ? 2px : 0px;
                         border-color: Theme.accent.mix(#ffffff, 0.7);
                         choice := PillButton {

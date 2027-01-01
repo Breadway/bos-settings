@@ -16671,7 +16671,7 @@ extra:x:1000:carol\n";
             "width: 40px;",
             "height: 40px;",
             "border-radius: 20px;",
-            "source: Theme.avatar;",
+            "source: Brand.avatar;",
             "color: #ffffff;",
             "font-size: 16px;",
         ] {

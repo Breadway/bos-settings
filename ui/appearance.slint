@@ -326,7 +326,7 @@ export struct WallpaperThumb {
 component CornerMask inherits Path {
     in property <int> corner: 0;
     in property <length> size: 8px;
-    in property <brush> fill-color: Theme.surface;
+    in property <brush> fill-color: Theme.raise;
     width: size;
     height: size;
     viewbox-width: 1;
@@ -358,7 +358,7 @@ component ThemePreview inherits Rectangle {
     property <bool> bottom-line: tokens.bar-border == "bottom";
     clip: true;
     border-radius: 8px;
-    background: has-preview ? Theme.bg : @linear-gradient(140deg, Theme.accent-soft, Theme.bg);
+    background: has-preview ? Theme.bg : @linear-gradient(140deg, Theme.accent.with-alpha(18%), Theme.bg);
 
     if root.has-preview: Rectangle {
         width: parent.width;
@@ -478,7 +478,7 @@ component ThemePreview inherits Rectangle {
     }
     if !root.has-preview: Rectangle {
         x: 16px; y: 22px; width: parent.width - 32px; height: parent.height - 38px;
-        border-radius: 6px; border-width: 1px; border-color: Theme.line; background: Theme.surface;
+        border-radius: 6px; border-width: 1px; border-color: Theme.line-rest; background: Theme.raise;
     }
     // The software renderer clips child gradients to a rectangle only.
     CornerMask { corner: 0; x: 0; y: 0; fill-color: Theme.bg; }
@@ -590,16 +590,16 @@ export component AppearancePage inherits VerticalLayout {
                 width: label.width + 24px;
                 border-radius: 8px;
                 border-width: 1px;
-                border-color: monitor.name == root.selected-monitor ? Theme.accent : Theme.line;
-                background: monitor.name == root.selected-monitor ? Theme.accent-soft : Theme.surface;
+                border-color: monitor.name == root.selected-monitor ? Theme.accent : Theme.line-rest;
+                background: monitor.name == root.selected-monitor ? Theme.accent.with-alpha(18%) : Theme.raise;
                 label := Text {
                     x: 12px;
                     y: 0;
                     height: 100%;
                     text: monitor.name;
-                    font-family: Theme.body;
+                    font-family: Theme.font;
                     color: Theme.fg;
-                    font-size: Theme.text-small;
+                    font-size: Theme.text-body;
                     vertical-alignment: center;
                 }
                 TouchArea { clicked => { root.monitor-selected(monitor.name); } }
@@ -629,9 +629,9 @@ export component AppearancePage inherits VerticalLayout {
                     y: 0;
                     height: 100%;
                     text: root.wallpaper-name;
-                    font-family: Theme.body;
+                    font-family: Theme.font;
                     color: #ffffffcc;
-                    font-size: Theme.text-small;
+                    font-size: Theme.text-body;
                     vertical-alignment: center;
                 }
             }
@@ -642,9 +642,9 @@ export component AppearancePage inherits VerticalLayout {
             background: Theme.bg;
             Text {
                 text: "No wallpaper";
-                font-family: Theme.body;
-                color: Theme.muted;
-                font-size: Theme.text-small;
+                font-family: Theme.font;
+                color: Theme.mute;
+                font-size: Theme.text-body;
                 horizontal-alignment: center;
                 vertical-alignment: center;
             }
@@ -694,9 +694,9 @@ export component AppearancePage inherits VerticalLayout {
         if root.library.length == 0: Text {
             text: "No pictures yet. Put some in " + root.library-dir + " and they show up here.";
             wrap: word-wrap;
-            font-family: Theme.body;
-            color: Theme.muted;
-            font-size: Theme.text-small;
+            font-family: Theme.font;
+            color: Theme.mute;
+            font-size: Theme.text-body;
             horizontal-alignment: left;
         }
         Rectangle { height: 14px; }
@@ -711,8 +711,8 @@ export component AppearancePage inherits VerticalLayout {
         if root.knead-theme-error != "": Text {
             text: root.knead-theme-error;
             color: Theme.red;
-            font-family: Theme.body;
-            font-size: Theme.text-small;
+            font-family: Theme.font;
+            font-size: Theme.text-body;
             wrap: word-wrap;
             horizontal-alignment: left;
         }
@@ -738,8 +738,8 @@ export component AppearancePage inherits VerticalLayout {
                         height: 122px;
                         text: "This theme has a mistake:\n" + card.error;
                         color: Theme.red;
-                        font-family: Theme.body;
-                        font-size: Theme.text-tiny;
+                        font-family: Theme.font;
+                        font-size: Theme.text-label;
                         wrap: word-wrap;
                         horizontal-alignment: left;
                         vertical-alignment: top;
@@ -760,9 +760,9 @@ export component AppearancePage inherits VerticalLayout {
                             Text {
                                 text: sketch.caption;
                                 height: 14px;
-                                font-family: Theme.body;
-                                font-size: Theme.text-tiny;
-                                color: Theme.muted;
+                                font-family: Theme.font;
+                                font-size: Theme.text-label;
+                                color: Theme.mute;
                                 horizontal-alignment: center;
                                 vertical-alignment: center;
                             }
@@ -771,9 +771,9 @@ export component AppearancePage inherits VerticalLayout {
                     Text {
                         text: card.name;
                         height: 20px;
-                        font-family: Theme.body;
+                        font-family: Theme.font;
                         color: Theme.fg;
-                        font-size: Theme.text;
+                        font-size: Theme.text-clock;
                         vertical-alignment: center;
                         horizontal-alignment: left;
                         overflow: elide;
@@ -821,9 +821,9 @@ export component AppearancePage inherits VerticalLayout {
                         Text {
                             text: card.name;
                             height: 20px;
-                            font-family: Theme.body;
+                            font-family: Theme.font;
                             color: Theme.fg;
-                            font-size: Theme.text;
+                            font-size: Theme.text-clock;
                             vertical-alignment: center;
                             horizontal-alignment: left;
                             overflow: elide;
@@ -831,9 +831,9 @@ export component AppearancePage inherits VerticalLayout {
                         if card.sub != "": Text {
                             text: card.sub;
                             height: 13px;
-                            font-family: Theme.body;
-                            color: Theme.muted;
-                            font-size: Theme.text-tiny;
+                            font-family: Theme.font;
+                            color: Theme.mute;
+                            font-size: Theme.text-label;
                             vertical-alignment: center;
                             horizontal-alignment: left;
                         }
@@ -923,20 +923,20 @@ export component AppearancePage inherits VerticalLayout {
             border-radius: 12px;
             background: Theme.bg;
             border-width: 1px;
-            border-color: Theme.line;
+            border-color: Theme.line-rest;
             clip: true;
             property <length> gap: max(2px, gaps-in * 0.6px);
             property <length> edge: gaps-out * 0.6px;
             property <length> radius: rounding * 1px;
             property <length> border: max(1px, border-size * 1px);
-            property <brush> border-tint: border-size > 0 ? Theme.accent : Theme.line;
+            property <brush> border-tint: border-size > 0 ? Theme.accent : Theme.line-rest;
             HorizontalLayout {
                 padding: edge;
                 spacing: gap;
                 Rectangle {
                     horizontal-stretch: 1.3;
                     border-radius: radius;
-                    background: Theme.surface-2;
+                    background: Theme.raise2;
                     border-width: border;
                     border-color: border-tint;
                 }
@@ -946,14 +946,14 @@ export component AppearancePage inherits VerticalLayout {
                     Rectangle {
                         vertical-stretch: 1;
                         border-radius: radius;
-                        background: Theme.surface-2-soft;
+                        background: Theme.raise.mix(Theme.raise2, 50%);
                         border-width: border;
                         border-color: border-tint;
                     }
                     Rectangle {
                         vertical-stretch: 1;
                         border-radius: radius;
-                        background: Theme.surface-2;
+                        background: Theme.raise2;
                         border-width: border;
                         border-color: border-tint;
                     }
@@ -1084,9 +1084,9 @@ export component AppearancePage inherits VerticalLayout {
 
     if status != "": Text {
         text: status;
-        font-family: Theme.body;
+        font-family: Theme.font;
         color: Theme.red;
-        font-size: Theme.text-small;
+        font-size: Theme.text-body;
         wrap: word-wrap;
         horizontal-alignment: left;
     }

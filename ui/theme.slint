@@ -3,6 +3,10 @@ import { Button, Glyph, Switch } from "@bread-ui/parts.slint";
 
 export { Theme } from "@bread-ui/theme.slint";
 
+export global Brand {
+    in-out property <image> avatar;
+}
+
 // Old name for the shared Glyph, with the old size property.
 export component VectorIcon inherits Glyph {
     in property <length> icon-size: 16px;
@@ -48,7 +52,7 @@ export global FocusView {
 // :focus-visible ring, and Space or Enter to activate. Clicking never takes
 // focus, so the ring only shows for keyboard use.
 export component FocusTarget inherits FocusScope {
-    in property <length> radius: Theme.radius-sm;
+    in property <length> radius: Theme.radius-control;
     callback activate();
     focus-on-click: false;
     key-pressed(event) => {
@@ -76,18 +80,18 @@ export component FocusTarget inherits FocusScope {
 }
 
 export component PageTitle inherits Text {
-    font-family: Theme.display;
+    font-family: Theme.font;
     color: Theme.fg;
-    font-size: Theme.text-title;
+    font-size: Theme.text-heading;
     font-weight: 500;
     letter-spacing: -0.3px;
     horizontal-alignment: left;
 }
 
 export component Lede inherits Text {
-    font-family: Theme.body;
-    color: Theme.muted;
-    font-size: Theme.text;
+    font-family: Theme.font;
+    color: Theme.mute;
+    font-size: Theme.text-clock;
     wrap: word-wrap;
     horizontal-alignment: left;
 }
@@ -108,24 +112,24 @@ export component GroupBox inherits VerticalLayout {
         if root.title != "": Text {
             text: root.title;
             color: Theme.fg;
-            font-family: root.literal ? Theme.body : Theme.display;
+            font-family: root.literal ? Theme.font : Theme.font;
             font-size: Theme.text-heading;
             font-weight: 500;
             wrap: word-wrap;
         }
         if root.hint != "": Text {
             text: root.hint;
-            color: Theme.muted;
-            font-size: Theme.text-small;
+            color: Theme.mute;
+            font-size: Theme.text-body;
             wrap: word-wrap;
         }
     }
     Rectangle {
         vertical-stretch: 1;
-        background: Theme.surface;
+        background: Theme.raise;
         border-width: root.attention ? 2px : 0px;
         border-color: Theme.accent;
-        border-radius: Theme.radius;
+        border-radius: Theme.radius-card;
         VerticalLayout {
             padding-left: 20px;
             padding-right: 20px;
@@ -142,7 +146,7 @@ export component SettingRow inherits Rectangle {
     in property <string> hint: "";
     in property <bool> first: false;
     horizontal-stretch: 1;
-    if !first: Rectangle { y: 0; height: 1px; background: Theme.line; }
+    if !first: Rectangle { y: 0; height: 1px; background: Theme.line-rest; }
     HorizontalLayout {
         spacing: 20px;
         padding-top: 15px;
@@ -156,13 +160,13 @@ export component SettingRow inherits Rectangle {
             Text {
                 text: root.label;
                 color: Theme.fg;
-                font-size: Theme.text;
+                font-size: Theme.text-clock;
                 wrap: word-wrap;
             }
             if root.hint != "": Text {
                 text: root.hint;
-                color: Theme.muted;
-                font-size: Theme.text-small;
+                color: Theme.mute;
+                font-size: Theme.text-body;
                 wrap: word-wrap;
             }
         }
@@ -195,14 +199,14 @@ export component AccentSlider inherits Rectangle {
     Rectangle {
         width: 100%;
         height: 100%;
-        border-radius: Theme.radius-sm;
-        background: Theme.surface-2;
+        border-radius: Theme.radius-control;
+        background: Theme.raise2;
         clip: true;
         Rectangle {
             x: 0;
             width: max(4px, parent.width * root.fraction);
-            background: Theme.accent.mix(Theme.surface-2, 0.4);
-            animate width { duration: drag.pressed ? 0ms : Theme.quick; easing: ease-out; }
+            background: Theme.accent.mix(Theme.raise2, 0.4);
+            animate width { duration: drag.pressed ? 0ms : Theme.fade; easing: ease-out; }
             Rectangle {
                 x: parent.width - 4px;
                 width: 4px;
@@ -259,9 +263,9 @@ export component AccentSlider inherits Rectangle {
 }
 
 export component ValueText inherits Text {
-    font-family: Theme.body;
-    color: Theme.muted;
-    font-size: Theme.text-small;
+    font-family: Theme.font;
+    color: Theme.mute;
+    font-size: Theme.text-body;
     width: 40px;
     horizontal-alignment: right;
     vertical-alignment: center;
@@ -271,27 +275,27 @@ export component Segment inherits Rectangle {
     in property <[string]> options;
     in-out property <int> current;
     callback changed(int);
-    height: Theme.control;
-    border-radius: Theme.radius-sm;
-    background: Theme.surface-2;
+    height: Theme.size-button;
+    border-radius: Theme.radius-control;
+    background: Theme.raise2;
     HorizontalLayout {
         padding: 3px;
         spacing: 2px;
         for option[index] in options: Rectangle {
             border-radius: 8px;
-            background: index == root.current ? Theme.accent-soft : transparent;
+            background: index == root.current ? Theme.accent.with-alpha(18%) : transparent;
             border-width: index == root.current ? 1px : 0px;
-            border-color: Theme.accent-line;
+            border-color: Theme.line-hover;
             HorizontalLayout {
                 padding-left: 11px;
                 padding-right: 11px;
                 alignment: center;
                 Text {
                     text: option;
-                    font-family: Theme.body;
-                    font-size: Theme.text-small;
+                    font-family: Theme.font;
+                    font-size: Theme.text-body;
                     // .ui-seg button:hover only lifts the text colour.
-                    color: index == root.current || seg-touch.has-hover ? Theme.fg : Theme.muted;
+                    color: index == root.current || seg-touch.has-hover ? Theme.fg : Theme.mute;
                     vertical-alignment: center;
                 }
             }

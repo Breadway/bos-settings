@@ -29,9 +29,9 @@ component GroupButton inherits Rectangle {
     in property <bool> rail;
     callback clicked();
     height: root.rail ? 56px : 54px;
-    border-radius: Theme.radius-sm;
-    background: !root.current && touch.has-hover ? Theme.hover : transparent;
-    animate background { duration: Theme.quick; }
+    border-radius: Theme.radius-control;
+    background: !root.current && touch.has-hover ? Theme.button-hover : transparent;
+    animate background { duration: Theme.fade; }
     HorizontalLayout {
         padding-left: root.rail ? 0px : 12px;
         padding-right: root.rail ? 0px : 12px;
@@ -46,12 +46,12 @@ component GroupButton inherits Rectangle {
                     icon-size: 21px;
                     commands: group.icon;
                     tint: root.current ? Theme.accent : Theme.fg;
-                    animate tint { duration: Theme.quick; }
+                    animate tint { duration: Theme.fade; }
                 }
             }
             if root.rail: Text {
                 text: group.short;
-                color: root.current ? Theme.fg : Theme.muted;
+                color: root.current ? Theme.fg : Theme.mute;
                 font-size: 11.5px;
                 horizontal-alignment: center;
             }
@@ -64,13 +64,13 @@ component GroupButton inherits Rectangle {
             Text {
                 text: group.label;
                 color: Theme.fg;
-                font-size: Theme.text;
+                font-size: Theme.text-clock;
                 overflow: elide;
             }
             if group.hint != "": Text {
                 text: group.hint;
-                color: Theme.muted;
-                font-size: Theme.text-tiny;
+                color: Theme.mute;
+                font-size: Theme.text-label;
                 overflow: elide;
             }
         }
@@ -88,8 +88,8 @@ component GroupButton inherits Rectangle {
                     alignment: center;
                     Text {
                         text: group.badge;
-                        color: Theme.on-accent;
-                        font-size: Theme.text-tiny;
+                        color: Theme.on;
+                        font-size: Theme.text-label;
                         vertical-alignment: center;
                     }
                 }
@@ -109,7 +109,7 @@ component GroupButton inherits Rectangle {
     accessible-description: group.hint;
     accessible-item-selected: root.current;
     accessible-action-default => { root.clicked(); }
-    FocusTarget { radius: Theme.radius-sm; activate => { root.clicked(); } }
+    FocusTarget { radius: Theme.radius-control; activate => { root.clicked(); } }
     touch := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
 }
 
@@ -128,14 +128,14 @@ export component Sidebar inherits Rectangle {
     callback search-requested();
     in property <bool> show-advanced;
     callback advanced-picked(bool);
-    background: Theme.bg-2;
+    background: Theme.raise;
     VerticalLayout {
         padding: root.rail ? 10px : 16px;
         spacing: 14px;
         Rectangle {
             height: 46px;
-            border-radius: Theme.radius-sm;
-            background: search-touch.has-hover ? Theme.surface-2 : Theme.surface;
+            border-radius: Theme.radius-control;
+            background: search-touch.has-hover ? Theme.raise2 : Theme.raise;
             HorizontalLayout {
                 padding-left: root.rail ? 0px : 14px;
                 padding-right: root.rail ? 0px : 12px;
@@ -143,19 +143,19 @@ export component Sidebar inherits Rectangle {
                 alignment: root.rail ? center : start;
                 VerticalLayout {
                     alignment: center;
-                    VectorIcon { icon-size: 19px; commands: root.search-icon; tint: Theme.muted; }
+                    VectorIcon { icon-size: 19px; commands: root.search-icon; tint: Theme.mute; }
                 }
                 if !root.rail: Text {
                     text: "Find a setting";
-                    color: Theme.muted;
-                    font-size: Theme.text;
+                    color: Theme.mute;
+                    font-size: Theme.text-clock;
                     vertical-alignment: center;
                 }
             }
             accessible-role: button;
             accessible-label: "Find a setting";
             accessible-action-default => { root.search-requested(); }
-            FocusTarget { radius: Theme.radius-sm; activate => { root.search-requested(); } }
+            FocusTarget { radius: Theme.radius-control; activate => { root.search-requested(); } }
             search-touch := TouchArea { mouse-cursor: pointer; clicked => { root.search-requested(); } }
         }
         flick := Flickable {
@@ -165,9 +165,9 @@ export component Sidebar inherits Rectangle {
                 property <length> step: root.rail ? 58px : 56px;
                 y: root.position * step;
                 height: step - 2px;
-                border-radius: Theme.radius-sm;
-                background: Theme.accent-soft;
-                animate y { duration: Theme.move; easing: ease-out-back; }
+                border-radius: Theme.radius-control;
+                background: Theme.accent.with-alpha(18%);
+                animate y { duration: Theme.motion; easing: ease-out-back; }
             }
             list := VerticalLayout {
                 alignment: start;
@@ -186,8 +186,8 @@ export component Sidebar inherits Rectangle {
             Text {
                 horizontal-stretch: 1;
                 text: "Advanced settings";
-                color: Theme.muted;
-                font-size: Theme.text-small;
+                color: Theme.mute;
+                font-size: Theme.text-body;
                 vertical-alignment: center;
             }
             VerticalLayout {
@@ -209,18 +209,18 @@ export component Sidebar inherits Rectangle {
                     width: 36px;
                     height: 36px;
                     border-radius: 18px;
-                    background: Theme.accent-soft;
+                    background: Theme.accent.with-alpha(18%);
                     Text {
                         text: root.account-initial;
                         color: Theme.accent;
-                        font-size: Theme.text;
+                        font-size: Theme.text-clock;
                     }
                 }
             }
             VerticalLayout {
                 alignment: center;
-                Text { text: root.account-name; color: Theme.fg; font-size: Theme.text-small; }
-                Text { text: root.account-host; color: Theme.muted; font-size: Theme.text-tiny; }
+                Text { text: root.account-name; color: Theme.fg; font-size: Theme.text-body; }
+                Text { text: root.account-host; color: Theme.mute; font-size: Theme.text-label; }
             }
         }
     }
@@ -236,16 +236,16 @@ export component Tabs inherits HorizontalLayout {
     for item in root.items: Rectangle {
             property <bool> on: item.id == root.current;
             height: 38px;
-            border-radius: Theme.radius-sm;
-            background: on ? Theme.accent : (tab-touch.has-hover ? Theme.surface-2 : Theme.surface);
-            animate background { duration: Theme.quick; }
+            border-radius: Theme.radius-control;
+            background: on ? Theme.accent : (tab-touch.has-hover ? Theme.raise2 : Theme.raise);
+            animate background { duration: Theme.fade; }
             HorizontalLayout {
                 padding-left: 17px;
                 padding-right: 17px;
                 Text {
                     text: item.label;
-                    color: on ? Theme.on-accent : Theme.fg;
-                    font-size: Theme.text-small;
+                    color: on ? Theme.on : Theme.fg;
+                    font-size: Theme.text-body;
                     vertical-alignment: center;
                 }
             }
@@ -253,7 +253,7 @@ export component Tabs inherits HorizontalLayout {
             accessible-label: item.label;
             accessible-item-selected: on;
             accessible-action-default => { root.opened(item.id); }
-            FocusTarget { radius: Theme.radius-sm; activate => { root.opened(item.id); } }
+            FocusTarget { radius: Theme.radius-control; activate => { root.opened(item.id); } }
             tab-touch := TouchArea { mouse-cursor: pointer; clicked => { root.opened(item.id); } }
     }
 }

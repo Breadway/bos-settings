@@ -1641,36 +1641,27 @@ fn apply_palette(window: &AppWindow) {
     let Some(palette) = theme::load() else { return };
     let theme = window.global::<Theme>();
     theme.set_bg(theme::solid(palette.bg));
-    theme.set_surface(theme::solid(palette.surface));
-    theme.set_surface_2_soft(theme::solid(theme::mix(palette.bg, palette.accent, 0.11)));
     // Mixed the way the shell mixes its panels, so the two match.
-    theme.set_surface(theme::solid(theme::mix(palette.bg, palette.accent, 0.07)));
-    theme.set_surface_2(theme::solid(theme::mix(palette.bg, palette.accent, 0.16)));
-    theme.set_bg_2(theme::solid(theme::mix(palette.bg, palette.accent, 0.03)));
-    if prefs::load().reduce_motion {
-        theme.set_quick(0);
-        theme.set_move(0);
-    }
-    theme.set_track(theme::with_alpha(palette.fg, 0.14));
-    theme.set_hover(theme::with_alpha(palette.fg, 0.05));
+    theme.set_raise(theme::solid(theme::mix(palette.bg, palette.accent, 0.07)));
+    theme.set_raise2(theme::solid(theme::mix(palette.bg, palette.accent, 0.16)));
+    let reduce = prefs::load().reduce_motion;
+    theme.set_reduced_motion(reduce);
+    theme.set_motion(if reduce { 0 } else { 250 });
+    theme.set_fade(if reduce { 0 } else { 125 });
+    theme.set_button_hover(theme::with_alpha(palette.fg, 0.05));
     theme.set_fg(theme::solid(palette.fg));
-    theme.set_muted(theme::with_alpha(palette.fg, 0.66));
-    theme.set_faint(theme::with_alpha(palette.fg, 0.5));
+    theme.set_mute(theme::with_alpha(palette.fg, 0.66));
     theme.set_accent(theme::solid(palette.accent));
-    theme.set_on_accent(theme::solid(palette.on_accent));
+    theme.set_on(theme::solid(palette.on_accent));
     // Red always means danger, and amber care, so they do not follow the
     // wallpaper. They only get darker on a light one.
     theme.set_red(theme::solid(palette.red));
     theme.set_amber(theme::solid(palette.amber));
-    theme.set_avatar(theme::avatar_image(palette.accent));
-    theme.set_line(theme::with_alpha(palette.fg, 0.08));
-    // app.css: color-mix(in oklab, accent 18%, transparent). Keep it
-    // translucent so it picks up each surface it sits on (page, sidebar,
-    // cards) the way the old app does.
-    theme.set_accent_soft(theme::with_alpha(palette.accent, 0.18));
-    theme.set_accent_line(theme::with_alpha(palette.accent, 0.55));
+    window.global::<Brand>().set_avatar(theme::avatar_image(palette.accent));
+    theme.set_line_rest(theme::with_alpha(palette.fg, 0.08));
+    theme.set_line_hover(theme::with_alpha(palette.accent, 0.55));
     if font_installed("Varela Round") {
-        theme.set_body("Varela Round".into());
+        theme.set_font("Varela Round".into());
     }
 }
 
