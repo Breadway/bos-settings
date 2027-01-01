@@ -3,7 +3,7 @@
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
@@ -49,20 +49,25 @@ fn answer(line: &str) -> Result<Value, String> {
     }
 }
 
-/// Calls `changed` whenever Knead's look changes, until Knead goes away.
+/// Calls `changed` whenever Knead's look or themes change, until Knead goes away.
 pub fn follow_look(changed: impl Fn() + Send + 'static) {
-    if !is_knead() {
-        return;
-    }
+    let Some(path) = socket() else { return };
+    follow_at(&path, changed);
+}
+
+fn follow_at(path: &std::path::Path, changed: impl Fn() + Send + 'static) {
+    let path = path.to_path_buf();
     std::thread::spawn(move || {
-        let Ok(mut stream) = connect() else { return };
+        let Ok(mut stream) = UnixStream::connect(path) else {
+            return;
+        };
         if writeln!(stream, "{}", json!({ "request": "subscribe" })).is_err() {
             return;
         }
         for line in BufReader::new(stream).lines() {
             let Ok(line) = line else { return };
             let event: Value = serde_json::from_str(&line).unwrap_or_default();
-            if event["event"] == "settings" {
+            if matches!(event["event"].as_str(), Some("settings" | "themes")) {
                 changed();
             }
         }
@@ -87,25 +92,44 @@ pub fn save_preferences(prefs: &crate::prefs::Preferences) -> Result<(), String>
     Ok(())
 }
 
-fn look_file() -> PathBuf {
+pub fn knead_dir() -> PathBuf {
     std::env::var_os("KNEAD_LUA_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| crate::config::config_dir().join("knead"))
-        .join("look.json")
+}
+
+fn look_file() -> PathBuf {
+    knead_dir().join("look.json")
 }
 
 /// Change Knead's own look file, which wins over `settings.json`. With
 /// `only_known`, settings that are not in it already are left out.
 pub fn save_look(values: &Map<String, Value>, only_known: bool) -> Result<(), String> {
-    let path = look_file();
-    let text = std::fs::read_to_string(&path).unwrap_or_else(|_| "{}".into());
+    save_look_at(&look_file(), values, only_known)
+}
+
+fn save_look_at(
+    path: &std::path::Path,
+    values: &Map<String, Value>,
+    only_known: bool,
+) -> Result<(), String> {
+    let text = std::fs::read_to_string(path).unwrap_or_else(|_| "{}".into());
     let mut all: Map<String, Value> =
         serde_json::from_str(&text).map_err(|error| format!("{}: {error}", path.display()))?;
     if !merge(&mut all, values, only_known) {
         return Ok(());
     }
     let text = serde_json::to_string_pretty(&all).map_err(|error| error.to_string())?;
-    crate::config::atomic_write(&path, &text).map_err(|error| error.to_string())
+    crate::config::atomic_write(path, &text).map_err(|error| error.to_string())
+}
+
+/// Choose a Knead theme in `look.json`, keeping every other key. An empty
+/// name means no theme.
+/// Write the chosen theme into a Knead config directory's look file.
+pub fn set_theme_in(dir: &Path, name: &str) -> Result<(), String> {
+    let mut values = Map::new();
+    values.insert("theme".into(), Value::String(name.into()));
+    save_look_at(&dir.join("look.json"), &values, false)
 }
 
 /// Returns false if nothing changed.
@@ -149,5 +173,58 @@ mod tests {
         assert!(!merge(&mut all, &new, true));
         assert!(merge(&mut all, &new, false));
         assert_eq!(all["gaps_in"], 4);
+    }
+
+    #[test]
+    fn choosing_a_theme_keeps_the_rest_of_the_look_file() {
+        let dir = std::env::temp_dir().join(format!("bset-208-look-{}", std::process::id()));
+        let path = dir.join("look.json");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            &path,
+            r##"{"theme":"old","gaps_in":6,"parts":{"bar":"/tmp/b.json"}}"##,
+        )
+        .unwrap();
+        let mut values = Map::new();
+        values.insert("theme".into(), json!("new"));
+        save_look_at(&path, &values, false).unwrap();
+        let after: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(after["theme"], "new");
+        assert_eq!(after["gaps_in"], 6);
+        assert_eq!(after["parts"]["bar"], "/tmp/b.json");
+        values.insert("theme".into(), json!(""));
+        save_look_at(&path, &values, false).unwrap();
+        let after: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(after["theme"], "");
+        assert_eq!(after["gaps_in"], 6);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn follow_look_reacts_to_settings_and_theme_events() {
+        use std::io::BufRead;
+        let dir = std::env::temp_dir().join(format!("bset-208-follow-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("knead.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        let (seen, changes) = std::sync::mpsc::channel();
+        follow_at(&path, move || {
+            let _ = seen.send(());
+        });
+        let (mut server, _) = listener.accept().unwrap();
+        let mut request = String::new();
+        std::io::BufReader::new(server.try_clone().unwrap())
+            .read_line(&mut request)
+            .unwrap();
+        assert_eq!(request.trim(), r#"{"request":"subscribe"}"#);
+        use std::io::Write;
+        writeln!(server, r#"{{"event":"unrelated"}}"#).unwrap();
+        writeln!(server, r#"{{"event":"themes"}}"#).unwrap();
+        writeln!(server, r#"{{"event":"settings"}}"#).unwrap();
+        server.flush().unwrap();
+        changes.recv_timeout(Duration::from_secs(2)).unwrap();
+        changes.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(changes.recv_timeout(Duration::from_millis(100)).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

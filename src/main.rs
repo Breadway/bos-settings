@@ -22,6 +22,7 @@ mod extra_icons;
 mod firewall;
 mod icons;
 mod ime;
+mod knead_theme;
 mod lock;
 mod network;
 mod nightlight;
@@ -579,8 +580,15 @@ fn main() -> anyhow::Result<()> {
         desktop::follow_look(move || {
             repaint();
             let appearance = data::load_appearance();
+            let refresh_weak = look_weak.clone();
             let _ = look_weak.upgrade_in_event_loop(move |window| {
                 apply_appearance(&window, &appearance);
+            });
+            std::thread::spawn(move || {
+                let listing = knead_theme::load();
+                let _ = refresh_weak.upgrade_in_event_loop(move |window| {
+                    apply_knead_cards(&window, &listing);
+                });
             });
         });
         theme::watch_changes(recolour);
@@ -1741,8 +1749,82 @@ fn apply_theme_cards(window: &AppWindow, themes: &[data::shell_preview::ThemeInf
     window.set_themes(slint::ModelRc::new(slint::VecModel::from(cards)));
 }
 
+fn slint_colour(rgba: [u8; 4]) -> slint::Color {
+    slint::Color::from_argb_u8(rgba[3], rgba[0], rgba[1], rgba[2])
+}
+
+fn apply_knead_cards(window: &AppWindow, listing: &knead_theme::Listing) {
+    let mut images: std::collections::HashMap<String, slint::Image> =
+        std::collections::HashMap::new();
+    let cards: Vec<KneadThemeCard> = listing
+        .themes
+        .iter()
+        .map(|theme| {
+            let sketches: Vec<KneadSketch> = theme
+                .sketches
+                .iter()
+                .map(|sketch| {
+                    let wallpaper = if sketch.wallpaper.is_empty() {
+                        slint::Image::default()
+                    } else {
+                        images
+                            .entry(sketch.wallpaper.clone())
+                            .or_insert_with(|| {
+                                load_image(&sketch.wallpaper, 360, 220)
+                                    .map(image_from_rgba)
+                                    .unwrap_or_default()
+                            })
+                            .clone()
+                    };
+                    KneadSketch {
+                        caption: sketch.caption.clone().into(),
+                        has_wallpaper: wallpaper.size().width > 0,
+                        wallpaper,
+                        backdrop: slint_colour(sketch.backdrop),
+                        panel: slint_colour(sketch.panel),
+                        text: slint_colour(sketch.text),
+                        active_border: slint_colour(sketch.active_border),
+                        inactive_border: slint_colour(sketch.inactive_border),
+                        raise: slint_colour(sketch.raise),
+                        raise2: slint_colour(sketch.raise2),
+                        on_accent: slint_colour(sketch.on_accent),
+                        line: slint_colour(sketch.line),
+                        shadow: slint_colour(sketch.shadow),
+                        rounding: sketch.rounding,
+                        panel_radius: sketch.panel_radius,
+                        bar_radius: sketch.bar_radius,
+                        card_radius: sketch.card_radius,
+                        gaps_in: sketch.gaps_in,
+                        gaps_out: sketch.gaps_out,
+                        border_size: sketch.border_size,
+                        shadow_enabled: sketch.shadow_enabled,
+                        bar_position: sketch.bar_position.clone().into(),
+                        bar_height: sketch.bar_height,
+                        bar_width: sketch.bar_width,
+                        font: sketch.font.clone().into(),
+                        font_size: sketch.font_size,
+                    }
+                })
+                .collect();
+            KneadThemeCard {
+                id: theme.id.clone().into(),
+                name: theme.name.clone().into(),
+                error: theme.error.clone().unwrap_or_default().into(),
+                chosen: theme.chosen,
+                sketches: slint::ModelRc::new(slint::VecModel::from(sketches)),
+            }
+        })
+        .collect();
+    window.set_knead_themes(slint::ModelRc::new(slint::VecModel::from(cards)));
+    window.set_knead_theme_error(listing.error.clone().unwrap_or_default().into());
+    if let Some(chosen) = &listing.chosen {
+        window.set_active_theme(chosen.clone().into());
+    }
+}
+
 fn apply_extra(window: &AppWindow, extra: &data::Extra) {
     apply_theme_cards(window, &extra.themes);
+    apply_knead_cards(window, &extra.knead);
     window.set_active_theme(extra.active_theme.clone().into());
     window.set_wallpaper_name(extra.wallpaper_name.clone().into());
     window.set_wallpaper_path(extra.wallpaper.clone().unwrap_or_default().into());

@@ -1597,6 +1597,7 @@ pub struct LibItem {
 
 pub struct Extra {
     pub themes: Vec<shell_preview::ThemeInfo>,
+    pub knead: crate::knead_theme::Listing,
     pub active_theme: String,
     pub wallpaper: Option<String>,
     pub wallpaper_name: String,
@@ -1635,12 +1636,22 @@ fn shell_toml() -> PathBuf {
 }
 
 pub fn load_extra() -> Extra {
+    let knead = if crate::desktop::is_knead() {
+        crate::knead_theme::load()
+    } else {
+        crate::knead_theme::Listing::default()
+    };
     let themes = shell_preview::list();
-    let active_theme = active_theme();
+    let active_theme = if crate::desktop::is_knead() {
+        knead.chosen.clone().unwrap_or_default()
+    } else {
+        active_theme()
+    };
     let (wallpaper, wallpaper_name) = current_wallpaper();
     let library_dir = home_dir().join("Pictures/Backgrounds");
     Extra {
         themes,
+        knead,
         active_theme,
         wallpaper,
         wallpaper_name,
@@ -1707,7 +1718,20 @@ fn active_theme() -> String {
         .unwrap_or_else(|| "liquid-motion".into())
 }
 
+pub fn set_knead_theme(dir: &Path, id: &str) -> Result<(), String> {
+    if !id.is_empty() {
+        let file = dir.join("themes").join(format!("{id}.json"));
+        if !file.is_file() {
+            return Err(format!("no Knead theme named '{id}'"));
+        }
+    }
+    crate::desktop::set_theme_in(dir, id)
+}
+
 pub fn set_theme(id: &str) -> Result<(), String> {
+    if crate::desktop::is_knead() {
+        return set_knead_theme(&crate::desktop::knead_dir(), id);
+    }
     if !bread_theme::shell::list()
         .iter()
         .any(|theme| theme.id == id)
@@ -2139,4 +2163,35 @@ pub fn copy_to_clipboard(text: &str) -> Result<(), String> {
     }
     child.wait().map_err(|e| e.to_string())?;
     Ok(())
+}
+
+#[cfg(test)]
+mod knead_theme_choice_tests {
+    use super::*;
+
+    #[test]
+    fn choosing_a_knead_theme_keeps_the_look_file_and_allows_none() {
+        let dir = std::env::temp_dir().join(format!("bset-208-choice-{}", std::process::id()));
+        let themes = dir.join("themes");
+        std::fs::create_dir_all(&themes).unwrap();
+        std::fs::write(themes.join("aurora.json"), "{}").unwrap();
+        std::fs::write(
+            dir.join("look.json"),
+            r#"{"theme":"old","gaps_in":6,"parts":{"bar":"/tmp/b.json"}}"#,
+        )
+        .unwrap();
+        set_knead_theme(&dir, "aurora").unwrap();
+        let after: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("look.json")).unwrap()).unwrap();
+        assert_eq!(after["theme"], "aurora");
+        assert_eq!(after["gaps_in"], 6);
+        assert_eq!(after["parts"]["bar"], "/tmp/b.json");
+        assert!(set_knead_theme(&dir, "missing").is_err());
+        set_knead_theme(&dir, "").unwrap();
+        let after: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("look.json")).unwrap()).unwrap();
+        assert_eq!(after["theme"], "");
+        assert_eq!(after["gaps_in"], 6);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
