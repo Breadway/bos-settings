@@ -86,6 +86,18 @@ export component AppWindow inherits Window {
     in-out property <float> shadow-range;
     in-out property <bool> resize-on-border;
     in-out property <int> layout-index;
+    in-out property <int> bar-position-index;
+    in-out property <bool> bar-workspaces;
+    in-out property <bool> bar-search;
+    in-out property <bool> bar-media;
+    in-out property <bool> bar-clock;
+    in-out property <bool> bar-automations;
+    in-out property <bool> bar-system;
+    in-out property <bool> bar-bluetooth;
+    in-out property <bool> bar-wifi;
+    in-out property <bool> bar-battery;
+    in-out property <bool> bar-control;
+    in-out property <bool> bar-widgets;
     in-out property <string> appearance-status;
     in property <[ThemeCard]> themes;
     in-out property <string> active-theme;
@@ -163,6 +175,8 @@ export component AppWindow inherits Window {
     callback text-changed();
     callback monitor-selected(string);
     callback same-all-changed(bool);
+    callback bar-position-changed(int);
+    callback bar-item-changed(string, bool);
     callback copy-info();
     callback run-checks();
 
@@ -370,6 +384,18 @@ export component AppWindow inherits Window {
                                 shadow-range <=> shadow-range;
                                 resize-on-border <=> resize-on-border;
                                 layout-index <=> layout-index;
+                                bar-position-index <=> root.bar-position-index;
+                                bar-workspaces <=> root.bar-workspaces;
+                                bar-search <=> root.bar-search;
+                                bar-media <=> root.bar-media;
+                                bar-clock <=> root.bar-clock;
+                                bar-automations <=> root.bar-automations;
+                                bar-system <=> root.bar-system;
+                                bar-bluetooth <=> root.bar-bluetooth;
+                                bar-wifi <=> root.bar-wifi;
+                                bar-battery <=> root.bar-battery;
+                                bar-control <=> root.bar-control;
+                                bar-widgets <=> root.bar-widgets;
                                 status <=> appearance-status;
                                 themes: root.themes;
                                 active-theme <=> root.active-theme;
@@ -391,6 +417,8 @@ export component AppWindow inherits Window {
                                 text-changed => { root.text-changed(); }
                                 monitor-selected(name) => { root.monitor-selected(name); }
                                 same-all-changed(value) => { root.same-all-changed(value); }
+                                bar-position-changed(index) => { root.bar-position-changed(index); }
+                                bar-item-changed(id, shown) => { root.bar-item-changed(id, shown); }
                             }
                             if root.shown-page == "about": AboutPage {
                                 os: root.about-os;
