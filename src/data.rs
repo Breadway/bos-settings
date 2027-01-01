@@ -1636,13 +1636,14 @@ fn shell_toml() -> PathBuf {
 }
 
 pub fn load_extra() -> Extra {
-    let knead = if crate::desktop::is_knead() {
+    let knead_running = crate::desktop::is_knead();
+    let knead = if knead_running {
         crate::knead_theme::load()
     } else {
         crate::knead_theme::Listing::default()
     };
-    let themes = shell_preview::list();
-    let active_theme = if crate::desktop::is_knead() {
+    let themes = shell_themes_for(knead_running);
+    let active_theme = if knead_running {
         knead.chosen.clone().unwrap_or_default()
     } else {
         active_theme()
@@ -1661,6 +1662,16 @@ pub fn load_extra() -> Extra {
         font: text_prefs().1,
         monitors: live_monitors(),
         wallpapers: wallpapers_by_output(),
+    }
+}
+
+/// The old bread-theme picker list is for Hyprland only. Knead has its own
+/// schema and its own themes, so pre-Knead themes must not reach its page.
+fn shell_themes_for(knead_running: bool) -> Vec<shell_preview::ThemeInfo> {
+    if knead_running {
+        Vec::new()
+    } else {
+        shell_preview::list()
     }
 }
 
@@ -2193,5 +2204,10 @@ mod knead_theme_choice_tests {
         assert_eq!(after["theme"], "");
         assert_eq!(after["gaps_in"], 6);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pre_knead_shell_themes_are_not_loaded_for_knead() {
+        assert!(super::shell_themes_for(true).is_empty());
     }
 }

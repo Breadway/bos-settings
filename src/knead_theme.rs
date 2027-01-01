@@ -81,6 +81,7 @@ pub fn load() -> Listing {
             crate::desktop::ask(&request)
         },
         |name| theme_sides_in(&dir, name),
+        |name| theme_is_compatible(&dir, name),
     )
 }
 
@@ -88,6 +89,7 @@ fn build(
     reply: &Value,
     mut values: impl FnMut(&str, Option<&str>) -> Result<Value, String>,
     sides: impl Fn(&str) -> (bool, bool),
+    compatible: impl Fn(&str) -> bool,
 ) -> Listing {
     let Some(themes) = reply.get("themes").and_then(Value::as_array) else {
         return Listing {
@@ -124,6 +126,9 @@ fn build(
         let Some(name) = entry.get("name").and_then(Value::as_str) else {
             continue;
         };
+        if !compatible(name) {
+            continue;
+        }
         let wrong = entry
             .get("wrong")
             .and_then(Value::as_str)
@@ -321,6 +326,61 @@ fn sides_of(dir: &Path, name: &str, seen: &mut HashSet<String>) -> (bool, bool) 
     (light, dark)
 }
 
+/// Roots that only pre-Knead (bread-theme) theme files have. Knead settings
+/// use flat names such as `panel_colour`, with `extends`, `parts`, `sounds`,
+/// `glyphs`, `light` and `dark` as its own containers.
+const PRE_KNEAD_ROOTS: &[&str] = &[
+    "compositor",
+    "id",
+    "launcher",
+    "modules",
+    "name",
+    "notifications",
+    "osd",
+    "surfaces",
+    "tokens",
+];
+
+/// Whether a named Knead theme is a Knead theme rather than a pre-Knead one.
+/// Old themes are TOML or carry the old schema; a broken Knead JSON theme is
+/// still a Knead theme, and its mistake is shown in place of its sketch.
+pub fn theme_is_compatible(dir: &Path, name: &str) -> bool {
+    let mut seen = HashSet::new();
+    compatible_in(dir, name, &mut seen)
+}
+
+fn compatible_in(dir: &Path, name: &str, seen: &mut HashSet<String>) -> bool {
+    if name.is_empty() || !seen.insert(name.to_string()) {
+        return true;
+    }
+    let Ok(text) = std::fs::read_to_string(dir.join(format!("{name}.json"))) else {
+        return true;
+    };
+    if !text.trim_start().starts_with('{') {
+        return false;
+    }
+    let Ok(value) = serde_json::from_str::<Value>(&text) else {
+        return true;
+    };
+    let Some(object) = value.as_object() else {
+        return false;
+    };
+    if object
+        .keys()
+        .any(|key| PRE_KNEAD_ROOTS.contains(&key.as_str()))
+    {
+        return false;
+    }
+    match object.get("extends") {
+        Some(Value::String(parent)) => compatible_in(dir, parent, seen),
+        Some(Value::Array(parents)) => parents
+            .iter()
+            .filter_map(Value::as_str)
+            .all(|parent| compatible_in(dir, parent, seen)),
+        _ => true,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -412,6 +472,7 @@ mod tests {
                 values(name, tone)
             },
             sides,
+            |_| true,
         );
         assert_eq!(listing.error, None);
         assert_eq!(listing.chosen.as_deref(), Some("midnight"));
@@ -461,6 +522,7 @@ mod tests {
                 }
             },
             |_| (true, true),
+            |_| true,
         );
         let card = listing
             .themes
@@ -481,6 +543,7 @@ mod tests {
             &json!({ "nope": true }),
             |_, _| Err("unused".into()),
             |_| (false, false),
+            |_| true,
         );
         assert_eq!(
             listing.error.as_deref(),
@@ -511,6 +574,67 @@ mod tests {
         assert_eq!(theme_sides_in(&dir, "only-dark"), (false, true));
         assert_eq!(theme_sides_in(&dir, "broken"), (false, false));
         assert_eq!(theme_sides_in(&dir, ""), (false, false));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pre_knead_themes_are_left_out_and_knead_mistakes_are_kept() {
+        let dir = std::env::temp_dir().join(format!("bset-208-compat-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("current.json"),
+            r#"{"panel_colour":"rgba(1e1e2eff)","light":{"panel_colour":"rgba(efe8dcff)"},"dark":{"panel_colour":"rgba(1e1e2eff)"}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("old-toml.json"),
+            "[tokens]\npanel_colour = \"#1e1e2e\"\n[id]\nname = \"old\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("old-schema.json"),
+            r#"{"id":"old","name":"Old","tokens":{"radius_card":14}}"#,
+        )
+        .unwrap();
+        std::fs::write(dir.join("child-of-old.json"), r#"{"extends":"old-schema"}"#).unwrap();
+        std::fs::write(dir.join("mistake.json"), "{\"panel_colour\": }").unwrap();
+        assert!(theme_is_compatible(&dir, "current"));
+        assert!(theme_is_compatible(&dir, "mistake"));
+        assert!(!theme_is_compatible(&dir, "old-toml"));
+        assert!(!theme_is_compatible(&dir, "old-schema"));
+        assert!(!theme_is_compatible(&dir, "child-of-old"));
+        let reply = json!({
+            "themes": [
+                { "name": "current", "wrong": null },
+                { "name": "old-toml", "wrong": "themes/old-toml.json: expected value" },
+                { "name": "old-schema", "wrong": "themes/old-schema.json: unknown id" },
+                { "name": "child-of-old", "wrong": null },
+                { "name": "mistake", "wrong": "themes/mistake.json: expected value" },
+            ],
+            "chosen": "current",
+        });
+        let mut asked = Vec::new();
+        let listing = build(
+            &reply,
+            |name, tone| {
+                asked.push(name.to_string());
+                values(name, tone)
+            },
+            |name| theme_sides_in(&dir, name),
+            |name| theme_is_compatible(&dir, name),
+        );
+        let ids: Vec<&str> = listing.themes.iter().map(|card| card.id.as_str()).collect();
+        assert_eq!(ids, vec!["", "current", "mistake"]);
+        assert_eq!(asked, vec!["", "current", "current"]);
+        assert!(!listing.themes[0].chosen);
+        assert!(listing.themes[1].chosen);
+        assert_eq!(listing.themes[1].sketches.len(), 2);
+        let mistake = &listing.themes[2];
+        assert_eq!(
+            mistake.error.as_deref(),
+            Some("themes/mistake.json: expected value")
+        );
+        assert!(mistake.sketches.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
