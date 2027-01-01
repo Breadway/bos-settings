@@ -569,15 +569,45 @@ fn valid_id(value: &str) -> bool {
     crate::util::valid_nm_id(value)
 }
 
+fn join_with_password(program: &std::path::Path, ssid: &str, password: &str) -> Result<(), String> {
+    use std::io::Write;
+
+    if password.contains(['\r', '\n', '\0']) || password.len() > 1024 {
+        return Err("Invalid Wi-Fi password".into());
+    }
+    // The add command reads one line. Close stdin before waiting, and never
+    // forward diagnostics from a process handling a secret to the UI.
+    let mut add = Command::new(program)
+        .args(["add", "--password-stdin", "--", ssid])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    let sent = writeln!(add.stdin.take().unwrap(), "{password}");
+    let status = add.wait().map_err(|e| e.to_string())?;
+    if sent.is_err() || !status.success() {
+        return Err("Could not save the Wi-Fi password".into());
+    }
+    let join = Command::new(program)
+        .args(["join", "--", ssid])
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !join.status.success() {
+        return Err("Could not join. Check the Wi-Fi password and try again.".into());
+    }
+    Ok(())
+}
+
 pub fn connect(ssid: &str, password: Option<&str>) -> Result<(), String> {
     if !valid_id(ssid) {
         return Err(format!("invalid network name '{ssid}'"));
     }
-    let known = saved_names().contains(ssid);
-    let mut command = Command::new("nmcli");
     if let Some(password) = password.filter(|value| !value.is_empty()) {
-        command.args(["dev", "wifi", "connect", ssid, "password", password]);
-    } else if known {
+        return join_with_password(std::path::Path::new("breadcrumbs"), ssid, password);
+    }
+    let mut command = Command::new("nmcli");
+    if saved_names().contains(ssid) {
         command.args(["connection", "up", "id", ssid]);
     } else {
         command.args(["dev", "wifi", "connect", ssid]);
@@ -1344,6 +1374,33 @@ mod tests {
         let advanced = parse_advanced(text);
         assert_eq!(advanced.dns, "1.1.1.1");
         assert_eq!(advanced.connect_wait, 12);
+    }
+
+    #[test]
+    fn password_only_reaches_add_stdin() {
+        use std::os::unix::fs::PermissionsExt;
+        let (dir, _) = temp_networks("argv");
+        let fake = dir.join("breadcrumbs");
+        std::fs::write(
+            &fake,
+            r#"#!/bin/sh
+printf '%s\n' "$@" >> "$0.args"
+if [ "$1" = add ]; then cat > "$0.input"; else exit 1; fi
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let err = join_with_password(&fake, "Test AP", "test $ecret").unwrap_err();
+        assert!(err.contains("password"));
+        assert_eq!(
+            std::fs::read_to_string(fake.with_extension("args")).unwrap(),
+            "add\n--password-stdin\n--\nTest AP\njoin\n--\nTest AP\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(fake.with_extension("input")).unwrap(),
+            "test $ecret\n"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// One directory per test: these run in parallel, and sharing a file let
