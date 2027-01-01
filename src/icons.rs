@@ -2,6 +2,10 @@
 //! 24x24 viewbox, for a 2px round stroke (see VectorIcon in theme.slint).
 //! Do not edit by hand.
 
+pub fn name(value: &str) -> &str {
+    value
+}
+
 pub fn commands(name: &str) -> &'static str {
     match name {
         "home" => HOME,

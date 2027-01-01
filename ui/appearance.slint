@@ -1,4 +1,4 @@
-import { Theme, PageTitle, Lede, GroupBox, SettingRow, Toggle, AccentSlider, ValueText, PillButton } from "theme.slint";
+import { Theme, PageTitle, Lede, GroupBox, SettingRow, Switch, AccentSlider, ValueText, PillButton } from "theme.slint";
 import { ChoiceControl } from "spec.slint";
 
 export struct ThemePreviewTokens {
@@ -422,7 +422,7 @@ component ThemePreview inherits Rectangle {
         background: root.tokens.panel-bg.with-alpha(root.tokens.panel-alpha);
         drop-shadow-offset-y: 3px;
         drop-shadow-blur: 8px;
-        drop-shadow-color: #0004;
+        drop-shadow-color: Theme.shade;
 
         Rectangle {
             x: root.tokens.row-inset + 1px;
@@ -580,7 +580,7 @@ export component AppearancePage inherits VerticalLayout {
         if root.monitors.length > 1: SettingRow {
             label: "Use the same wallpaper on every monitor";
             first: true;
-            Toggle { checked <=> same-on-all; toggled(value) => { root.same-all-changed(value); } }
+            Switch { on <=> same-on-all; toggled(value) => { root.same-all-changed(value); } }
         }
         if root.monitors.length > 1 && !root.same-on-all: HorizontalLayout {
             spacing: 6px;
@@ -623,14 +623,14 @@ export component AppearancePage inherits VerticalLayout {
                 width: caption.width + 16px;
                 height: 24px;
                 border-radius: 6px;
-                background: #00000066;
+                background: Theme.shade;
                 caption := Text {
                     x: 8px;
                     y: 0;
                     height: 100%;
                     text: root.wallpaper-name;
                     font-family: Theme.font;
-                    color: #ffffffcc;
+                    color: Theme.fg.with-alpha(80%);
                     font-size: Theme.text-body;
                     vertical-alignment: center;
                 }
@@ -876,37 +876,37 @@ export component AppearancePage inherits VerticalLayout {
             }
         }
         SettingRow { label: "Workspaces";
-            Toggle { checked <=> root.bar-workspaces; toggled(shown) => { root.bar-item-changed("workspaces", shown); } }
+            Switch { on <=> root.bar-workspaces; toggled(shown) => { root.bar-item-changed("workspaces", shown); } }
         }
         SettingRow { label: "Search";
-            Toggle { checked <=> root.bar-search; toggled(shown) => { root.bar-item-changed("search", shown); } }
+            Switch { on <=> root.bar-search; toggled(shown) => { root.bar-item-changed("search", shown); } }
         }
         SettingRow { label: "Media";
-            Toggle { checked <=> root.bar-media; toggled(shown) => { root.bar-item-changed("media", shown); } }
+            Switch { on <=> root.bar-media; toggled(shown) => { root.bar-item-changed("media", shown); } }
         }
         SettingRow { label: "Clock";
-            Toggle { checked <=> root.bar-clock; toggled(shown) => { root.bar-item-changed("clock", shown); } }
+            Switch { on <=> root.bar-clock; toggled(shown) => { root.bar-item-changed("clock", shown); } }
         }
         SettingRow { label: "Automations";
-            Toggle { checked <=> root.bar-automations; toggled(shown) => { root.bar-item-changed("automations", shown); } }
+            Switch { on <=> root.bar-automations; toggled(shown) => { root.bar-item-changed("automations", shown); } }
         }
         SettingRow { label: "System stats";
-            Toggle { checked <=> root.bar-system; toggled(shown) => { root.bar-item-changed("system", shown); } }
+            Switch { on <=> root.bar-system; toggled(shown) => { root.bar-item-changed("system", shown); } }
         }
         SettingRow { label: "Bluetooth";
-            Toggle { checked <=> root.bar-bluetooth; toggled(shown) => { root.bar-item-changed("bluetooth", shown); } }
+            Switch { on <=> root.bar-bluetooth; toggled(shown) => { root.bar-item-changed("bluetooth", shown); } }
         }
         SettingRow { label: "Wi-Fi";
-            Toggle { checked <=> root.bar-wifi; toggled(shown) => { root.bar-item-changed("wifi", shown); } }
+            Switch { on <=> root.bar-wifi; toggled(shown) => { root.bar-item-changed("wifi", shown); } }
         }
         SettingRow { label: "Battery";
-            Toggle { checked <=> root.bar-battery; toggled(shown) => { root.bar-item-changed("battery", shown); } }
+            Switch { on <=> root.bar-battery; toggled(shown) => { root.bar-item-changed("battery", shown); } }
         }
         SettingRow { label: "Control panel";
-            Toggle { checked <=> root.bar-control; toggled(shown) => { root.bar-item-changed("control", shown); } }
+            Switch { on <=> root.bar-control; toggled(shown) => { root.bar-item-changed("control", shown); } }
         }
         SettingRow { label: "Breadd's widgets";
-            Toggle { checked <=> root.bar-widgets; toggled(shown) => { root.bar-item-changed("widgets", shown); } }
+            Switch { on <=> root.bar-widgets; toggled(shown) => { root.bar-item-changed("widgets", shown); } }
         }
         Rectangle { height: 14px; }
     }
@@ -1023,7 +1023,7 @@ export component AppearancePage inherits VerticalLayout {
             }
         }
         if !root.knead: SettingRow { label: "Resize by dragging the border";
-            Toggle { checked <=> resize-on-border; toggled(_) => { root.changed(); } }
+            Switch { on <=> resize-on-border; toggled(_) => { root.changed(); } }
         }
     }
 
@@ -1036,7 +1036,7 @@ export component AppearancePage inherits VerticalLayout {
             ValueText { text: round(rounding); }
         }
         SettingRow { label: "Blur";
-            Toggle { checked <=> blur; toggled(_) => { root.changed(); } }
+            Switch { on <=> blur; toggled(_) => { root.changed(); } }
         }
         if blur: SettingRow { label: "Blur size";
             AccentSlider { minimum: 0; maximum: 20; value <=> blur-size; changed(_) => { root.changed(); } }
@@ -1047,7 +1047,7 @@ export component AppearancePage inherits VerticalLayout {
             ValueText { text: round(blur-passes); }
         }
         SettingRow { label: "Shadows";
-            Toggle { checked <=> shadows; toggled(_) => { root.changed(); } }
+            Switch { on <=> shadows; toggled(_) => { root.changed(); } }
         }
         if shadows: SettingRow { label: "Shadow size";
             AccentSlider { minimum: 0; maximum: 40; value <=> shadow-range; changed(_) => { root.changed(); } }
@@ -1072,7 +1072,7 @@ export component AppearancePage inherits VerticalLayout {
         }
         SettingRow { label: "Font";
             ChoiceControl {
-                options: ["Varela Round", "Inter", "Noto Sans"];
+                options: [Theme.font, "Inter", "Noto Sans"];
                 selected: root.font-index;
                 picked(i) => {
                     root.font-index = i;

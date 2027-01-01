@@ -82,7 +82,7 @@ component CheckRow inherits Rectangle {
         }
         Text {
             text: root.check.output;
-            font-family: "DejaVu Sans Mono";
+            font-family: Theme.mono;
             color: Theme.mute;
             font-size: Theme.text-label;
             wrap: word-wrap;
@@ -188,12 +188,12 @@ export component AboutPage inherits VerticalLayout {
                     // Disclosure triangle, as the old <summary> draws it.
                     if !root.details-open: VectorIcon {
                         icon-size: 17px;
-                        commands: "M9 6 L15 12 L9 18";
+                        name: "chevron-right";
                         tint: Theme.mute;
                     }
                     if root.details-open: VectorIcon {
                         icon-size: 17px;
-                        commands: "M6 9 L12 15 L18 9";
+                        name: "chevron-down";
                         tint: Theme.mute;
                     }
                 }

@@ -243,7 +243,9 @@ fn main() -> anyhow::Result<()> {
         });
         lock
     });
-    apply_palette(&window);
+    if let Some(all) = bread_ui::look::palette_path().and_then(|p| bread_ui::look::read_palette(&p)) {
+        apply_palette_from(&window, &all, false);
+    }
     apply_metrics(&window);
     window.set_search_icon(icons::SEARCH.into());
     set_nav(&window, 0);
@@ -597,19 +599,8 @@ fn main() -> anyhow::Result<()> {
         });
     }
 
-    // Theme file changes arrive from the inotify watcher thread in
-    // theme.rs (1s stamp poll only as its fallback), replacing the old
-    // per-second poll of this thread.
-    {
-        let theme_weak = window.as_weak();
-        let recolour = move || {
-            let _ = theme_weak.upgrade_in_event_loop(move |window| {
-                apply_palette(&window);
-                apply_theme_cards(&window, &data::shell_themes());
-            });
-        };
+    let _look = {
         let look_weak = window.as_weak();
-        let repaint = recolour.clone();
         let (knead_tx, knead_rx) = std::sync::mpsc::channel::<()>();
         if desktop::is_knead() {
             let worker_weak = window.as_weak();
@@ -624,7 +615,6 @@ fn main() -> anyhow::Result<()> {
             });
         }
         desktop::follow_look(move || {
-            repaint();
             let appearance = data::load_appearance();
             let bar = desktop::load_bar();
             let _ = look_weak.upgrade_in_event_loop(move |window| {
@@ -633,8 +623,24 @@ fn main() -> anyhow::Result<()> {
             });
             let _ = knead_tx.send(());
         });
-        theme::watch_changes(recolour);
-    }
+        let knead_weak = window.as_weak();
+        let wall_weak = window.as_weak();
+        bread_ui::follow!(
+            move |all| {
+                let w = knead_weak.clone();
+                let _ = w.upgrade_in_event_loop(move |w| {
+                    apply_palette_from(&w, &all, true);
+                    apply_theme_cards(&w, &data::shell_themes());
+                });
+            },
+            move |all| {
+                if let Some(w) = wall_weak.upgrade() {
+                    apply_palette_from(&w, &all, false);
+                    apply_theme_cards(&w, &data::shell_themes());
+                }
+            }
+        )
+    };
 
     let weak = window.as_weak();
     window.on_theme_selected(move |id| {
@@ -1637,32 +1643,21 @@ fn save_png(path: &str, frame: &slint::SharedPixelBuffer<slint::Rgba8Pixel>) -> 
     image.save(path).map_err(|error| error.to_string())
 }
 
-fn apply_palette(window: &AppWindow) {
-    let Some(palette) = theme::load() else { return };
+fn apply_palette_from(window: &AppWindow, all: &bread_ui::serde_json::Value, from_knead: bool) {
+    if from_knead {
+        bread_ui::apply_knead!(window.global::<Theme>(), all);
+    } else {
+        bread_ui::apply_wallpaper!(window.global::<Theme>(), all);
+    }
     let theme = window.global::<Theme>();
-    theme.set_bg(theme::solid(palette.bg));
-    // Mixed the way the shell mixes its panels, so the two match.
-    theme.set_raise(theme::solid(theme::mix(palette.bg, palette.accent, 0.07)));
-    theme.set_raise2(theme::solid(theme::mix(palette.bg, palette.accent, 0.16)));
     let reduce = prefs::load().reduce_motion;
     theme.set_reduced_motion(reduce);
     theme.set_motion(if reduce { 0 } else { 250 });
     theme.set_fade(if reduce { 0 } else { 125 });
-    theme.set_button_hover(theme::with_alpha(palette.fg, 0.05));
-    theme.set_fg(theme::solid(palette.fg));
-    theme.set_mute(theme::with_alpha(palette.fg, 0.66));
-    theme.set_accent(theme::solid(palette.accent));
-    theme.set_on(theme::solid(palette.on_accent));
-    // Red always means danger, and amber care, so they do not follow the
-    // wallpaper. They only get darker on a light one.
-    theme.set_red(theme::solid(palette.red));
-    theme.set_amber(theme::solid(palette.amber));
-    window.global::<Brand>().set_avatar(theme::avatar_image(palette.accent));
-    theme.set_line_rest(theme::with_alpha(palette.fg, 0.08));
-    theme.set_line_hover(theme::with_alpha(palette.accent, 0.55));
-    if font_installed("Varela Round") {
-        theme.set_font("Varela Round".into());
-    }
+    if font_installed("Varela Round") { theme.set_font("Varela Round".into()); }
+    let accent = theme.get_accent();
+    let rgba = theme::Rgba { r: accent.red(), g: accent.green(), b: accent.blue() };
+    window.global::<Brand>().set_avatar(theme::avatar_image(rgba));
 }
 
 /// Match app.css's responsive rules: a 64px rail and 32px page gutters under
@@ -2136,7 +2131,7 @@ fn apply_home_data(
             id: tile.id.into(),
             title: tile.title.clone().into(),
             detail: tile.detail.clone().into(),
-            icon: icons::commands(tile.glyph).into(),
+            icon: icons::name(tile.glyph).into(),
             on: tile.on,
             enabled: tile.enabled,
         })
@@ -2175,7 +2170,7 @@ fn summary_models(summaries: &[data::Summary]) -> Vec<HomeSummary> {
                 detail: detail.clone().into(),
                 label: "".into(),
                 fraction: 0.0,
-                icon: icons::commands("bluetooth").into(),
+                icon: icons::name("bluetooth").into(),
             },
             data::Summary::Storage { detail, fraction } => HomeSummary {
                 kind: "storage".into(),
@@ -2407,7 +2402,7 @@ fn nav_groups(update_count: usize) -> Vec<NavGroup> {
         }
         .into(),
         hint: (*hint).into(),
-        icon: icons::commands(icon).into(),
+        icon: icons::name(icon).into(),
         page: PAGES
             .iter()
             .find(|(_, _, group)| group == id)
@@ -2479,7 +2474,7 @@ fn home_tasks() -> Vec<HomeTask> {
     .map(|(label, hint, icon, page)| HomeTask {
         label: label.into(),
         hint: hint.into(),
-        icon: icons::commands(icon).into(),
+        icon: icons::name(icon).into(),
         page: page.into(),
     })
     .collect()

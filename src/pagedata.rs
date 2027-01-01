@@ -437,7 +437,7 @@ pub fn shell(id: &str) -> Page {
         // "Looking for networks…".
         "network" => {
             let mut h = hero("Checking…", "Looking at your connections.");
-            h.icon = crate::icons::commands("wifi-off").into();
+            h.icon = crate::icons::name("wifi-off").into();
             let mut group = group("Nearby networks · scanning…");
             group.rows = vec![row("hint", "Looking for networks…")];
             p.push(h).push(group)
@@ -446,7 +446,7 @@ pub fn shell(id: &str) -> Page {
         // is still null.
         "updates" => {
             let mut h = hero("Checking for updates…", "This takes a few seconds.");
-            h.icon = crate::icons::commands("download").into();
+            h.icon = crate::icons::name("download").into();
             p.push(h)
         }
         // Storage.svelte with no info yet.
@@ -676,7 +676,7 @@ fn sharing_with(state: &SharingState, ssh_confirm: bool) -> Page {
     nearby.push(Row {
         kind: "item".into(),
         id: "receive-files".into(),
-        icon: crate::icons::commands("share").into(),
+        icon: crate::icons::name("share").into(),
         label: "Receive files".into(),
         hint: if state.localsend_installed {
             "Phones and laptops on this network can send you files with LocalSend.".into()
@@ -698,7 +698,7 @@ fn sharing_with(state: &SharingState, ssh_confirm: bool) -> Page {
     });
     let mut phone = item(
         "phone-link",
-        crate::icons::commands("phone"),
+        crate::icons::name("phone"),
         "Phone link",
         "Notifications, clipboard and files with your phone, through KDE Connect.",
     );
@@ -731,7 +731,7 @@ fn sharing_with(state: &SharingState, ssh_confirm: bool) -> Page {
     }
     let mut firewall = item(
         "firewall",
-        crate::icons::commands("shield"),
+        crate::icons::name("shield"),
         "Firewall",
         "Choose what can connect in.",
     );
@@ -1875,7 +1875,7 @@ fn printers_from(entries: Vec<PrinterEntry>, state: Option<(&str, bool)>) -> Pag
     for printer in &entries {
         let mut row = item(
             &format!("printer:{}", printer.name),
-            crate::icons::commands("printer"),
+            crate::icons::name("printer"),
             &printer_display_name(&printer.name),
             &format!(
                 "{}{}",
@@ -1903,7 +1903,7 @@ fn printers_from(entries: Vec<PrinterEntry>, state: Option<(&str, bool)>) -> Pag
     p = p.push(block);
     let mut add = item(
         "find",
-        crate::icons::commands("search"),
+        crate::icons::name("search"),
         "Find a printer",
         "Looks on your network and USB, and installs drivers.",
     );
@@ -3492,7 +3492,7 @@ fn users_from(passwd: &str, group: &str, current: &str) -> Page {
     let mut add = row("user-add", "Add a person");
     add.id = "add-user".into();
     add.action = "Add a person".into();
-    add.icon = crate::icons::commands("plus").into();
+    add.icon = crate::icons::name("plus").into();
     rows.push(add);
     p = p.push(Block {
         kind: "usercard".into(),
@@ -3674,7 +3674,7 @@ fn startup_add(command: &str) -> Result<(), String> {
 }
 
 fn apply_startup_icon(row: &mut Row, icons: &crate::startup::IconResolver, command: &str) {
-    row.icon = crate::icons::commands(crate::startup::FALLBACK_GLYPH).into();
+    row.icon = crate::icons::name(crate::startup::FALLBACK_GLYPH).into();
     if let Some(path) = icons.resolve_command(command) {
         row.image_path = path.to_string_lossy().into_owned();
     }
@@ -3741,7 +3741,7 @@ fn build_startup(
         label: "Add an app".into(),
         value: "Add a command".into(),
         tag: "startup-add-command".into(),
-        icon: crate::icons::commands("plus").into(),
+        icon: crate::icons::name("plus").into(),
         no_separator: true,
         ..Row::default()
     });
@@ -4432,7 +4432,7 @@ fn sound_page(
                 id: format!("pick:{kind}:{}", device.name),
                 label: name,
                 hint: format!("{location}{}", if in_use { " · in use" } else { "" }),
-                icon: crate::icons::commands(icon).into(),
+                icon: crate::icons::name(icon).into(),
                 checked: in_use,
                 selected: cell,
                 ..Row::default()
@@ -4469,7 +4469,7 @@ fn sound_page(
             block.rows.push(Row {
                 kind: "volume".into(),
                 id: format!("vol:{kind}"),
-                icon: crate::icons::commands(icon).into(),
+                icon: crate::icons::name(icon).into(),
                 value: if current.mute {
                     "Muted".into()
                 } else {
@@ -5958,7 +5958,7 @@ fn bluetooth_page_from(
         State::ServiceOff => {
             let empty = Block {
                 kind: "empty".into(),
-                icon: crate::icons::commands("bt-off").into(),
+                icon: crate::icons::name("bt-off").into(),
                 title: "The Bluetooth service is off".into(),
                 hint: "This computer has Bluetooth, but the service that runs it isn't started. Starting it asks for your password.".into(),
                 action: "Start Bluetooth".into(),
@@ -5973,7 +5973,7 @@ fn bluetooth_page_from(
         State::NoAdapter => {
             let empty = Block {
                 kind: "empty".into(),
-                icon: crate::icons::commands("bt-off").into(),
+                icon: crate::icons::name("bt-off").into(),
                 title: "No Bluetooth adapter found".into(),
                 hint: "This computer doesn't have Bluetooth, or it is switched off in the firmware settings.".into(),
                 ..Block::default()
@@ -5985,7 +5985,7 @@ fn bluetooth_page_from(
                 "Bluetooth is off",
                 "Turn it on to use your headphones, controllers and other devices.",
             );
-            h.icon = crate::icons::commands("bt-off").into();
+            h.icon = crate::icons::name("bt-off").into();
             h.tag = "toggle".into();
             h.on = false;
             p = p.push(h);
@@ -5998,11 +5998,11 @@ fn bluetooth_page_from(
                 "Bluetooth is on",
                 &format!("{connected} connected · {} paired", devices.len()),
             );
-            h.icon = crate::icons::commands("bluetooth").into();
+            h.icon = crate::icons::name("bluetooth").into();
             h.tag = "toggle".into();
             h.on = true;
             h.action = "Add device".into();
-            h.action_icon = crate::icons::commands("plus").into();
+            h.action_icon = crate::icons::name("plus").into();
             h.primary = true;
             p = p.push(h);
             bluetooth_messages(&mut p, view);
@@ -6036,7 +6036,7 @@ fn bluetooth_page_from(
                         } else {
                             kind.word.into()
                         },
-                        icon: crate::icons::commands(kind.icon).into(),
+                        icon: crate::icons::name(kind.icon).into(),
                         action: if view.busy.as_deref() == Some(device.address.as_str()) {
                             "Pairing…".into()
                         } else {
@@ -6122,7 +6122,7 @@ fn bluetooth_page_from(
     if devices.is_empty() {
         p.push(Block {
             kind: "empty".into(),
-            icon: crate::icons::commands("bluetooth").into(),
+            icon: crate::icons::name("bluetooth").into(),
             title: "No devices yet".into(),
             hint: "Press Add device and put your device in pairing mode.".into(),
             ..Block::default()
@@ -6154,7 +6154,7 @@ fn bluetooth_page_from(
                 id: format!("bt:{}", device.address),
                 label: device.name.clone(),
                 hint,
-                icon: crate::icons::commands(kind.icon).into(),
+                icon: crate::icons::name(kind.icon).into(),
                 action: if view.busy.as_deref() == Some(device.address.as_str()) {
                     if device.connected {
                         "Disconnecting…".into()
@@ -6556,7 +6556,7 @@ fn network_page_from(data: NetworkData, view: NetworkView) -> Page {
         )
     };
     let mut h = hero(&hero_title, &hero_sub);
-    h.icon = crate::icons::commands(&hero_icon).into();
+    h.icon = crate::icons::name(&hero_icon).into();
     h.tag = "toggle".into();
     h.on = info.radio;
     p = p.push(h);
@@ -6580,10 +6580,10 @@ fn network_page_from(data: NetworkData, view: NetworkView) -> Page {
     let mut options: Vec<String> = visible.iter().map(|place| place.name.clone()).collect();
     let mut chip_icons: Vec<String> = visible
         .iter()
-        .map(|place| crate::icons::commands(place_icon(&place.name)).into())
+        .map(|place| crate::icons::name(place_icon(&place.name)).into())
         .collect();
     options.push("Add a place".into());
-    chip_icons.push(crate::icons::commands("plus").into());
+    chip_icons.push(crate::icons::name("plus").into());
     let selected = visible
         .iter()
         .position(|place| Some(place.name.as_str()) == data.current_place.as_deref())
@@ -6620,7 +6620,7 @@ fn network_page_from(data: NetworkData, view: NetworkView) -> Page {
         places_block.rows.push(Row {
             kind: "warnbox".into(),
             id: "places-tidy".into(),
-            icon: crate::icons::commands("info").into(),
+            icon: crate::icons::name("info").into(),
             label: format!(
                 "You also have empty {} {} left over from an older version.",
                 leftovers.join(", "),
@@ -6683,7 +6683,7 @@ fn network_page_from(data: NetworkData, view: NetworkView) -> Page {
                 ..Row::default()
             };
             if net.secured {
-                banner.icon = crate::icons::commands("lock").into();
+                banner.icon = crate::icons::name("lock").into();
             }
             nearby.rows.push(banner);
             if view.pending.as_deref() == Some(net.ssid.as_str()) {
@@ -6802,7 +6802,7 @@ fn network_page_from(data: NetworkData, view: NetworkView) -> Page {
             kind: "leftbutton".into(),
             id: "add-network".into(),
             action: "Add a network".into(),
-            icon: crate::icons::commands("plus").into(),
+            icon: crate::icons::name("plus").into(),
             ..Row::default()
         });
     }
@@ -6841,7 +6841,7 @@ fn network_page_from(data: NetworkData, view: NetworkView) -> Page {
                 vpn.rows.push(Row {
                     kind: "item".into(),
                     id: format!("vpn:{}", connection.name),
-                    icon: crate::icons::commands("shield-check").into(),
+                    icon: crate::icons::name("shield-check").into(),
                     label: connection.name.clone(),
                     hint,
                     tag: "toggle".into(),
@@ -6855,7 +6855,7 @@ fn network_page_from(data: NetworkData, view: NetworkView) -> Page {
         kind: "leftbutton".into(),
         id: "add-vpn".into(),
         action: "Add VPN".into(),
-        icon: crate::icons::commands("plus").into(),
+        icon: crate::icons::name("plus").into(),
         ..Row::default()
     });
     p = p.push(vpn);
@@ -7976,7 +7976,7 @@ fn lock_from(cfg: &LockConf, custom: bool, has_example: bool) -> Page {
         id: "lock-now".into(),
         label: "Lock now to preview".into(),
         action: "Lock now to preview".into(),
-        icon: crate::icons::commands("lock").into(),
+        icon: crate::icons::name("lock").into(),
         tag: "regular".into(),
         ..Row::default()
     }]);
@@ -8197,7 +8197,7 @@ fn privacy_bugs(mut p: Page) -> Page {
         // The old page shows a centred empty state above the group.
         let mut empty = Block {
             kind: "empty".into(),
-            icon: crate::icons::commands("bug").into(),
+            icon: crate::icons::name("bug").into(),
             title: "breadbug is not installed".into(),
             hint: "Update bread from Updates to get the bug reporter.".into(),
             ..Block::default()
@@ -8740,7 +8740,7 @@ fn updates_hero_block(
             ),
         )
     };
-    h.icon = crate::icons::commands(if total == 0 && failed {
+    h.icon = crate::icons::name(if total == 0 && failed {
         "alert"
     } else if total == 0 && firmware_count == 0 {
         "check"
@@ -10153,7 +10153,7 @@ fn file_backup_page_with(fixture: &BackupFixture) -> Page {
                 // Backup.svelte's longer copy): the full sentence overflowed
                 // this 190px FileField box in Slint.
                 placeholder: "Pick a folder…".into(),
-                icon: crate::icons::commands("folder").into(),
+                icon: crate::icons::name("folder").into(),
                 commit_on_blur: true,
                 ..Row::default()
             });
@@ -10278,7 +10278,7 @@ fn file_backup_page_with(fixture: &BackupFixture) -> Page {
                     id: "restic-target".into(),
                     label: "Put them in".into(),
                     value: target_display.clone(),
-                    icon: crate::icons::commands("folder").into(),
+                    icon: crate::icons::name("folder").into(),
                     commit_on_blur: true,
                     no_separator: true,
                     ..Row::default()
@@ -10935,7 +10935,7 @@ fn memory() -> Page {
     let mut add = row("leftbutton", "");
     add.id = "add-provider".into();
     add.action = "Add backend".into();
-    add.icon = crate::icons::commands("plus").into();
+    add.icon = crate::icons::name("plus").into();
     add.primary = true;
     backends.rows.push(add);
     p = p.push(backends);
@@ -15968,12 +15968,12 @@ mod startup_tests {
         assert_eq!(foot.value, "Add a command");
         assert_eq!(foot.id, "startup-add-app");
         assert_eq!(foot.tag, "startup-add-command");
-        assert_eq!(foot.icon, crate::icons::commands("plus"));
+        assert_eq!(foot.icon, crate::icons::name("plus"));
         assert!(foot.no_separator);
         assert_eq!(yours.rows[0].image_path, themed.to_string_lossy());
         assert_eq!(
             yours.rows[0].icon,
-            crate::icons::commands(crate::startup::FALLBACK_GLYPH)
+            crate::icons::name(crate::startup::FALLBACK_GLYPH)
         );
         assert_eq!(yours.rows[1].image_path, generic.to_string_lossy());
         assert_eq!(yours.rows[1].id, "startup-json:2");
@@ -16109,7 +16109,7 @@ mod startup_tests {
             assert_eq!(row.image_path, path, "unexpected icon for {}", row.label);
             assert_eq!(
                 row.icon,
-                crate::icons::commands(crate::startup::FALLBACK_GLYPH),
+                crate::icons::name(crate::startup::FALLBACK_GLYPH),
                 "the built-in glyph must always be set for {}",
                 row.label
             );
@@ -16135,7 +16135,7 @@ mod startup_tests {
             assert!(items[index].image_path.is_empty(), "{}", items[index].label);
             assert_eq!(
                 items[index].icon,
-                crate::icons::commands(crate::startup::FALLBACK_GLYPH)
+                crate::icons::name(crate::startup::FALLBACK_GLYPH)
             );
         }
         assert_eq!(items[4].image_path, themed.to_string_lossy());
@@ -16523,7 +16523,7 @@ extra:x:1000:carol\n";
         assert_eq!(row.id, "add-user");
         assert_eq!(row.label, "Add a person");
         assert_eq!(row.action, "Add a person");
-        assert_eq!(row.icon.as_str(), crate::icons::commands("plus"));
+        assert_eq!(row.icon.as_str(), crate::icons::name("plus"));
         assert_eq!(row.tag, "");
     }
 
@@ -16765,13 +16765,13 @@ system default destination: Canon-TS6360a\n";
         assert_eq!(rows[0].id, "printer:Canon-TS6360a");
         assert_eq!(rows[0].label, "Canon TS6360a");
         assert_eq!(rows[0].hint, "Ready · default printer");
-        assert_eq!(rows[0].icon, crate::icons::commands("printer"));
+        assert_eq!(rows[0].icon, crate::icons::name("printer"));
         assert!(rows[0].action.is_empty());
         assert_eq!(rows[1].kind, "item");
         assert_eq!(rows[1].id, "printer:Office-HP");
         assert_eq!(rows[1].label, "Office HP");
         assert_eq!(rows[1].hint, "Turned off");
-        assert_eq!(rows[1].icon, crate::icons::commands("printer"));
+        assert_eq!(rows[1].icon, crate::icons::name("printer"));
         assert_eq!(rows[1].action, "Make default");
 
         let add = &page.blocks[1];
@@ -16789,7 +16789,7 @@ system default destination: Canon-TS6360a\n";
         // Amendment: keep the slot geometry and draw a real glyph rather
         // than an empty tile. Svelte's Find row has no icon; search is the
         // appropriate glyph for finding a printer.
-        assert_eq!(add.rows[0].icon, crate::icons::commands("search"));
+        assert_eq!(add.rows[0].icon, crate::icons::name("search"));
         assert!(!add.rows[0].icon.is_empty());
         assert_eq!(add.rows[1].kind, "disclosure");
         assert_eq!(add.rows[1].label, "Add by address");
@@ -16921,7 +16921,7 @@ system default destination: Canon-TS6360a\n";
         assert_eq!(page.blocks[1].rows[0].action, "Lock now to preview");
         assert_eq!(page.blocks[1].rows[0].label, "Lock now to preview");
         assert_eq!(page.blocks[1].rows[0].tag, "regular");
-        assert_eq!(page.blocks[1].rows[0].icon, crate::icons::commands("lock"));
+        assert_eq!(page.blocks[1].rows[0].icon, crate::icons::name("lock"));
 
         assert_eq!(page.blocks[2].kind, "bare");
         assert_eq!(page.blocks[2].rows.len(), 1);
@@ -17653,7 +17653,7 @@ mod connect_parity_tests {
 
         let hero_block = &page.blocks[0];
         assert_eq!(hero_block.kind, "hero");
-        assert_eq!(hero_block.icon, crate::icons::commands("wifi"));
+        assert_eq!(hero_block.icon, crate::icons::name("wifi"));
         assert_eq!(hero_block.title, "NCC");
         assert_eq!(
             hero_block.hint,
@@ -17673,10 +17673,10 @@ mod connect_parity_tests {
         assert_eq!(
             chips.chip_icons,
             vec![
-                crate::icons::commands("globe").to_string(),
-                crate::icons::commands("home").to_string(),
-                crate::icons::commands("map-pin").to_string(),
-                crate::icons::commands("plus").to_string(),
+                crate::icons::name("globe").to_string(),
+                crate::icons::name("home").to_string(),
+                crate::icons::name("map-pin").to_string(),
+                crate::icons::name("plus").to_string(),
             ]
         );
         assert_eq!(chips.selected, 2);
@@ -17722,7 +17722,7 @@ mod connect_parity_tests {
             "You also have empty work place left over from an older version."
         );
         assert_eq!(warn.action, "Tidy up");
-        assert_eq!(warn.icon, crate::icons::commands("info"));
+        assert_eq!(warn.icon, crate::icons::name("info"));
 
         let nearby = block(&page, "Nearby networks");
         let password_free: Vec<_> = nearby
@@ -17743,7 +17743,7 @@ mod connect_parity_tests {
         );
         assert_eq!(password_free[1].label, "NetComm 4887_5G");
         assert_eq!(password_free[1].hint, "Saved · Secured");
-        assert_eq!(password_free[1].icon, crate::icons::commands("lock"));
+        assert_eq!(password_free[1].icon, crate::icons::name("lock"));
         assert!(
             !nearby.rows.iter().any(|row| row.id == "wifi:NCC"),
             "the connected SSID stays out of Nearby"
@@ -17763,7 +17763,7 @@ mod connect_parity_tests {
         let vpn = block(&page, "VPN");
         let wg = vpn.rows.iter().find(|row| row.id == "vpn:wg0").unwrap();
         assert_eq!(wg.kind, "item");
-        assert_eq!(wg.icon, crate::icons::commands("shield-check"));
+        assert_eq!(wg.icon, crate::icons::name("shield-check"));
         assert_eq!(wg.label, "wg0");
         assert_eq!(wg.hint, "WireGuard · connected · connects by itself");
         assert_eq!(wg.tag, "toggle");
@@ -17771,7 +17771,7 @@ mod connect_parity_tests {
         let add_vpn = vpn.rows.iter().find(|row| row.id == "add-vpn").unwrap();
         assert_eq!(add_vpn.kind, "leftbutton");
         assert_eq!(add_vpn.action, "Add VPN");
-        assert_eq!(add_vpn.icon, crate::icons::commands("plus"));
+        assert_eq!(add_vpn.icon, crate::icons::name("plus"));
 
         let advanced = block(&page, "Advanced network settings");
         assert_eq!(advanced.rows.len(), 1);
@@ -17795,7 +17795,7 @@ mod connect_parity_tests {
         data.current_place = Some("School".into());
         let page = network_page_from(data, network_view(Vec::new()));
         let hero_block = &page.blocks[0];
-        assert_eq!(hero_block.icon, crate::icons::commands("cable"));
+        assert_eq!(hero_block.icon, crate::icons::name("cable"));
         assert_eq!(hero_block.title, "Wired connection");
         assert_eq!(hero_block.hint, "Connected by cable · Wi-Fi is on");
 
@@ -17838,7 +17838,7 @@ mod connect_parity_tests {
             );
             assert_eq!(page.blocks[0].title, "Not connected", "{ethernet}");
             assert_eq!(page.blocks[0].hint, "Wi-Fi is off.", "{ethernet}");
-            assert_eq!(page.blocks[0].icon, crate::icons::commands("wifi-off"));
+            assert_eq!(page.blocks[0].icon, crate::icons::name("wifi-off"));
         }
 
         // Wi-Fi connected from the scan list when connectedSsid is absent.
@@ -17851,7 +17851,7 @@ mod connect_parity_tests {
         data.current_place = Some("School".into());
         let scans = vec![wifi("NCC", 80, true, true, true)];
         let page = network_page_from(data, network_view(scans));
-        assert_eq!(page.blocks[0].icon, crate::icons::commands("wifi"));
+        assert_eq!(page.blocks[0].icon, crate::icons::name("wifi"));
         assert_eq!(page.blocks[0].title, "NCC");
         assert_eq!(
             page.blocks[0].hint,
@@ -17885,7 +17885,7 @@ mod connect_parity_tests {
                 ..NetworkView::default()
             },
         );
-        assert_eq!(page.blocks[0].icon, crate::icons::commands("wifi-off"));
+        assert_eq!(page.blocks[0].icon, crate::icons::name("wifi-off"));
         assert_eq!(page.blocks[0].title, "Checking…");
         assert_eq!(page.blocks[0].hint, "Looking at your connections.");
         let nearby = block(&page, "Nearby networks");
@@ -18055,7 +18055,7 @@ mod connect_parity_tests {
             .unwrap();
         assert_eq!(add.kind, "leftbutton");
         assert_eq!(add.action, "Add a network");
-        assert_eq!(add.icon, crate::icons::commands("plus"));
+        assert_eq!(add.icon, crate::icons::name("plus"));
 
         let mut view = network_view(vec![wifi("NCC", 70, true, true, true)]);
         view.saved_open = true;
@@ -18121,7 +18121,7 @@ mod connect_parity_tests {
         assert_eq!(rows[1].amount, 55.0);
         assert_eq!(rows[2].amount, 54.0);
         assert_eq!(rows[1].icon, "", "open networks do not draw the lock glyph");
-        assert_eq!(rows[0].icon, crate::icons::commands("lock"));
+        assert_eq!(rows[0].icon, crate::icons::name("lock"));
     }
 
     #[test]
@@ -18283,11 +18283,11 @@ mod connect_parity_tests {
         );
         let hero_block = &page.blocks[0];
         assert_eq!(hero_block.kind, "hero");
-        assert_eq!(hero_block.icon, crate::icons::commands("bluetooth"));
+        assert_eq!(hero_block.icon, crate::icons::name("bluetooth"));
         assert_eq!(hero_block.title, "Bluetooth is on");
         assert_eq!(hero_block.hint, "2 connected · 4 paired");
         assert_eq!(hero_block.action, "Add device");
-        assert_eq!(hero_block.action_icon, crate::icons::commands("plus"));
+        assert_eq!(hero_block.action_icon, crate::icons::name("plus"));
         assert!(hero_block.primary);
         assert_eq!(hero_block.tag, "toggle");
         assert!(hero_block.on);
@@ -18299,7 +18299,7 @@ mod connect_parity_tests {
             &BluetoothView::default(),
         );
         assert_eq!(off.blocks.len(), 1);
-        assert_eq!(off.blocks[0].icon, crate::icons::commands("bt-off"));
+        assert_eq!(off.blocks[0].icon, crate::icons::name("bt-off"));
         assert_eq!(off.blocks[0].title, "Bluetooth is off");
         assert_eq!(
             off.blocks[0].hint,
@@ -18313,7 +18313,7 @@ mod connect_parity_tests {
         assert_eq!(service_off.blocks.len(), 1);
         let empty = &service_off.blocks[0];
         assert_eq!(empty.kind, "empty");
-        assert_eq!(empty.icon, crate::icons::commands("bt-off"));
+        assert_eq!(empty.icon, crate::icons::name("bt-off"));
         assert_eq!(empty.title, "The Bluetooth service is off");
         assert_eq!(
             empty.hint,
@@ -18331,7 +18331,7 @@ mod connect_parity_tests {
         );
 
         let none = bluetooth_page_from(&BtState::NoAdapter, &[], &BluetoothView::default());
-        assert_eq!(none.blocks[0].icon, crate::icons::commands("bt-off"));
+        assert_eq!(none.blocks[0].icon, crate::icons::name("bt-off"));
         assert_eq!(none.blocks[0].title, "No Bluetooth adapter found");
         assert_eq!(
             none.blocks[0].hint,
@@ -18349,7 +18349,7 @@ mod connect_parity_tests {
             .iter()
             .find(|block| block.kind == "empty")
             .unwrap();
-        assert_eq!(empty_block.icon, crate::icons::commands("bluetooth"));
+        assert_eq!(empty_block.icon, crate::icons::name("bluetooth"));
         assert_eq!(empty_block.title, "No devices yet");
         assert_eq!(
             empty_block.hint,
@@ -18373,7 +18373,7 @@ mod connect_parity_tests {
         assert_eq!(audio.kind, "dev");
         assert_eq!(audio.label, "WH-1000XM4");
         assert_eq!(audio.hint, "Connected · 80% battery");
-        assert_eq!(audio.icon, crate::icons::commands("headphones"));
+        assert_eq!(audio.icon, crate::icons::name("headphones"));
         assert_eq!(audio.action, "Disconnect");
         assert!(!audio.primary);
         assert_eq!(audio.value, "Forget");
@@ -18382,7 +18382,7 @@ mod connect_parity_tests {
         let controller = rows["bt:AA:BB:CC:DD:EE:FF"];
         assert_eq!(controller.label, "DualSense");
         assert_eq!(controller.hint, "Not connected · …EE:FF");
-        assert_eq!(controller.icon, crate::icons::commands("gamepad"));
+        assert_eq!(controller.icon, crate::icons::name("gamepad"));
         assert_eq!(controller.action, "Connect");
         assert!(controller.primary);
         assert!(!controller.checked);
@@ -18391,11 +18391,11 @@ mod connect_parity_tests {
             connected_controller.hint, "Connected · …55:66",
             "both duplicate names carry the short address"
         );
-        assert_eq!(connected_controller.icon, crate::icons::commands("gamepad"));
+        assert_eq!(connected_controller.icon, crate::icons::name("gamepad"));
 
         let speaker = rows["bt:22:33:44:55:66:77"];
         assert_eq!(speaker.hint, "Not connected · 35% battery");
-        assert_eq!(speaker.icon, crate::icons::commands("speaker"));
+        assert_eq!(speaker.icon, crate::icons::name("speaker"));
 
         let mapping: [(&str, &str); 9] = [
             ("audio-headset", "headphones"),
@@ -18418,7 +18418,7 @@ mod connect_parity_tests {
                 &BluetoothView::default(),
             );
             let row = &block(&page, "devgrid").rows[0];
-            assert_eq!(row.icon, crate::icons::commands(command), "{bluez_icon}");
+            assert_eq!(row.icon, crate::icons::name(command), "{bluez_icon}");
         }
         let generic = bt_device("00:11:22:33:44:55", "Thing", false, None, "");
         let page = bluetooth_page_from(
@@ -18428,7 +18428,7 @@ mod connect_parity_tests {
         );
         assert_eq!(
             block(&page, "devgrid").rows[0].icon,
-            crate::icons::commands("bluetooth")
+            crate::icons::name("bluetooth")
         );
     }
 
@@ -18477,7 +18477,7 @@ mod connect_parity_tests {
         assert_eq!(named.kind, "item");
         assert_eq!(named.label, "WH-1000XM4");
         assert_eq!(named.hint, "Headphones");
-        assert_eq!(named.icon, crate::icons::commands("headphones"));
+        assert_eq!(named.icon, crate::icons::name("headphones"));
         assert_eq!(named.action, "Pair");
         assert!(named.primary);
         let disclosure = add.rows.iter().find(|row| row.id == "bt-unnamed").unwrap();
@@ -18753,7 +18753,7 @@ mod connect_parity_tests {
             .find(|row| row.id == "pair:00:00:00:00:00:01")
             .unwrap();
         assert_eq!(desk.hint, "Computer");
-        assert_eq!(desk.icon, crate::icons::commands("laptop"));
+        assert_eq!(desk.icon, crate::icons::name("laptop"));
         assert!(desk.primary);
         let pad = add
             .rows
@@ -18761,7 +18761,7 @@ mod connect_parity_tests {
             .find(|row| row.id == "pair:00:00:00:00:00:02")
             .unwrap();
         assert_eq!(pad.hint, "Tablet");
-        assert_eq!(pad.icon, crate::icons::commands("mouse"));
+        assert_eq!(pad.icon, crate::icons::name("mouse"));
         assert!(pad.primary);
     }
 
@@ -19828,7 +19828,7 @@ mod sharing_tests {
                     let receive = &nearby.rows[0];
                     assert_eq!(receive.kind, "item");
                     assert_eq!(receive.label, "Receive files");
-                    assert_eq!(receive.icon, crate::icons::commands("share"));
+                    assert_eq!(receive.icon, crate::icons::name("share"));
                     assert!(!receive.icon.is_empty());
                     assert_eq!(
                         receive.hint,
@@ -19851,7 +19851,7 @@ mod sharing_tests {
                         phone_row.hint,
                         "Notifications, clipboard and files with your phone, through KDE Connect."
                     );
-                    assert_eq!(phone_row.icon, crate::icons::commands("phone"));
+                    assert_eq!(phone_row.icon, crate::icons::name("phone"));
                     assert!(!phone_row.icon.is_empty());
                     assert_eq!(phone_row.action, if phone { "Open" } else { "Install" });
                     assert_eq!(phone_row.tag, "");
@@ -19892,7 +19892,7 @@ mod sharing_tests {
                     assert_eq!(firewall.kind, "item");
                     assert_eq!(firewall.label, "Firewall");
                     assert_eq!(firewall.hint, "Choose what can connect in.");
-                    assert_eq!(firewall.icon, crate::icons::commands("shield"));
+                    assert_eq!(firewall.icon, crate::icons::name("shield"));
                     assert!(!firewall.icon.is_empty());
                     assert_eq!(firewall.action, "open:privacy");
                     assert_eq!(firewall.tag, "open:privacy");
@@ -20388,7 +20388,7 @@ mod updates_storage_tests {
             ready.hint,
             "3 system packages and 3 bread apps · a safety snapshot is taken first · includes a new kernel, restart after. 14 firmware devices can be checked on the Firmware page."
         );
-        assert_eq!(ready.icon, crate::icons::commands("download"));
+        assert_eq!(ready.icon, crate::icons::name("download"));
         assert_eq!(ready.action, "Update everything");
         assert!(ready.primary);
         assert_eq!(ready.value, "Check again");
@@ -20402,7 +20402,7 @@ mod updates_storage_tests {
             failed.hint,
             "BOS couldn't check system packages and bread apps. Check your connection and try again. Details are below."
         );
-        assert_eq!(failed.icon, crate::icons::commands("alert"));
+        assert_eq!(failed.icon, crate::icons::name("alert"));
         assert_eq!(failed.action, "");
 
         // Firmware-only keeps the download tile and the primary action.
@@ -20412,19 +20412,19 @@ mod updates_storage_tests {
             firmware_only.hint,
             "14 firmware devices can be checked on the Firmware page."
         );
-        assert_eq!(firmware_only.icon, crate::icons::commands("download"));
+        assert_eq!(firmware_only.icon, crate::icons::name("download"));
         assert_eq!(firmware_only.action, "Update everything");
 
         // Current is the only check-tile headline, with no primary action.
         let current = updates_hero_block(0, 0, 0, false, false, false, "");
         assert_eq!(current.title, "You're up to date");
-        assert_eq!(current.icon, crate::icons::commands("check"));
+        assert_eq!(current.icon, crate::icons::name("check"));
         assert_eq!(current.action, "");
 
         // A package total reads ready even when the other check failed.
         let ready_despite_error = updates_hero_block(1, 0, 0, false, true, false, "");
         assert_eq!(ready_despite_error.title, "1 update ready");
-        assert_eq!(ready_despite_error.icon, crate::icons::commands("download"));
+        assert_eq!(ready_despite_error.icon, crate::icons::name("download"));
     }
 
     #[test]

@@ -1,4 +1,4 @@
-import { Theme, PageTitle, Lede, GroupBox, SettingRow, PillButton, Toggle, VectorIcon, FocusTarget } from "theme.slint";
+import { Theme, PageTitle, Lede, GroupBox, SettingRow, PillButton, Switch, VectorIcon, FocusTarget } from "theme.slint";
 
 export struct QuickTile {
     id: string,
@@ -36,7 +36,7 @@ export struct HomeTask {
     page: string,
 }
 
-component Tile inherits Rectangle {
+component HomeTile inherits Rectangle {
     in property <QuickTile> tile;
     callback clicked(string);
     height: 72px;
@@ -53,7 +53,7 @@ component Tile inherits Rectangle {
             alignment: center;
             VectorIcon {
                 icon-size: 22px;
-                commands: tile.icon;
+                name: tile.icon;
                 tint: tile.on ? Theme.on : Theme.fg;
             }
         }
@@ -88,7 +88,7 @@ component TaskCard inherits Rectangle {
         VerticalLayout {
             horizontal-stretch: 0;
             alignment: center;
-            VectorIcon { icon-size: 25px; commands: task.icon; tint: Theme.accent; }
+            VectorIcon { icon-size: 25px; name: task.icon; tint: Theme.accent; }
         }
         VerticalLayout {
             horizontal-stretch: 1;
@@ -105,7 +105,7 @@ component TaskCard inherits Rectangle {
                 padding-left: touch.has-hover ? 5px : 0px;
                 padding-right: touch.has-hover ? 0px : 5px;
                 animate padding-left, padding-right { duration: Theme.fade; }
-                VectorIcon { icon-size: 17px; commands: "M9 6 L15 12 L9 18"; tint: Theme.mute; }
+                VectorIcon { icon-size: 17px; name: "chevron-right"; tint: Theme.mute; }
             }
         }
     }
@@ -117,7 +117,7 @@ component TaskCard inherits Rectangle {
     touch := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
 }
 
-component Heading inherits Text {
+component HomeHeading inherits Text {
     color: Theme.fg;
     font-family: Theme.font;
     font-size: Theme.text-heading;
@@ -145,7 +145,7 @@ export component HomePage inherits VerticalLayout {
     Rectangle { height: 26px; }
     GridLayout {
         spacing: 12px;
-        for tile[index] in root.tiles: Tile {
+        for tile[index] in root.tiles: HomeTile {
             tile: tile;
             row: Math.floor(index / root.tile-columns);
             col: Math.mod(index, root.tile-columns);
@@ -155,7 +155,7 @@ export component HomePage inherits VerticalLayout {
     }
 
     Rectangle { height: 32px; }
-    Heading { text: "What would you like to do?"; }
+    HomeHeading { text: "What would you like to do?"; }
     Rectangle { height: 14px; }
     GridLayout {
         spacing: 12px;
@@ -169,7 +169,7 @@ export component HomePage inherits VerticalLayout {
     }
 
     if root.attention.length > 0: Rectangle { height: 32px; }
-    if root.attention.length > 0: Heading { text: "Worth a look"; }
+    if root.attention.length > 0: HomeHeading { text: "Worth a look"; }
     if root.attention.length > 0: Rectangle { height: 14px; }
     if root.attention.length > 0: GroupBox {
         for row[index] in root.attention: SettingRow {

@@ -2,7 +2,7 @@
 // ViewScaffold, Group, Row, Switch, SelectField, SliderField, ui-item,
 // dev-card, hero-card and chips. The page data comes from src/pagedata.rs.
 
-import { Brand, Theme, PageTitle, Lede, GroupBox, SettingRow, PillButton, Toggle, AccentSlider, VectorIcon, FocusTarget } from "theme.slint";
+import { Brand, Theme, PageTitle, Lede, GroupBox, SettingRow, PillButton, Switch, AccentSlider, VectorIcon, FocusTarget } from "theme.slint";
 import { TextEdit } from "std-widgets.slint";
 
 // Editor draft shared by an edited input row and its Done button (place Name,
@@ -117,7 +117,7 @@ component SelectControl inherits Rectangle {
         x: parent.width - 22px;
         y: (parent.height - self.height) / 2;
         icon-size: 12px;
-        commands: "M6 9 L12 15 L18 9";
+        name: "chevron-down";
         tint: Theme.fg;
     }
     accessible-role: combobox;
@@ -183,7 +183,7 @@ export component ChoiceControl inherits Rectangle {
         x: parent.width - 22px;
         y: (parent.height - self.height) / 2;
         icon-size: 12px;
-        commands: "M6 9 L12 15 L18 9";
+        name: "chevron-down";
         tint: Theme.fg;
     }
     // The option the arrow keys are on while the list is open.
@@ -347,7 +347,7 @@ component CheckBox inherits Rectangle {
         alignment: center;
         HorizontalLayout {
             alignment: center;
-            VectorIcon { icon-size: 14px; commands: "M20 6 L9 17 L4 12"; tint: Theme.on; }
+            VectorIcon { icon-size: 14px; name: "check"; tint: Theme.on; }
         }
     }
     accessible-role: checkbox;
@@ -459,7 +459,7 @@ component IconTile inherits Rectangle {
             }
             if !root.has-app-icon: VectorIcon {
                 icon-size: root.glyph-size;
-                commands: root.icon;
+                name: root.icon;
                 tint: Theme.accent;
             }
         }
@@ -550,7 +550,7 @@ component SoundIconButton inherits Rectangle {
         alignment: center;
         HorizontalLayout {
             alignment: center;
-            VectorIcon { icon-size: 16px; commands: root.icon; tint: Theme.fg; }
+            VectorIcon { icon-size: 16px; name: root.icon; tint: Theme.fg; }
         }
     }
     TouchArea { clicked => { root.clicked(); } }
@@ -728,7 +728,7 @@ component Chip inherits Rectangle {
     // keeps its accent-soft fill because .ui-chip.on follows :hover at equal
     // specificity.
     background: on && solid
-        ? (touch.has-hover ? Theme.accent.mix(#ffffff, 0.06) : Theme.accent)
+        ? (touch.has-hover ? Theme.accent.mix(Theme.fg, 0.06) : Theme.accent)
         : (button-style
             ? (touch.has-hover ? Theme.raise2.mix(Theme.fg, 0.2) : Theme.raise2)
             : (on ? Theme.accent.with-alpha(18%) : (touch.has-hover ? Theme.fg.with-alpha(0.05) : transparent)));
@@ -749,7 +749,7 @@ component Chip inherits Rectangle {
             alignment: center;
             VectorIcon {
                 icon-size: 14px;
-                commands: root.icon;
+                name: root.icon;
                 tint: root.on && root.solid ? Theme.on : Theme.fg;
             }
         }
@@ -857,7 +857,7 @@ component HeroCard inherits Rectangle {
                     alignment: center;
                     HorizontalLayout {
                         alignment: center;
-                        VectorIcon { icon-size: 26px; commands: root.icon; tint: Theme.accent; }
+                        VectorIcon { icon-size: 26px; name: root.icon; tint: Theme.accent; }
                     }
                 }
             }
@@ -964,8 +964,8 @@ component HeroCard inherits Rectangle {
                 }
                 if root.toggle-visible: VerticalLayout {
                     alignment: center;
-                    Toggle {
-                        checked: root.on;
+                    Switch {
+                        on: root.on;
                         toggled(v) => { root.toggled(v); }
                     }
                 }
@@ -1001,7 +1001,7 @@ component AccountButton inherits Rectangle {
     // with red text) takes the surface-2/fg mix (app.css .btn:hover).
     // Disabled suppresses hover, matching .btn:disabled.
     background: primary
-        ? (root.enabled && touch.has-hover ? Theme.accent.mix(#ffffff, 0.06) : Theme.accent)
+        ? (root.enabled && touch.has-hover ? Theme.accent.mix(Theme.fg, 0.06) : Theme.accent)
         : (dng
             ? (root.enabled && touch.has-hover ? Theme.red.with-alpha(0.12) : transparent)
             : (root.enabled && touch.has-hover ? Theme.raise2.mix(Theme.fg, 0.2) : Theme.raise2));
@@ -1020,7 +1020,7 @@ component AccountButton inherits Rectangle {
             alignment: center;
             VectorIcon {
                 icon-size: 15px;
-                commands: root.icon;
+                name: root.icon;
                 tint: root.primary ? Theme.on : (root.dng ? Theme.red : Theme.fg);
             }
         }
@@ -1064,7 +1064,7 @@ component AvatarTile inherits Rectangle {
     Text {
         text: root.text;
         font-family: Theme.font;
-        color: #ffffff;
+        color: Theme.fg;
         font-size: 16px;
         horizontal-alignment: center;
         vertical-alignment: center;
@@ -1253,8 +1253,8 @@ component SpecRowView inherits VerticalLayout {
                 }
                 if data.tag == "toggle": VerticalLayout {
                     alignment: center;
-                    Toggle {
-                        checked: data.checked;
+                    Switch {
+                        on: data.checked;
                         enabled: data.enabled;
                         toggled(v) => { root.act("toggle"); }
                     }
@@ -1560,7 +1560,7 @@ component SpecRowView inherits VerticalLayout {
         if data.tag == "signal" && data.icon != "": VerticalLayout {
             horizontal-stretch: 0;
             alignment: center;
-            VectorIcon { icon-size: 14px; commands: data.icon; tint: Theme.mute; }
+            VectorIcon { icon-size: 14px; name: data.icon; tint: Theme.mute; }
         }
         VerticalLayout {
             horizontal-stretch: 0;
@@ -1594,8 +1594,8 @@ component SpecRowView inherits VerticalLayout {
                 }
                 if data.tag == "toggle": VerticalLayout {
                     alignment: center;
-                    Toggle {
-                        checked: data.checked;
+                    Switch {
+                        on: data.checked;
                         enabled: data.enabled;
                         toggled(v) => { root.act("toggle"); }
                     }
@@ -1766,7 +1766,7 @@ component SpecRowView inherits VerticalLayout {
                     alignment: center;
                     VectorIcon {
                         icon-size: 16px;
-                        commands: "M 2.0 12.0 A 10.0 10.0 0 1 1 22.0 12.0 A 10.0 10.0 0 1 1 2.0 12.0 Z M 12 16 L 12 12 M 12 8 L 12 8.1";
+                        name: "info";
                         tint: Theme.amber;
                     }
                 }
@@ -2000,9 +2000,7 @@ component SpecRowView inherits VerticalLayout {
                             alignment: center;
                             VectorIcon {
                                 icon-size: 14px;
-                                commands: root.reveal
-                                    ? "M 10.733 5.076 A 10.744 10.744 0 0 1 21.938 11.651 A 1 1 0 0 1 21.938 12.347 A 10.747 10.747 0 0 1 20.494 14.837 M 14.084 14.158 A 3 3 0 0 1 9.842 9.916 M 17.479 17.499 A 10.75 10.75 0 0 1 2.062 12.348 A 1 1 0 0 1 2.062 11.652 A 10.75 10.75 0 0 1 6.508 6.509 M 2 2 L 22 22"
-                                    : "M 2.062 12.348 A 1 1 0 0 1 2.062 11.652 A 10.75 10.75 0 0 1 21.938 11.652 A 1 1 0 0 1 21.938 12.348 A 10.75 10.75 0 0 1 2.062 12.348 Z M 12 9 A 3 3 0 1 0 12 15 A 3 3 0 1 0 12 9 Z";
+                                name: root.reveal ? "eye-off" : "eye";
                                 tint: Theme.fg;
                                 // PasswordField.svelte .peek: 0.6 opacity, 1 on hover.
                                 opacity: peek-touch.has-hover ? 1 : 0.6;
@@ -2061,7 +2059,7 @@ component SpecRowView inherits VerticalLayout {
                         alignment: center;
                         HorizontalLayout {
                             alignment: center;
-                            VectorIcon { icon-size: 14px; commands: data.icon; tint: Theme.fg; }
+                            VectorIcon { icon-size: 14px; name: data.icon; tint: Theme.fg; }
                         }
                     }
                     browse-touch := TouchArea { clicked => { root.act("browse"); } }
@@ -2147,7 +2145,7 @@ component SpecRowView inherits VerticalLayout {
                 y: 12px;
                 width: parent.width - 24px;
                 text: data.label;
-                font-family: "monospace";
+                font-family: Theme.mono;
                 color: Theme.fg;
                 font-size: Theme.text-body;
                 wrap: word-wrap;
@@ -2350,7 +2348,7 @@ component SpecRowView inherits VerticalLayout {
                     VerticalLayout {
                         alignment: center;
                         // TagsField.svelte .remove: 0.6 opacity, 1 on hover.
-                        VectorIcon { icon-size: 10px; commands: "M18 6 L6 18 M6 6 L18 18"; tint: Theme.fg; opacity: tag-touch.has-hover ? 1 : 0.6; }
+                        VectorIcon { icon-size: 10px; name: "x"; tint: Theme.fg; opacity: tag-touch.has-hover ? 1 : 0.6; }
                     }
                 }
                 tag-touch := TouchArea {
@@ -2861,7 +2859,7 @@ component SpecRowView inherits VerticalLayout {
                 alignment: center;
                 VectorIcon {
                     icon-size: 17px;
-                    commands: "M9 6 L15 12 L9 18";
+                    name: "chevron-right";
                     tint: Theme.mute;
                 }
             }
@@ -3208,8 +3206,8 @@ component SpecRowView inherits VerticalLayout {
             HorizontalLayout {
                 spacing: 8px;
                 alignment: end;
-                if data.kind == "toggle": Toggle {
-                    checked: data.checked;
+                if data.kind == "toggle": Switch {
+                    on: data.checked;
                     enabled: data.enabled;
                     toggled(v) => { root.act("toggle"); }
                 }
@@ -3405,7 +3403,7 @@ component SpecRowView inherits VerticalLayout {
             alignment: start;
             spacing: 8px;
             Text { text: "Hidden network"; color: Theme.fg; vertical-alignment: center; }
-            hidden := Toggle { toggled(value) => { self.checked = value; } }
+            hidden := Switch { toggled(value) => { self.on = value; } }
             Text { text: "It doesn't announce its name."; color: Theme.mute; font-size: Theme.text-body; vertical-alignment: center; }
         }
         HorizontalLayout {
@@ -3417,7 +3415,7 @@ component SpecRowView inherits VerticalLayout {
                 small: true;
                 primary: true;
                 enabled: ssid.text != "";
-                clicked => { root.act("join:" + (hidden.checked ? "true" : "false") + "\n" + ssid.text + "\n" + pass.text); }
+                clicked => { root.act("join:" + (hidden.on ? "true" : "false") + "\n" + ssid.text + "\n" + pass.text); }
             }
         }
     }
@@ -3523,7 +3521,7 @@ component SpecRowView inherits VerticalLayout {
         }
         if data.icon != "": HorizontalLayout {
             alignment: center;
-            VectorIcon { icon-size: 40px; commands: data.icon; tint: Theme.mute; }
+            VectorIcon { icon-size: 40px; name: data.icon; tint: Theme.mute; }
         }
     }
 
@@ -3579,7 +3577,7 @@ component SpecRowView inherits VerticalLayout {
                 alignment: center;
                 VectorIcon {
                     icon-size: 17px;
-                    commands: "M9 6 L15 12 L9 18";
+                    name: "chevron-right";
                     tint: Theme.mute;
                 }
             }
@@ -3819,7 +3817,7 @@ export component SpecPage inherits VerticalLayout {
                     alignment: center;
                     VectorIcon {
                         icon-size: 22px;
-                        commands: root.status-good ? "M5 13 L10 18 L19 7" : "M12 3 A9 9 0 1 1 12 21 A9 9 0 1 1 12 3 M12 8 L12 13 M12 16 L12 16.5";
+                        name: root.status-good ? "check" : "alert";
                         tint: root.status-good ? Theme.accent : Theme.red;
                     }
                 }
@@ -3893,12 +3891,12 @@ export component SpecPage inherits VerticalLayout {
                             alignment: center;
                             if block.tag == "open": VectorIcon {
                                 icon-size: 17px;
-                                commands: "M6 9 L12 15 L18 9";
+                                name: "chevron-down";
                                 tint: Theme.mute;
                             }
                             if block.tag != "open": VectorIcon {
                                 icon-size: 17px;
-                                commands: "M9 6 L15 12 L9 18";
+                                name: "chevron-right";
                                 tint: Theme.mute;
                             }
                         }
@@ -4117,7 +4115,7 @@ export component SpecPage inherits VerticalLayout {
                                     alignment: center;
                                     VectorIcon {
                                         icon-size: 17px;
-                                        commands: row.checked ? "M6 9 L12 15 L18 9" : "M9 6 L15 12 L9 18";
+                                        name: row.checked ? "chevron-down" : "chevron-right";
                                         tint: Theme.mute;
                                     }
                                 }
@@ -4215,7 +4213,7 @@ export component SpecPage inherits VerticalLayout {
                     if block.icon != "": HorizontalLayout {
                         width: 100%;
                         alignment: center;
-                        VectorIcon { icon-size: 40px; commands: block.icon; tint: Theme.mute; }
+                        VectorIcon { icon-size: 40px; name: block.icon; tint: Theme.mute; }
                     }
                     Text {
                         width: 100%;
@@ -4301,7 +4299,7 @@ export component SpecPage inherits VerticalLayout {
                         alignment: center;
                         VectorIcon {
                             icon-size: 17px;
-                            commands: root.log-open ? "M6 9 L12 15 L18 9" : "M9 6 L15 12 L9 18";
+                            name: root.log-open ? "chevron-down" : "chevron-right";
                             tint: Theme.mute;
                         }
                     }
@@ -4342,7 +4340,7 @@ export component SpecPage inherits VerticalLayout {
                             y: 12px;
                             width: root.width - 24px;
                             text: root.operation-log;
-                            font-family: "monospace";
+                            font-family: Theme.mono;
                             color: Theme.fg;
                             font-size: Theme.text-body;
                             wrap: word-wrap;

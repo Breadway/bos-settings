@@ -2,6 +2,8 @@ import { Theme } from "@bread-ui/theme.slint";
 import { Button, Glyph, Switch } from "@bread-ui/parts.slint";
 
 export { Theme } from "@bread-ui/theme.slint";
+export { Motion } from "@bread-ui/motion.slint";
+export { Switch } from "@bread-ui/parts.slint";
 
 export global Brand {
     in-out property <image> avatar;
@@ -22,10 +24,6 @@ export component PillButton inherits Button {
 }
 
 // Old name for the shared Switch, with its checked alias.
-export component Toggle inherits Switch {
-    in-out property <bool> checked <=> self.on;
-}
-
 // Defaults match frontend/src/lib/styles/app.css. main.rs overwrites the
 // colours from the live bread-theme stylesheet, so the accent follows the
 // wallpaper the same way the old app does.
@@ -75,7 +73,7 @@ export component FocusTarget inherits FocusScope {
         height: root.height + 8px;
         border-radius: root.radius + 4px;
         border-width: 2px;
-        border-color: Theme.accent.mix(#ffffff, 0.7);
+        border-color: Theme.accent.mix(Theme.fg, 0.7);
     }
 }
 

@@ -1,5 +1,5 @@
-import { Brand, Theme, FocusView, PillButton } from "theme.slint";
-import { Sidebar, NavItem, NavGroup, Tabs } from "sidebar.slint";
+import { Brand, Theme, FocusView, Motion, PillButton } from "theme.slint";
+import { Sidebar, NavItem, NavGroup, SidebarTabs } from "sidebar.slint";
 import { HomePage, QuickTile, AttentionRow, HomeSummary, HomeTask } from "home.slint";
 import { AppearancePage, MonitorOption, ThemeCard, ThemePreviewTokens, KneadThemeCard, KneadSketch, WallpaperThumb } from "appearance.slint";
 import { AboutPage, AboutCheck } from "about.slint";
@@ -21,7 +21,7 @@ export component AppWindow inherits Window {
     min-width: 860px;
     min-height: 640px;
     background: Theme.bg;
-    default-font-family: "Varela Round";
+    default-font-family: Theme.font;
     default-font-size: Theme.text-clock;
     icon: @image-url("icon.png");
     in-out property <string> page: "home";
@@ -342,7 +342,7 @@ export component AppWindow inherits Window {
                             width: root.content-width;
                             spacing: 0px;
                             alignment: start;
-                            if root.group-size > 1 && root.parent-page == "": Tabs {
+                            if root.group-size > 1 && root.parent-page == "": SidebarTabs {
                                 items: root.nav-items;
                                 current: root.page;
                                 opened(id) => { root.page = id; }
@@ -520,7 +520,7 @@ export component AppWindow inherits Window {
         y: 0px;
         width: root.width;
         height: root.height;
-        background: #00000066;
+        background: Theme.shade;
         TouchArea {
             clicked => {
                 root.search-open = false;
@@ -703,7 +703,7 @@ export component AppWindow inherits Window {
         visible: root.display-left > 0;
         width: root.width;
         height: root.height;
-        background: #000000a0;
+        background: Theme.backdrop;
         TouchArea { scroll-event(event) => { return EventResult.accept; } }
         Rectangle {
             width: min(460px, root.width - 48px);
@@ -759,7 +759,7 @@ export component AppWindow inherits Window {
                         width: parent.width * max(0, root.display-left - 1) / max(1, root.display-total - 1);
                         border-radius: 3px;
                         background: Theme.accent;
-                        animate width { duration: 1s; }
+                        animate width { duration: Motion.move * 4; }
                     }
                 }
                 Rectangle { height: 8px; }
@@ -771,7 +771,7 @@ export component AppWindow inherits Window {
                         height: choice.height + 8px;
                         border-radius: Theme.radius-control + 4px;
                         border-width: ask.by-key && ask.keep == (index == 1) ? 2px : 0px;
-                        border-color: Theme.accent.mix(#ffffff, 0.7);
+                        border-color: Theme.accent.mix(Theme.fg, 0.7);
                         choice := PillButton {
                             x: 4px;
                             y: 4px;

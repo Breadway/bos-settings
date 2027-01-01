@@ -1,4 +1,4 @@
-import { Theme, VectorIcon, FocusTarget, Toggle } from "theme.slint";
+import { Theme, VectorIcon, FocusTarget, Switch } from "theme.slint";
 
 export struct NavItem {
     id: string,
@@ -44,7 +44,7 @@ component GroupButton inherits Rectangle {
                 alignment: center;
                 VectorIcon {
                     icon-size: 21px;
-                    commands: group.icon;
+                    name: group.icon;
                     tint: root.current ? Theme.accent : Theme.fg;
                     animate tint { duration: Theme.fade; }
                 }
@@ -143,7 +143,7 @@ export component Sidebar inherits Rectangle {
                 alignment: root.rail ? center : start;
                 VerticalLayout {
                     alignment: center;
-                    VectorIcon { icon-size: 19px; commands: root.search-icon; tint: Theme.mute; }
+                    VectorIcon { icon-size: 19px; name: root.search-icon; tint: Theme.mute; }
                 }
                 if !root.rail: Text {
                     text: "Find a setting";
@@ -192,8 +192,8 @@ export component Sidebar inherits Rectangle {
             }
             VerticalLayout {
                 alignment: center;
-                Toggle {
-                    checked: root.show-advanced;
+                Switch {
+                    on: root.show-advanced;
                     accessible-label: "Advanced settings";
                     toggled(on) => { root.advanced-picked(on); }
                 }
@@ -227,7 +227,7 @@ export component Sidebar inherits Rectangle {
 }
 
 // The other pages of the group that is open.
-export component Tabs inherits HorizontalLayout {
+export component SidebarTabs inherits HorizontalLayout {
     in property <[NavItem]> items;
     in property <string> current;
     callback opened(string);

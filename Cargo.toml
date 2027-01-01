@@ -7,7 +7,7 @@ edition = "2021"
 publish = false
 
 [dependencies]
-bread-ui = { git = "https://git.breadway.dev/Breadway/bread-ecosystem", tag = "bread-ui-v0.4.0" }
+bread-ui = { git = "https://git.breadway.dev/Breadway/bread-ecosystem", tag = "bread-ui-v0.5.0" }
 anyhow = "1"
 # The shell module, used for the theme previews, is free of GTK.
 bread-theme = { git = "https://git.breadway.dev/Breadway/bread-ecosystem", tag = "v0.8.2" }
