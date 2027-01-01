@@ -512,6 +512,18 @@ export component AppearancePage inherits VerticalLayout {
     in-out property <float> shadow-range;
     in-out property <bool> resize-on-border;
     in-out property <int> layout-index;
+    in-out property <int> bar-position-index;
+    in-out property <bool> bar-workspaces;
+    in-out property <bool> bar-search;
+    in-out property <bool> bar-media;
+    in-out property <bool> bar-clock;
+    in-out property <bool> bar-automations;
+    in-out property <bool> bar-system;
+    in-out property <bool> bar-bluetooth;
+    in-out property <bool> bar-wifi;
+    in-out property <bool> bar-battery;
+    in-out property <bool> bar-control;
+    in-out property <bool> bar-widgets;
     in-out property <string> status;
     in property <[ThemeCard]> themes;
     in property <[KneadThemeCard]> knead-themes;
@@ -535,6 +547,8 @@ export component AppearancePage inherits VerticalLayout {
     callback text-changed();
     callback monitor-selected(string);
     callback same-all-changed(bool);
+    callback bar-position-changed(int);
+    callback bar-item-changed(string, bool);
     // repeat(auto-fill, minmax(200px, 1fr)): equal columns, whatever the
     // longest theme name is.
     // Derived from the page's own width, not the window-derived content
@@ -834,6 +848,60 @@ export component AppearancePage inherits VerticalLayout {
     }
 
     Rectangle { height: 16px; }
+
+    if root.knead: GroupBox {
+        title: "Bar";
+        hint: "Where the bar sits and what it shows.";
+        Rectangle { height: 14px; }
+        SettingRow {
+            label: "Position";
+            first: true;
+            ChoiceControl {
+                options: ["Top", "Bottom", "Left", "Right"];
+                selected: root.bar-position-index;
+                picked(index) => {
+                    root.bar-position-index = index;
+                    root.bar-position-changed(index);
+                }
+            }
+        }
+        SettingRow { label: "Workspaces";
+            Toggle { checked <=> root.bar-workspaces; toggled(shown) => { root.bar-item-changed("workspaces", shown); } }
+        }
+        SettingRow { label: "Search";
+            Toggle { checked <=> root.bar-search; toggled(shown) => { root.bar-item-changed("search", shown); } }
+        }
+        SettingRow { label: "Media";
+            Toggle { checked <=> root.bar-media; toggled(shown) => { root.bar-item-changed("media", shown); } }
+        }
+        SettingRow { label: "Clock";
+            Toggle { checked <=> root.bar-clock; toggled(shown) => { root.bar-item-changed("clock", shown); } }
+        }
+        SettingRow { label: "Automations";
+            Toggle { checked <=> root.bar-automations; toggled(shown) => { root.bar-item-changed("automations", shown); } }
+        }
+        SettingRow { label: "System stats";
+            Toggle { checked <=> root.bar-system; toggled(shown) => { root.bar-item-changed("system", shown); } }
+        }
+        SettingRow { label: "Bluetooth";
+            Toggle { checked <=> root.bar-bluetooth; toggled(shown) => { root.bar-item-changed("bluetooth", shown); } }
+        }
+        SettingRow { label: "Wi-Fi";
+            Toggle { checked <=> root.bar-wifi; toggled(shown) => { root.bar-item-changed("wifi", shown); } }
+        }
+        SettingRow { label: "Battery";
+            Toggle { checked <=> root.bar-battery; toggled(shown) => { root.bar-item-changed("battery", shown); } }
+        }
+        SettingRow { label: "Control panel";
+            Toggle { checked <=> root.bar-control; toggled(shown) => { root.bar-item-changed("control", shown); } }
+        }
+        SettingRow { label: "Breadd's widgets";
+            Toggle { checked <=> root.bar-widgets; toggled(shown) => { root.bar-item-changed("widgets", shown); } }
+        }
+        Rectangle { height: 14px; }
+    }
+
+    if root.knead: Rectangle { height: 16px; }
 
     GroupBox {
         title: "Windows";

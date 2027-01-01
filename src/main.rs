@@ -307,9 +307,11 @@ fn main() -> anyhow::Result<()> {
     let appearance_weak = window.as_weak();
     std::thread::spawn(move || {
         let appearance = data::load_appearance();
+        let bar = desktop::load_bar();
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(window) = appearance_weak.upgrade() {
                 apply_appearance(&window, &appearance);
+                apply_bar_settings(&window, &bar);
             }
         });
     });
@@ -478,6 +480,37 @@ fn main() -> anyhow::Result<()> {
         }
     });
 
+    let window_weak = window.as_weak();
+    window.on_bar_position_changed(move |index| {
+        let Some(window) = window_weak.upgrade() else {
+            return;
+        };
+        let position = desktop::position_name(index.max(0) as usize);
+        match desktop::save_bar_position(position) {
+            Ok(()) => window.set_appearance_status("".into()),
+            Err(err) => {
+                window.set_appearance_status(
+                    format!("Could not save the bar position: {err}").into(),
+                );
+                apply_bar_settings(&window, &desktop::load_bar());
+            }
+        }
+    });
+
+    let window_weak = window.as_weak();
+    window.on_bar_item_changed(move |id, shown| {
+        let Some(window) = window_weak.upgrade() else {
+            return;
+        };
+        match desktop::save_bar_item(id.as_str(), shown) {
+            Ok(()) => window.set_appearance_status("".into()),
+            Err(err) => {
+                window.set_appearance_status(format!("Could not save the bar item: {err}").into());
+                apply_bar_settings(&window, &desktop::load_bar());
+            }
+        }
+    });
+
     // Keep the Svelte screenshot invocation while accepting the original
     // Slint shorthand `--page VIEW --screenshot FILE`.
     let mut page = None;
@@ -581,8 +614,10 @@ fn main() -> anyhow::Result<()> {
             repaint();
             let appearance = data::load_appearance();
             let refresh_weak = look_weak.clone();
+            let bar = desktop::load_bar();
             let _ = look_weak.upgrade_in_event_loop(move |window| {
                 apply_appearance(&window, &appearance);
+                apply_bar_settings(&window, &bar);
             });
             std::thread::spawn(move || {
                 let listing = knead_theme::load();
@@ -2176,6 +2211,21 @@ fn apply_appearance(window: &AppWindow, appearance: &data::Appearance) {
     window.set_shadow_range(appearance.shadow_range as f32);
     window.set_resize_on_border(appearance.resize_on_border);
     window.set_layout_index(if appearance.layout == "master" { 1 } else { 0 });
+}
+
+fn apply_bar_settings(window: &AppWindow, bar: &desktop::BarSettings) {
+    window.set_bar_position_index(desktop::position_index(&bar.position) as i32);
+    window.set_bar_workspaces(bar.item_shown("workspaces"));
+    window.set_bar_search(bar.item_shown("search"));
+    window.set_bar_media(bar.item_shown("media"));
+    window.set_bar_clock(bar.item_shown("clock"));
+    window.set_bar_automations(bar.item_shown("automations"));
+    window.set_bar_system(bar.item_shown("system"));
+    window.set_bar_bluetooth(bar.item_shown("bluetooth"));
+    window.set_bar_wifi(bar.item_shown("wifi"));
+    window.set_bar_battery(bar.item_shown("battery"));
+    window.set_bar_control(bar.item_shown("control"));
+    window.set_bar_widgets(bar.item_shown("widgets"));
 }
 
 fn read_appearance(window: &AppWindow) -> data::Appearance {
