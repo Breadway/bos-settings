@@ -1,7 +1,7 @@
 import { Theme, FocusView, PillButton } from "theme.slint";
 import { Sidebar, NavItem, NavGroup, Tabs } from "sidebar.slint";
 import { HomePage, QuickTile, AttentionRow, HomeSummary, HomeTask } from "home.slint";
-import { AppearancePage, MonitorOption, ThemeCard, ThemePreviewTokens, WallpaperThumb } from "appearance.slint";
+import { AppearancePage, MonitorOption, ThemeCard, ThemePreviewTokens, KneadThemeCard, KneadSketch, WallpaperThumb } from "appearance.slint";
 import { AboutPage, AboutCheck } from "about.slint";
 import { SpecPage, SpecBlock, SpecRow, UpdateStep } from "spec.slint";
 
@@ -12,7 +12,7 @@ export struct SearchHit {
     target: string,
 }
 
-export { Theme, NavItem, NavGroup, QuickTile, AttentionRow, HomeSummary, HomeTask, ThemeCard, ThemePreviewTokens, WallpaperThumb, AboutCheck, SpecBlock, SpecRow, UpdateStep }
+export { Theme, NavItem, NavGroup, QuickTile, AttentionRow, HomeSummary, HomeTask, ThemeCard, ThemePreviewTokens, KneadThemeCard, KneadSketch, WallpaperThumb, AboutCheck, SpecBlock, SpecRow, UpdateStep }
 
 export component AppWindow inherits Window {
     title: "BOS Settings";
@@ -100,6 +100,8 @@ export component AppWindow inherits Window {
     in-out property <bool> bar-widgets;
     in-out property <string> appearance-status;
     in property <[ThemeCard]> themes;
+    in property <[KneadThemeCard]> knead-themes;
+    in property <string> knead-theme-error;
     in-out property <string> active-theme;
     in property <image> wallpaper;
     in property <string> wallpaper-name;
@@ -398,6 +400,8 @@ export component AppWindow inherits Window {
                                 bar-widgets <=> root.bar-widgets;
                                 status <=> appearance-status;
                                 themes: root.themes;
+                                knead-themes: root.knead-themes;
+                                knead-theme-error: root.knead-theme-error;
                                 active-theme <=> root.active-theme;
                                 wallpaper: root.wallpaper;
                                 wallpaper-name: root.wallpaper-name;

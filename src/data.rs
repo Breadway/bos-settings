@@ -1597,6 +1597,7 @@ pub struct LibItem {
 
 pub struct Extra {
     pub themes: Vec<shell_preview::ThemeInfo>,
+    pub knead: crate::knead_theme::Listing,
     pub active_theme: String,
     pub wallpaper: Option<String>,
     pub wallpaper_name: String,
@@ -1635,12 +1636,23 @@ fn shell_toml() -> PathBuf {
 }
 
 pub fn load_extra() -> Extra {
-    let themes = shell_preview::list();
-    let active_theme = active_theme();
+    let knead_running = crate::desktop::is_knead();
+    let knead = if knead_running {
+        crate::knead_theme::load()
+    } else {
+        crate::knead_theme::Listing::default()
+    };
+    let themes = shell_themes();
+    let active_theme = if knead_running {
+        knead.chosen.clone().unwrap_or_default()
+    } else {
+        active_theme()
+    };
     let (wallpaper, wallpaper_name) = current_wallpaper();
     let library_dir = home_dir().join("Pictures/Backgrounds");
     Extra {
         themes,
+        knead,
         active_theme,
         wallpaper,
         wallpaper_name,
@@ -1650,6 +1662,20 @@ pub fn load_extra() -> Extra {
         font: text_prefs().1,
         monitors: live_monitors(),
         wallpapers: wallpapers_by_output(),
+    }
+}
+
+/// The old bread-theme picker list is for Hyprland only. Knead has its own
+/// schema and its own themes, so pre-Knead themes must not reach its page.
+pub fn shell_themes() -> Vec<shell_preview::ThemeInfo> {
+    shell_themes_for(crate::desktop::is_knead())
+}
+
+fn shell_themes_for(knead_running: bool) -> Vec<shell_preview::ThemeInfo> {
+    if knead_running {
+        Vec::new()
+    } else {
+        shell_preview::list()
     }
 }
 
@@ -1707,7 +1733,27 @@ fn active_theme() -> String {
         .unwrap_or_else(|| "liquid-motion".into())
 }
 
+pub fn set_knead_theme(dir: &Path, id: &str) -> Result<(), String> {
+    if !id.is_empty() {
+        if id.contains('/') || id.contains('\\') || id == "." || id == ".." {
+            return Err(format!("invalid Knead theme name '{id}'"));
+        }
+        let themes = dir.join("themes");
+        let file = themes.join(format!("{id}.json"));
+        if !file.is_file() {
+            return Err(format!("no Knead theme named '{id}'"));
+        }
+        if !crate::knead_theme::theme_is_compatible(&themes, id) {
+            return Err(format!("'{id}' is not a Knead theme"));
+        }
+    }
+    crate::desktop::set_theme_in(dir, id)
+}
+
 pub fn set_theme(id: &str) -> Result<(), String> {
+    if crate::desktop::is_knead() {
+        return set_knead_theme(&crate::desktop::knead_dir(), id);
+    }
     if !bread_theme::shell::list()
         .iter()
         .any(|theme| theme.id == id)
@@ -2139,4 +2185,45 @@ pub fn copy_to_clipboard(text: &str) -> Result<(), String> {
     }
     child.wait().map_err(|e| e.to_string())?;
     Ok(())
+}
+
+#[cfg(test)]
+mod knead_theme_choice_tests {
+    use super::*;
+
+    #[test]
+    fn choosing_a_knead_theme_keeps_the_look_file_and_allows_none() {
+        let dir = std::env::temp_dir().join(format!("bset-208-choice-{}", std::process::id()));
+        let themes = dir.join("themes");
+        std::fs::create_dir_all(&themes).unwrap();
+        std::fs::write(themes.join("aurora.json"), "{}").unwrap();
+        std::fs::write(themes.join("old.json"), "[tokens]\nradius = 4\n").unwrap();
+        std::fs::write(
+            dir.join("look.json"),
+            r#"{"theme":"old","gaps_in":6,"parts":{"bar":"/tmp/b.json"}}"#,
+        )
+        .unwrap();
+        set_knead_theme(&dir, "aurora").unwrap();
+        let after: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("look.json")).unwrap()).unwrap();
+        assert_eq!(after["theme"], "aurora");
+        assert_eq!(after["gaps_in"], 6);
+        assert_eq!(after["parts"]["bar"], "/tmp/b.json");
+        assert!(set_knead_theme(&dir, "missing").is_err());
+        assert!(set_knead_theme(&dir, "old").is_err());
+        assert!(set_knead_theme(&dir, "../aurora").is_err());
+        assert!(set_knead_theme(&dir, "nested/aurora").is_err());
+        assert!(set_knead_theme(&dir, "..").is_err());
+        set_knead_theme(&dir, "").unwrap();
+        let after: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("look.json")).unwrap()).unwrap();
+        assert_eq!(after["theme"], "");
+        assert_eq!(after["gaps_in"], 6);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pre_knead_shell_themes_are_not_loaded_for_knead() {
+        assert!(super::shell_themes_for(true).is_empty());
+    }
 }
