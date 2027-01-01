@@ -1642,7 +1642,7 @@ pub fn load_extra() -> Extra {
     } else {
         crate::knead_theme::Listing::default()
     };
-    let themes = shell_themes_for(knead_running);
+    let themes = shell_themes();
     let active_theme = if knead_running {
         knead.chosen.clone().unwrap_or_default()
     } else {
@@ -1667,6 +1667,10 @@ pub fn load_extra() -> Extra {
 
 /// The old bread-theme picker list is for Hyprland only. Knead has its own
 /// schema and its own themes, so pre-Knead themes must not reach its page.
+pub fn shell_themes() -> Vec<shell_preview::ThemeInfo> {
+    shell_themes_for(crate::desktop::is_knead())
+}
+
 fn shell_themes_for(knead_running: bool) -> Vec<shell_preview::ThemeInfo> {
     if knead_running {
         Vec::new()
@@ -1731,9 +1735,16 @@ fn active_theme() -> String {
 
 pub fn set_knead_theme(dir: &Path, id: &str) -> Result<(), String> {
     if !id.is_empty() {
-        let file = dir.join("themes").join(format!("{id}.json"));
+        if id.contains('/') || id.contains('\\') || id == "." || id == ".." {
+            return Err(format!("invalid Knead theme name '{id}'"));
+        }
+        let themes = dir.join("themes");
+        let file = themes.join(format!("{id}.json"));
         if !file.is_file() {
             return Err(format!("no Knead theme named '{id}'"));
+        }
+        if !crate::knead_theme::theme_is_compatible(&themes, id) {
+            return Err(format!("'{id}' is not a Knead theme"));
         }
     }
     crate::desktop::set_theme_in(dir, id)
@@ -2186,6 +2197,7 @@ mod knead_theme_choice_tests {
         let themes = dir.join("themes");
         std::fs::create_dir_all(&themes).unwrap();
         std::fs::write(themes.join("aurora.json"), "{}").unwrap();
+        std::fs::write(themes.join("old.json"), "[tokens]\nradius = 4\n").unwrap();
         std::fs::write(
             dir.join("look.json"),
             r#"{"theme":"old","gaps_in":6,"parts":{"bar":"/tmp/b.json"}}"#,
@@ -2198,6 +2210,10 @@ mod knead_theme_choice_tests {
         assert_eq!(after["gaps_in"], 6);
         assert_eq!(after["parts"]["bar"], "/tmp/b.json");
         assert!(set_knead_theme(&dir, "missing").is_err());
+        assert!(set_knead_theme(&dir, "old").is_err());
+        assert!(set_knead_theme(&dir, "../aurora").is_err());
+        assert!(set_knead_theme(&dir, "nested/aurora").is_err());
+        assert!(set_knead_theme(&dir, "..").is_err());
         set_knead_theme(&dir, "").unwrap();
         let after: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(dir.join("look.json")).unwrap()).unwrap();

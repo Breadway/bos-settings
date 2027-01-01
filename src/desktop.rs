@@ -106,7 +106,11 @@ fn look_file() -> PathBuf {
 pub fn set_theme_in(dir: &Path, name: &str) -> Result<(), String> {
     let mut values = Map::new();
     values.insert("theme".into(), Value::String(name.into()));
-    save_look_at(&dir.join("look.json"), &values, false)
+    save_look_at(&dir.join("look.json"), &values, false)?;
+    if is_knead() {
+        let _ = reload();
+    }
+    Ok(())
 }
 
 fn read_look_at(path: &std::path::Path) -> Map<String, Value> {

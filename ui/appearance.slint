@@ -152,7 +152,7 @@ component KneadSketchView inherits Rectangle {
     property <length> bar-w: bar-vertical ? bar-size : root.width - pad * 2;
     property <length> bar-h: bar-vertical ? root.height - pad * 2 : bar-size;
     clip: true;
-    border-radius: 8px;
+    border-radius: max(0px, min(12px, sketch.card-radius * 0.5));
     background: sketch.panel;
 
     if sketch.has-wallpaper: Image {
@@ -233,6 +233,14 @@ component KneadSketchView inherits Rectangle {
             height: max(2px, parent.height * 0.11);
             border-radius: 1px;
             background: sketch.active-border;
+            Rectangle {
+                x: 1px;
+                y: 1px;
+                width: max(2px, parent.width * 0.35);
+                height: max(1px, parent.height - 2px);
+                border-radius: 1px;
+                background: sketch.on-accent;
+            }
         }
         Rectangle {
             x: 5px;
@@ -263,6 +271,8 @@ component KneadSketchView inherits Rectangle {
         width: root.bar-w;
         height: root.bar-h;
         background: sketch.panel;
+        border-color: sketch.line;
+        border-width: max(0px, min(2px, sketch.border-size * 0.5));
         border-radius: root.bar-radius;
         clip: true;
         if !root.bar-vertical: HorizontalLayout {

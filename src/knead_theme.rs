@@ -356,14 +356,11 @@ fn compatible_in(dir: &Path, name: &str, seen: &mut HashSet<String>) -> bool {
     let Ok(text) = std::fs::read_to_string(dir.join(format!("{name}.json"))) else {
         return true;
     };
-    if !text.trim_start().starts_with('{') {
-        return false;
-    }
     let Ok(value) = serde_json::from_str::<Value>(&text) else {
-        return true;
+        return !legacy_toml(&text);
     };
     let Some(object) = value.as_object() else {
-        return false;
+        return true;
     };
     if object
         .keys()
@@ -379,6 +376,18 @@ fn compatible_in(dir: &Path, name: &str, seen: &mut HashSet<String>) -> bool {
             .all(|parent| compatible_in(dir, parent, seen)),
         _ => true,
     }
+}
+
+fn legacy_toml(text: &str) -> bool {
+    let Ok(value) = text.parse::<toml::Value>() else {
+        return false;
+    };
+    let Some(table) = value.as_table() else {
+        return false;
+    };
+    table
+        .keys()
+        .any(|key| PRE_KNEAD_ROOTS.contains(&key.as_str()))
 }
 
 #[cfg(test)]
@@ -598,8 +607,24 @@ mod tests {
         .unwrap();
         std::fs::write(dir.join("child-of-old.json"), r#"{"extends":"old-schema"}"#).unwrap();
         std::fs::write(dir.join("mistake.json"), "{\"panel_colour\": }").unwrap();
+        std::fs::write(dir.join("empty.json"), "").unwrap();
+        std::fs::write(
+            dir.join("bom.json"),
+            "\u{feff}{\"panel_colour\":\"rgba(1e1e2eff)\"}",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("spaced.json"),
+            "  \n{\"panel_colour\":\"rgba(1e1e2eff)\"}\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("cut.json"), "{\"panel_colour\":").unwrap();
         assert!(theme_is_compatible(&dir, "current"));
         assert!(theme_is_compatible(&dir, "mistake"));
+        assert!(theme_is_compatible(&dir, "empty"));
+        assert!(theme_is_compatible(&dir, "bom"));
+        assert!(theme_is_compatible(&dir, "spaced"));
+        assert!(theme_is_compatible(&dir, "cut"));
         assert!(!theme_is_compatible(&dir, "old-toml"));
         assert!(!theme_is_compatible(&dir, "old-schema"));
         assert!(!theme_is_compatible(&dir, "child-of-old"));
@@ -610,6 +635,10 @@ mod tests {
                 { "name": "old-schema", "wrong": "themes/old-schema.json: unknown id" },
                 { "name": "child-of-old", "wrong": null },
                 { "name": "mistake", "wrong": "themes/mistake.json: expected value" },
+                { "name": "empty", "wrong": "themes/empty.json: expected value" },
+                { "name": "bom", "wrong": "themes/bom.json: expected value" },
+                { "name": "spaced", "wrong": "themes/spaced.json: bad colour" },
+                { "name": "cut", "wrong": "themes/cut.json: EOF" },
             ],
             "chosen": "current",
         });
@@ -624,17 +653,22 @@ mod tests {
             |name| theme_is_compatible(&dir, name),
         );
         let ids: Vec<&str> = listing.themes.iter().map(|card| card.id.as_str()).collect();
-        assert_eq!(ids, vec!["", "current", "mistake"]);
+        assert_eq!(
+            ids,
+            vec!["", "current", "mistake", "empty", "bom", "spaced", "cut"]
+        );
         assert_eq!(asked, vec!["", "current", "current"]);
         assert!(!listing.themes[0].chosen);
         assert!(listing.themes[1].chosen);
         assert_eq!(listing.themes[1].sketches.len(), 2);
-        let mistake = &listing.themes[2];
-        assert_eq!(
-            mistake.error.as_deref(),
-            Some("themes/mistake.json: expected value")
-        );
-        assert!(mistake.sketches.is_empty());
+        for card in &listing.themes[2..] {
+            assert!(
+                card.error.is_some(),
+                "{} should keep its mistake",
+                card.name
+            );
+            assert!(card.sketches.is_empty());
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

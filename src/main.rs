@@ -605,26 +605,33 @@ fn main() -> anyhow::Result<()> {
         let recolour = move || {
             let _ = theme_weak.upgrade_in_event_loop(move |window| {
                 apply_palette(&window);
-                apply_theme_cards(&window, &data::shell_preview::list());
+                apply_theme_cards(&window, &data::shell_themes());
             });
         };
         let look_weak = window.as_weak();
         let repaint = recolour.clone();
+        let (knead_tx, knead_rx) = std::sync::mpsc::channel::<()>();
+        if desktop::is_knead() {
+            let worker_weak = window.as_weak();
+            std::thread::spawn(move || {
+                while knead_rx.recv().is_ok() {
+                    while knead_rx.try_recv().is_ok() {}
+                    let listing = knead_theme::load();
+                    let _ = worker_weak.upgrade_in_event_loop(move |window| {
+                        apply_knead_cards(&window, &listing);
+                    });
+                }
+            });
+        }
         desktop::follow_look(move || {
             repaint();
             let appearance = data::load_appearance();
-            let refresh_weak = look_weak.clone();
             let bar = desktop::load_bar();
             let _ = look_weak.upgrade_in_event_loop(move |window| {
                 apply_appearance(&window, &appearance);
                 apply_bar_settings(&window, &bar);
             });
-            std::thread::spawn(move || {
-                let listing = knead_theme::load();
-                let _ = refresh_weak.upgrade_in_event_loop(move |window| {
-                    apply_knead_cards(&window, &listing);
-                });
-            });
+            let _ = knead_tx.send(());
         });
         theme::watch_changes(recolour);
     }
@@ -1852,9 +1859,7 @@ fn apply_knead_cards(window: &AppWindow, listing: &knead_theme::Listing) {
         .collect();
     window.set_knead_themes(slint::ModelRc::new(slint::VecModel::from(cards)));
     window.set_knead_theme_error(listing.error.clone().unwrap_or_default().into());
-    if let Some(chosen) = &listing.chosen {
-        window.set_active_theme(chosen.clone().into());
-    }
+    window.set_active_theme(listing.chosen.clone().unwrap_or_default().into());
 }
 
 fn apply_extra(window: &AppWindow, extra: &data::Extra) {
