@@ -1,4 +1,4 @@
-//! hypr/bos-settings-v2.json plus the managed Lua include, matching the
+//! bos-settings-v2.json (Knead's folder, else hypr) plus the managed Lua include, matching the
 //! old desktop preferences backend. Saving updates the JSON, the include,
 //! the hook in hyprland.lua, GTK font and cursor sizes, then reloads Hyprland.
 
@@ -48,7 +48,7 @@ fn config_dir() -> PathBuf {
 }
 
 fn path() -> PathBuf {
-    config_dir().join("hypr/bos-settings-v2.json")
+    crate::config::config_file("bos-settings-v2.json")
 }
 
 pub fn load() -> Preferences {
@@ -57,7 +57,7 @@ pub fn load() -> Preferences {
         .and_then(|text| serde_json::from_str(&text).ok())
         .unwrap_or_default();
     if !path().exists() {
-        if let Ok(text) = std::fs::read_to_string(config_dir().join("hypr/settings.json")) {
+        if let Ok(text) = std::fs::read_to_string(crate::config::config_file("settings.json")) {
             if let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) {
                 if let Some(natural) = value.get("natural_scroll").and_then(|v| v.as_bool()) {
                     prefs.natural_scroll = natural;
@@ -213,7 +213,7 @@ pub fn save_to(prefs: &Preferences, config_dir: &Path, knead: bool) -> Result<()
                 .into(),
         ),
     };
-    let stored_path = hypr_dir.join("bos-settings-v2.json");
+    let stored_path = crate::config::config_file_at(config_dir, "bos-settings-v2.json");
     let mut stored = std::fs::read_to_string(&stored_path)
         .ok()
         .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
@@ -229,10 +229,12 @@ pub fn save_to(prefs: &Preferences, config_dir: &Path, knead: bool) -> Result<()
     if let Some(text) = main_text {
         write_atomic(&main, &text)?;
     }
-    write_atomic(
-        &stored_path,
+    crate::config::write_shared_at(
+        config_dir,
+        "bos-settings-v2.json",
         &serde_json::to_string_pretty(&stored).map_err(|error| error.to_string())?,
-    )?;
+    )
+    .map_err(|error| error.to_string())?;
     save_gtk(prefs, config_dir)
 }
 

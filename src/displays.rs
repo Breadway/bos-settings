@@ -351,7 +351,7 @@ pub fn statement(monitor: &Monitor) -> Result<String, String> {
 }
 
 fn rules_path() -> std::path::PathBuf {
-    crate::config::config_dir().join("hypr/monitors.json")
+    crate::config::config_file("monitors.json")
 }
 
 fn read_rule_objects() -> Vec<serde_json::Map<String, serde_json::Value>> {
@@ -435,7 +435,7 @@ fn save_rules(layout: &[Monitor]) -> Result<(), String> {
     }
     let root = serde_json::json!({ "monitors": merge_rules(read_rule_objects(), layout) });
     let text = serde_json::to_string_pretty(&root).map_err(|error| error.to_string())?;
-    crate::config::atomic_write(&path, &text).map_err(|error| error.to_string())
+    crate::config::write_shared("monitors.json", &text).map_err(|error| error.to_string())
 }
 
 const OVERRIDES: &str = "bos-settings-display-overrides.lua";

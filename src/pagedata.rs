@@ -572,25 +572,10 @@ struct NotifPrefs {
 }
 
 fn notification_prefs() -> Option<NotifPrefs> {
-    let out = Command::new("busctl")
-        .args([
-            "--timeout=2",
-            "--user",
-            "--json=short",
-            "call",
-            "org.freedesktop.Notifications",
-            "/dev/breadway/Bar",
-            "dev.breadway.Bar",
-            "GetNotificationPreferences",
-        ])
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let value: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
-    let text = value.get("data")?.get(0)?.as_str()?.to_string();
-    let prefs: serde_json::Value = serde_json::from_str(&text).ok()?;
+    // One bounded reader for the bar (BSET-190): going through
+    // `notifications::load` means this page and Home share the same
+    // timeout and parser instead of a second hand-rolled copy.
+    let prefs = crate::notifications::load().ok()?;
     let apps = prefs
         .get("apps")
         .and_then(|v| v.as_object())
@@ -1277,7 +1262,7 @@ fn terminal_bind_command_from_binds(text: &str) -> Option<String> {
 }
 
 fn read_terminal_bind_command() -> Option<String> {
-    let text = std::fs::read_to_string(config_dir().join("hypr/binds.json")).ok()?;
+    let text = std::fs::read_to_string(crate::config::config_file("binds.json")).ok()?;
     terminal_bind_command_from_binds(&text)
 }
 
@@ -3588,7 +3573,7 @@ fn startup_unlocked() -> bool {
 }
 
 fn autostart_json_path() -> PathBuf {
-    config_dir().join("hypr/autostart.json")
+    crate::config::config_file("autostart.json")
 }
 
 #[derive(Clone)]
@@ -3598,7 +3583,7 @@ struct AutostartRow {
     enabled: bool,
 }
 
-/// The same hypr/autostart.json the old page edits.
+/// The same autostart.json (Knead's folder, else hypr) the old page edits.
 fn autostart_rows() -> Vec<AutostartRow> {
     let text = std::fs::read_to_string(autostart_json_path()).unwrap_or_default();
     parse_autostart(&text)
@@ -3633,7 +3618,7 @@ fn parse_autostart(text: &str) -> Vec<AutostartRow> {
 }
 
 fn save_autostart_rows(rows: &[AutostartRow]) -> Result<(), String> {
-    crate::config::atomic_write(&autostart_json_path(), &autostart_body(rows)?)
+    crate::config::write_shared("autostart.json", &autostart_body(rows)?)
         .map_err(|error| error.to_string())
 }
 
@@ -7744,10 +7729,10 @@ const FOLLOW_MOUSE_MODES: [(&str, &str); 4] = [
     ("3", "Mouse and keys independent"),
 ];
 
-/// A setting in hypr/settings.json that this app edits alongside its own
+/// A setting in settings.json (Knead's folder, else hypr) that this app edits alongside its own
 /// managed files. Unknown keys and comments-free JSON siblings are kept.
 fn save_hypr_setting(key: &str, value: serde_json::Value) -> Result<(), String> {
-    let path = config_dir().join("hypr/settings.json");
+    let path = crate::config::config_file("settings.json");
     let mut stored = match std::fs::read_to_string(&path) {
         Ok(text) => {
             serde_json::from_str::<serde_json::Value>(&text).map_err(|error| error.to_string())?
@@ -7759,8 +7744,8 @@ fn save_hypr_setting(key: &str, value: serde_json::Value) -> Result<(), String> 
         .as_object_mut()
         .ok_or("appearance settings must be a JSON object")?
         .insert(key.into(), value);
-    crate::config::atomic_write(
-        &path,
+    crate::config::write_shared(
+        "settings.json",
         &serde_json::to_string_pretty(&stored).map_err(|error| error.to_string())?,
     )
     .map_err(|error| error.to_string())?;
@@ -7769,7 +7754,7 @@ fn save_hypr_setting(key: &str, value: serde_json::Value) -> Result<(), String> 
 }
 
 fn follow_mouse() -> i64 {
-    std::fs::read_to_string(config_dir().join("hypr/settings.json"))
+    std::fs::read_to_string(crate::config::config_file("settings.json"))
         .ok()
         .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
         .and_then(|config| {
@@ -11183,7 +11168,7 @@ const KEYBOARD_LAYOUTS: [(&str, &str); 30] = [
 ];
 
 fn configured_keyboard_layout() -> String {
-    std::fs::read_to_string(config_dir().join("hypr/settings.json"))
+    std::fs::read_to_string(crate::config::config_file("settings.json"))
         .ok()
         .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
         .and_then(|config| config.get("kb_layout")?.as_str().map(String::from))
@@ -11216,7 +11201,7 @@ fn keyboard_action(id: &str, action: &str, checked: bool) -> Result<(), String> 
         let current = configured_keyboard_layout();
         let choices = keyboard_layout_choices(&current);
         let (next, _) = choices.get(index).ok_or("Unknown keyboard layout")?;
-        let path = config_dir().join("hypr/settings.json");
+        let path = crate::config::config_file("settings.json");
         let mut stored = match std::fs::read_to_string(&path) {
             Ok(text) => serde_json::from_str::<serde_json::Value>(&text)
                 .map_err(|error| error.to_string())?,
@@ -11230,8 +11215,8 @@ fn keyboard_action(id: &str, action: &str, checked: bool) -> Result<(), String> 
             "kb_layout".into(),
             serde_json::Value::String((*next).into()),
         );
-        crate::config::atomic_write(
-            &path,
+        crate::config::write_shared(
+            "settings.json",
             &serde_json::to_string_pretty(&stored).map_err(|error| error.to_string())?,
         )
         .map_err(|error| error.to_string())?;

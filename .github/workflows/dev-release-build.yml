@@ -55,6 +55,12 @@ jobs:
           name: bos-settings-dev-symbols
           path: symbols/
 
+      - name: install cargo-about
+        run: cargo install cargo-about --locked --version 0.9.3 --features cli
+
+      - name: generate third-party notices
+        run: cargo about generate --locked --config about.toml --output-file THIRD_PARTY_NOTICES.txt about.hbs
+
       - name: stage artifacts
         run: |
           set -euo pipefail
@@ -66,6 +72,7 @@ jobs:
           cp "LICENSE" dist/
           cp "bakery.toml" dist/
           cp "dev-deps.lock.txt" dist/
+          cp "THIRD_PARTY_NOTICES.txt" dist/
 
       - uses: actions/upload-artifact@v4
         with:

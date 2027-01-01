@@ -46,6 +46,43 @@ pub fn config_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(".config"))
 }
 
+/// The file called `name` as Knead reads it: Knead's own folder when the
+/// file is there, and the hypr folder otherwise. Knead copies hypr files
+/// into its folder on its first boot, and from then on its copies win.
+pub fn config_file(name: &str) -> PathBuf {
+    config_file_at(&config_dir(), name)
+}
+
+pub(crate) fn config_file_at(base: &Path, name: &str) -> PathBuf {
+    let own = base.join("knead").join(name);
+    if own.exists() {
+        own
+    } else {
+        base.join("hypr").join(name)
+    }
+}
+
+/// Write a shared JSON file where Knead reads it. When the other folder
+/// already has a copy, the same contents go there too, so Hyprland stays
+/// in step; a copy is never created in a folder that has none.
+pub fn write_shared(name: &str, contents: &str) -> std::io::Result<()> {
+    write_shared_at(&config_dir(), name, contents)
+}
+
+pub(crate) fn write_shared_at(base: &Path, name: &str, contents: &str) -> std::io::Result<()> {
+    let primary = config_file_at(base, name);
+    atomic_write(&primary, contents)?;
+    let other = if primary == base.join("knead").join(name) {
+        base.join("hypr").join(name)
+    } else {
+        base.join("knead").join(name)
+    };
+    if other.exists() {
+        let _ = atomic_write(&other, contents);
+    }
+    Ok(())
+}
+
 fn get<'a>(doc: &'a DocumentMut, path: &[&str]) -> Option<&'a Item> {
     let mut table = doc.as_table();
     let (last, parents) = path.split_last()?;
@@ -183,5 +220,54 @@ mod tests {
         let doc: DocumentMut = "empty = []\n".parse().unwrap();
         assert_eq!(get_str_list_strict(&doc, &["empty"]), Some(Vec::new()));
         assert_eq!(get_str_list_strict(&doc, &["missing"]), None);
+    }
+
+    fn base(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("bos-settings-config-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("hypr")).unwrap();
+        std::fs::create_dir_all(dir.join("knead")).unwrap();
+        dir
+    }
+
+    #[test]
+    fn kneads_own_file_wins_else_hypr() {
+        let base = base("pick");
+        std::fs::write(base.join("hypr/settings.json"), "hypr").unwrap();
+        assert_eq!(
+            config_file_at(&base, "settings.json"),
+            base.join("hypr/settings.json")
+        );
+        std::fs::write(base.join("knead/settings.json"), "knead").unwrap();
+        assert_eq!(
+            config_file_at(&base, "settings.json"),
+            base.join("knead/settings.json")
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn writes_go_where_knead_reads_and_mirror_only_existing_copies() {
+        let base = base("write");
+        std::fs::write(base.join("hypr/monitors.json"), "old hypr").unwrap();
+        write_shared_at(&base, "monitors.json", "new").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(base.join("hypr/monitors.json")).unwrap(),
+            "new"
+        );
+        assert!(!base.join("knead/monitors.json").exists());
+
+        std::fs::write(base.join("knead/monitors.json"), "old knead").unwrap();
+        write_shared_at(&base, "monitors.json", "newer").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(base.join("knead/monitors.json")).unwrap(),
+            "newer"
+        );
+        assert_eq!(
+            std::fs::read_to_string(base.join("hypr/monitors.json")).unwrap(),
+            "newer"
+        );
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
