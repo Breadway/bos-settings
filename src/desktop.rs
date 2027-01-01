@@ -94,18 +94,173 @@ fn look_file() -> PathBuf {
         .join("look.json")
 }
 
-/// Change Knead's own look file, which wins over `settings.json`. With
-/// `only_known`, settings that are not in it already are left out.
-pub fn save_look(values: &Map<String, Value>, only_known: bool) -> Result<(), String> {
-    let path = look_file();
-    let text = std::fs::read_to_string(&path).unwrap_or_else(|_| "{}".into());
+fn read_look_at(path: &std::path::Path) -> Map<String, Value> {
+    let text = std::fs::read_to_string(path).unwrap_or_else(|_| "{}".into());
+    serde_json::from_str(&text).unwrap_or_default()
+}
+
+fn save_look_at(
+    path: &std::path::Path,
+    values: &Map<String, Value>,
+    only_known: bool,
+) -> Result<(), String> {
+    let text = std::fs::read_to_string(path).unwrap_or_else(|_| "{}".into());
     let mut all: Map<String, Value> =
         serde_json::from_str(&text).map_err(|error| format!("{}: {error}", path.display()))?;
     if !merge(&mut all, values, only_known) {
         return Ok(());
     }
     let text = serde_json::to_string_pretty(&all).map_err(|error| error.to_string())?;
-    crate::config::atomic_write(&path, &text).map_err(|error| error.to_string())
+    crate::config::atomic_write(path, &text).map_err(|error| error.to_string())
+}
+
+/// Change Knead's own look file, which wins over `settings.json`. With
+/// `only_known`, settings that are not in it already are left out.
+pub fn save_look(values: &Map<String, Value>, only_known: bool) -> Result<(), String> {
+    save_look_at(&look_file(), values, only_known)
+}
+
+pub const BAR_POSITIONS: [&str; 4] = ["top", "bottom", "left", "right"];
+
+/// Each switch in Settings and the look keys it hides. Knead treats the
+/// four theme widget positions as breadd's widgets.
+pub const BAR_ITEMS: [(&str, &str, &[&str]); 11] = [
+    ("workspaces", "Workspaces", &["workspaces"]),
+    ("search", "Search", &["search"]),
+    ("media", "Media", &["media"]),
+    ("clock", "Clock", &["clock"]),
+    ("automations", "Automations", &["automations"]),
+    ("system", "System stats", &["system"]),
+    ("bluetooth", "Bluetooth", &["bluetooth"]),
+    ("wifi", "Wi-Fi", &["wifi"]),
+    ("battery", "Battery", &["battery"]),
+    ("control", "Control panel", &["control"]),
+    (
+        "widgets",
+        "Breadd's widgets",
+        &[
+            "right_of_workspaces",
+            "left_of_clock",
+            "right_of_clock",
+            "left_of_stats",
+        ],
+    ),
+];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BarSettings {
+    pub position: String,
+    pub hidden: Vec<String>,
+}
+
+impl BarSettings {
+    pub fn item_shown(&self, id: &str) -> bool {
+        let Some(names) = bar_item_names(id) else {
+            return true;
+        };
+        !names
+            .iter()
+            .any(|name| self.hidden.iter().any(|key| key == name))
+    }
+}
+
+pub fn position_index(position: &str) -> usize {
+    BAR_POSITIONS
+        .iter()
+        .position(|side| *side == position)
+        .unwrap_or(0)
+}
+
+pub fn position_name(index: usize) -> &'static str {
+    BAR_POSITIONS.get(index).copied().unwrap_or("top")
+}
+
+pub fn bar_item_names(id: &str) -> Option<&'static [&'static str]> {
+    BAR_ITEMS
+        .iter()
+        .find(|(item, _, _)| *item == id)
+        .map(|(_, _, names)| *names)
+}
+
+pub fn bar_settings_from(look: &Value) -> BarSettings {
+    let position = look["bar_position"]
+        .as_str()
+        .filter(|side| BAR_POSITIONS.contains(side))
+        .unwrap_or("top")
+        .to_string();
+    let hidden = look["bar_hidden"]
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    BarSettings { position, hidden }
+}
+
+/// The effective look, from Knead when it is running and from the file
+/// otherwise. Reading the file keeps the page working before Knead answers.
+/// The file fallback also keeps tests and offline checks independent of a
+/// running desktop.
+fn effective_look() -> Value {
+    if is_knead() {
+        if let Ok(data) = ask(&json!({ "request": "settings" })) {
+            return data;
+        }
+    }
+    Value::Object(read_look_at(&look_file()))
+}
+
+pub fn load_bar() -> BarSettings {
+    bar_settings_from(&effective_look())
+}
+
+fn update_bar_position(values: &mut Map<String, Value>, position: &str) -> Result<(), String> {
+    if !BAR_POSITIONS.contains(&position) {
+        return Err(format!("Unknown bar position: {position}"));
+    }
+    values.insert("bar_position".into(), Value::String(position.to_string()));
+    Ok(())
+}
+
+pub fn update_bar_item(hidden: &mut Vec<String>, id: &str, shown: bool) -> Result<(), String> {
+    let names = bar_item_names(id).ok_or_else(|| format!("Unknown bar item: {id}"))?;
+    if shown {
+        hidden.retain(|key| !names.contains(&key.as_str()));
+    } else {
+        for name in names {
+            if !hidden.iter().any(|key| key == name) {
+                hidden.push((*name).to_string());
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn save_bar_position(position: &str) -> Result<(), String> {
+    let mut values = Map::new();
+    update_bar_position(&mut values, position)?;
+    save_look(&values, false)?;
+    let _ = reload();
+    Ok(())
+}
+
+pub fn save_bar_item(id: &str, shown: bool) -> Result<(), String> {
+    let path = look_file();
+    let saved = read_look_at(&path);
+    let mut hidden = if saved.contains_key("bar_hidden") {
+        bar_settings_from(&Value::Object(saved)).hidden
+    } else {
+        load_bar().hidden
+    };
+    update_bar_item(&mut hidden, id, shown)?;
+    let mut values = Map::new();
+    values.insert("bar_hidden".into(), json!(hidden));
+    save_look(&values, false)?;
+    let _ = reload();
+    Ok(())
 }
 
 /// Returns false if nothing changed.
@@ -149,5 +304,90 @@ mod tests {
         assert!(!merge(&mut all, &new, true));
         assert!(merge(&mut all, &new, false));
         assert_eq!(all["gaps_in"], 4);
+    }
+
+    #[test]
+    fn bar_settings_read_effective_position_and_hidden_items() {
+        let bar = bar_settings_from(&json!({
+            "bar_position": "left",
+            "bar_hidden": ["clock", "shelf"]
+        }));
+        assert_eq!(bar.position, "left");
+        assert!(!bar.item_shown("clock"));
+        assert!(bar.item_shown("workspaces"));
+        assert_eq!(position_index(&bar.position), 2);
+        assert_eq!(position_name(3), "right");
+
+        let defaults = bar_settings_from(&json!({ "bar_position": "sideways" }));
+        assert_eq!(defaults.position, "top");
+        assert_eq!(position_index("missing"), 0);
+    }
+
+    #[test]
+    fn bar_items_keep_unknown_hidden_entries_and_group_widgets() {
+        let mut hidden = vec!["shelf".to_string(), "clock".to_string()];
+        update_bar_item(&mut hidden, "clock", true).unwrap();
+        assert_eq!(hidden, vec!["shelf"]);
+
+        update_bar_item(&mut hidden, "widgets", false).unwrap();
+        assert_eq!(
+            hidden,
+            vec![
+                "shelf",
+                "right_of_workspaces",
+                "left_of_clock",
+                "right_of_clock",
+                "left_of_stats"
+            ]
+        );
+        let bar = BarSettings {
+            position: "top".into(),
+            hidden: hidden.clone(),
+        };
+        assert!(!bar.item_shown("widgets"));
+
+        update_bar_item(&mut hidden, "widgets", true).unwrap();
+        assert_eq!(hidden, vec!["shelf"]);
+        assert!(update_bar_item(&mut hidden, "nope", false).is_err());
+    }
+
+    #[test]
+    fn bar_position_must_be_one_of_the_four_sides() {
+        let mut values = Map::new();
+        assert!(update_bar_position(&mut values, "bottom").is_ok());
+        assert_eq!(values["bar_position"], "bottom");
+        assert!(update_bar_position(&mut values, "middle").is_err());
+    }
+
+    #[test]
+    fn saving_look_keeps_other_fields_intact() {
+        let dir = std::env::temp_dir().join(format!(
+            "bos-settings-look-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("look.json");
+        std::fs::write(&path, r##"{"theme": "paper", "bar_color": "#abcdef"}"##).unwrap();
+        let mut values = Map::new();
+        values.insert("bar_position".into(), json!("right"));
+        save_look_at(&path, &values, false).unwrap();
+        values.clear();
+        values.insert("bar_hidden".into(), json!(["clock"]));
+        save_look_at(&path, &values, false).unwrap();
+        let saved = read_look_at(&path);
+        assert_eq!(
+            Value::Object(saved),
+            json!({
+                "theme": "paper",
+                "bar_color": "#abcdef",
+                "bar_position": "right",
+                "bar_hidden": ["clock"]
+            })
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
