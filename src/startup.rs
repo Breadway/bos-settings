@@ -13,7 +13,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// Existing lucide path in `icons.rs` used when no icon file resolves. The
+/// Existing glyph name drawn by bread-ui when no icon file resolves. The
 /// tile still draws this glyph, so it never renders blank.
 pub const FALLBACK_GLYPH: &str = "window";
 

@@ -1,3 +1,4 @@
+import { AboutSlint } from "std-widgets.slint";
 import { Theme, PageTitle, GroupBox, SettingRow, PillButton, VectorIcon } from "theme.slint";
 
 export struct AboutCheck {
@@ -10,7 +11,7 @@ component InfoRow inherits Rectangle {
     in property <string> label;
     in property <string> value;
     in property <bool> first: false;
-    if !first: Rectangle { y: 0; height: 1px; width: 100%; background: Theme.line; }
+    if !first: Rectangle { y: 0; height: 1px; width: 100%; background: Theme.line-rest; }
     // No fixed height: a long value (the full GPU name) wraps to a second
     // line instead of being elided, the way .control's max-width does.
     HorizontalLayout {
@@ -22,9 +23,9 @@ component InfoRow inherits Rectangle {
             Text {
                 text: root.label;
                 width: 100%;
-                font-family: Theme.body;
+                font-family: Theme.font;
                 color: Theme.fg;
-                font-size: Theme.text;
+                font-size: Theme.text-clock;
                 vertical-alignment: center;
                 horizontal-alignment: left;
                 overflow: elide;
@@ -33,9 +34,9 @@ component InfoRow inherits Rectangle {
         Text {
             text: root.value;
             width: parent.width * 0.58;
-            font-family: Theme.body;
-            color: Theme.muted;
-            font-size: Theme.text-small;
+            font-family: Theme.font;
+            color: Theme.mute;
+            font-size: Theme.text-body;
             wrap: word-wrap;
             vertical-alignment: center;
             horizontal-alignment: right;
@@ -54,15 +55,15 @@ component CheckRow inherits Rectangle {
             spacing: 10px;
             Text {
                 text: root.check.name;
-                font-family: Theme.body;
+                font-family: Theme.font;
                 color: Theme.fg;
-                font-size: Theme.text-small;
+                font-size: Theme.text-body;
                 horizontal-stretch: 1;
                 vertical-alignment: center;
             }
             Rectangle {
                 border-radius: 5px;
-                background: root.check.ok ? Theme.accent-soft : Theme.amber.with-alpha(0.14);
+                background: root.check.ok ? Theme.accent.with-alpha(18%) : Theme.amber.with-alpha(0.14);
                 height: 18px;
                 horizontal-stretch: 0;
                 HorizontalLayout {
@@ -71,9 +72,9 @@ component CheckRow inherits Rectangle {
                     alignment: center;
                     Text {
                         text: root.check.ok ? "OK" : "Attention";
-                        font-family: Theme.body;
+                        font-family: Theme.font;
                         color: root.check.ok ? Theme.accent : Theme.amber;
-                        font-size: Theme.text-tiny;
+                        font-size: Theme.text-label;
                         vertical-alignment: center;
                     }
                 }
@@ -81,9 +82,9 @@ component CheckRow inherits Rectangle {
         }
         Text {
             text: root.check.output;
-            font-family: "DejaVu Sans Mono";
-            color: Theme.muted;
-            font-size: Theme.text-tiny;
+            font-family: Theme.mono;
+            color: Theme.mute;
+            font-size: Theme.text-label;
             wrap: word-wrap;
             horizontal-alignment: left;
         }
@@ -115,10 +116,10 @@ export component AboutPage inherits VerticalLayout {
 
     Rectangle {
         height: 90px;
-        border-radius: Theme.radius;
-        background: Theme.surface;
+        border-radius: Theme.radius-card;
+        background: Theme.raise;
         border-width: 1px;
-        border-color: Theme.line;
+        border-color: Theme.line-rest;
         HorizontalLayout {
             padding: 18px;
             spacing: 16px;
@@ -129,10 +130,10 @@ export component AboutPage inherits VerticalLayout {
                     width: 54px;
                     height: 54px;
                     border-radius: 14px;
-                    background: Theme.accent-soft;
+                    background: Theme.accent.with-alpha(18%);
                     Text {
                         text: "B";
-                        font-family: Theme.display;
+                        font-family: Theme.font;
                         color: Theme.accent;
                         font-size: 24px;
                         font-weight: 500;
@@ -146,16 +147,16 @@ export component AboutPage inherits VerticalLayout {
                 spacing: 2px;
                 Text {
                     text: root.version == "" ? root.os : root.os + " " + root.version;
-                    font-family: Theme.body;
+                    font-family: Theme.font;
                     color: Theme.fg;
                     font-size: Theme.text-heading;
                     horizontal-alignment: left;
                 }
                 Text {
                     text: root.channel + " channel · " + root.uptime;
-                    font-family: Theme.body;
-                    color: Theme.muted;
-                    font-size: Theme.text-small;
+                    font-family: Theme.font;
+                    color: Theme.mute;
+                    font-size: Theme.text-body;
                     horizontal-alignment: left;
                 }
             }
@@ -177,7 +178,7 @@ export component AboutPage inherits VerticalLayout {
         }
         Rectangle {
             height: 40px;
-            if !root.details-open: Rectangle { y: 0; height: 1px; width: 100%; background: Theme.line; }
+            if !root.details-open: Rectangle { y: 0; height: 1px; width: 100%; background: Theme.line-rest; }
             HorizontalLayout {
                 spacing: 8px;
                 alignment: start;
@@ -187,20 +188,20 @@ export component AboutPage inherits VerticalLayout {
                     // Disclosure triangle, as the old <summary> draws it.
                     if !root.details-open: VectorIcon {
                         icon-size: 17px;
-                        commands: "M9 6 L15 12 L9 18";
-                        tint: Theme.muted;
+                        name: "chevron-right";
+                        tint: Theme.mute;
                     }
                     if root.details-open: VectorIcon {
                         icon-size: 17px;
-                        commands: "M6 9 L12 15 L18 9";
-                        tint: Theme.muted;
+                        name: "chevron-down";
+                        tint: Theme.mute;
                     }
                 }
                 Text {
                     text: "Technical details";
-                    font-family: Theme.body;
-                    color: Theme.muted;
-                    font-size: Theme.text-small;
+                    font-family: Theme.font;
+                    color: Theme.mute;
+                    font-size: Theme.text-body;
                     vertical-alignment: center;
                 }
             }
@@ -227,11 +228,14 @@ export component AboutPage inherits VerticalLayout {
         }
         if root.status != "": Text {
             text: root.status;
-            font-family: Theme.body;
-            color: Theme.muted;
-            font-size: Theme.text-small;
+            font-family: Theme.font;
+            color: Theme.mute;
+            font-size: Theme.text-body;
             wrap: word-wrap;
             horizontal-alignment: left;
         }
     }
+
+    Rectangle { height: 8px; }
+    AboutSlint { height: 128px; }
 }

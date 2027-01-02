@@ -1,12 +1,13 @@
 [package]
 name = "bos-settings"
-version = "0.11.0"
+version = "0.11.1"
 description = "System settings app for BOS (Bread Operating System)"
 authors = ["Breadway"]
 edition = "2021"
 publish = false
 
 [dependencies]
+bread-ui = { git = "https://git.breadway.dev/Breadway/bread-ecosystem", tag = "bread-ui-v0.5.0" }
 anyhow = "1"
 # The shell module, used for the theme previews, is free of GTK.
 bread-theme = { git = "https://git.breadway.dev/Breadway/bread-ecosystem", tag = "v0.8.2" }
@@ -24,7 +25,7 @@ serde_json = "1"
 # `accessibility` is one of Slint's default features; taking default-features
 # off dropped the a11y tree, so screen readers had nothing to read even though
 # this app installs and enables Orca.
-slint = { version = "1.18", default-features = false, features = [
+slint = { version = "1.19", default-features = false, features = [
     "accessibility",
     "compat-1-2",
     "std",
@@ -59,4 +60,4 @@ codegen-units = 1
 debug = "line-tables-only"
 
 [build-dependencies]
-slint-build = "1.18"
+slint-build = "1.19"

@@ -1,66 +1,21 @@
 name: beta release build
 
-# GitHub-hosted build half of the beta (rc) track (INFRA-327):
-# builds the locked binaries on ubuntu-latest and publishes a
-# GitHub Release. The bakery publish (copy to dl.breadway.dev,
-# signed index) stays on the Forgejo workflow during the dual-run;
-# it owns the signing key and the published directory.
 on:
   push:
-    tags: ["v*-rc.*"]
+    tags: ['v*-rc.*']
   workflow_dispatch:
     inputs:
       version:
-        description: "Label for the workflow artifacts (no tag is created)"
-        required: true
-        default: "manual"
+        description: "Beta version for a manual run (X.Y.Z-rc.N)"
+        default: ""
 
 permissions:
-  contents: read
+  contents: write
+  packages: read
 
 jobs:
-  build:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: build prerequisites
-        run: |
-          set -euo pipefail
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq libfontconfig1-dev libfreetype-dev \
-            libxkbcommon-dev libwayland-dev pkg-config
-
-      - uses: dtolnay/rust-toolchain@1.96.0
-
-      - name: build
-        run: cargo build --release --locked
-
-      - name: capture debug symbols
-        run: |
-          set -euo pipefail
-          mkdir -p symbols
-          cp target/release/bos-settings symbols/
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: bos-settings-symbols
-          path: symbols/
-
-      - name: stage artifacts
-        run: |
-          set -euo pipefail
-          mkdir -p dist
-          cp "target/release/bos-settings" "dist/bos-settings.unstripped"
-          cp "target/release/bos-settings" "dist/bos-settings-x86_64"
-          strip "dist/bos-settings-x86_64"
-          sha256sum "dist/bos-settings-x86_64" | awk '{print $1}' > "dist/bos-settings-x86_64.sha256"
-          cp "packaging/bos-settings.desktop" dist/
-          cp "LICENSE" dist/
-          cp "bakery.toml" dist/
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: bos-settings-binaries
-          path: dist/
-
+  release:
+    uses: Breadway/ci/.github/workflows/release.yml@v5
+    with:
+      track: beta
+      version: ${{ inputs.version }}

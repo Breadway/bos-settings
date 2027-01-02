@@ -18,10 +18,10 @@ mod data;
 mod desktop;
 mod display_rescue;
 mod displays;
-mod extra_icons;
 mod firewall;
 mod icons;
 mod ime;
+mod knead_theme;
 mod lock;
 mod network;
 mod nightlight;
@@ -159,6 +159,15 @@ mod tests {
             .unwrap();
         assert_eq!(updates.badge.as_str(), "12");
     }
+
+    #[test]
+    fn known_pages_accept_aliases_and_their_sections() {
+        assert!(super::known_page("home"));
+        assert!(super::known_page("network"));
+        assert!(super::known_page("vpn"));
+        assert!(super::known_page("nightlight"));
+        assert!(!super::known_page("not-a-page"));
+    }
 }
 
 fn main() -> anyhow::Result<()> {
@@ -233,7 +242,9 @@ fn main() -> anyhow::Result<()> {
                 if client.take(512).read_to_string(&mut target).is_ok() {
                     let _ = weak.upgrade_in_event_loop(move |window| {
                         if !target.is_empty() {
-                            window.set_page(page_destination(&target).into());
+                            let target = page_destination(&target).to_string();
+                            window.set_page(target.as_str().into());
+                            remember_page(&target);
                         }
                         let _ = window.show();
                     });
@@ -242,9 +253,12 @@ fn main() -> anyhow::Result<()> {
         });
         lock
     });
-    apply_palette(&window);
+    if let Some(all) = bread_ui::look::palette_path().and_then(|p| bread_ui::look::read_palette(&p))
+    {
+        apply_palette_from(&window, &all, false);
+    }
     apply_metrics(&window);
-    window.set_search_icon(icons::SEARCH.into());
+    window.set_search_icon(icons::name("search").into());
     set_nav(&window, 0);
     window.set_tasks(slint::ModelRc::new(slint::VecModel::from(home_tasks())));
 
@@ -306,9 +320,11 @@ fn main() -> anyhow::Result<()> {
     let appearance_weak = window.as_weak();
     std::thread::spawn(move || {
         let appearance = data::load_appearance();
+        let bar = desktop::load_bar();
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(window) = appearance_weak.upgrade() {
                 apply_appearance(&window, &appearance);
+                apply_bar_settings(&window, &bar);
             }
         });
     });
@@ -477,6 +493,37 @@ fn main() -> anyhow::Result<()> {
         }
     });
 
+    let window_weak = window.as_weak();
+    window.on_bar_position_changed(move |index| {
+        let Some(window) = window_weak.upgrade() else {
+            return;
+        };
+        let position = desktop::position_name(index.max(0) as usize);
+        match desktop::save_bar_position(position) {
+            Ok(()) => window.set_appearance_status("".into()),
+            Err(err) => {
+                window.set_appearance_status(
+                    format!("Could not save the bar position: {err}").into(),
+                );
+                apply_bar_settings(&window, &desktop::load_bar());
+            }
+        }
+    });
+
+    let window_weak = window.as_weak();
+    window.on_bar_item_changed(move |id, shown| {
+        let Some(window) = window_weak.upgrade() else {
+            return;
+        };
+        match desktop::save_bar_item(id.as_str(), shown) {
+            Ok(()) => window.set_appearance_status("".into()),
+            Err(err) => {
+                window.set_appearance_status(format!("Could not save the bar item: {err}").into());
+                apply_bar_settings(&window, &desktop::load_bar());
+            }
+        }
+    });
+
     // Keep the Svelte screenshot invocation while accepting the original
     // Slint shorthand `--page VIEW --screenshot FILE`.
     let mut page = None;
@@ -506,8 +553,15 @@ fn main() -> anyhow::Result<()> {
         width = Some(width.unwrap_or(1920));
         height = Some(height.unwrap_or(1200));
     }
+    if page.is_none() && screenshot.is_none() {
+        page = saved_page();
+    }
+    let keep_session = screenshot.is_none();
     if let Some(page) = page {
         window.set_page(page_destination(&page).into());
+    }
+    if keep_session {
+        remember_page(window.get_page().as_str());
     }
     let height = height.unwrap_or_else(|| {
         width
@@ -563,28 +617,48 @@ fn main() -> anyhow::Result<()> {
         });
     }
 
-    // Theme file changes arrive from the inotify watcher thread in
-    // theme.rs (1s stamp poll only as its fallback), replacing the old
-    // per-second poll of this thread.
-    {
-        let theme_weak = window.as_weak();
-        let recolour = move || {
-            let _ = theme_weak.upgrade_in_event_loop(move |window| {
-                apply_palette(&window);
-                apply_theme_cards(&window, &data::shell_preview::list());
-            });
-        };
+    let _look = {
         let look_weak = window.as_weak();
-        let repaint = recolour.clone();
+        let (knead_tx, knead_rx) = std::sync::mpsc::channel::<()>();
+        if desktop::is_knead() {
+            let worker_weak = window.as_weak();
+            std::thread::spawn(move || {
+                while knead_rx.recv().is_ok() {
+                    while knead_rx.try_recv().is_ok() {}
+                    let listing = knead_theme::load();
+                    let _ = worker_weak.upgrade_in_event_loop(move |window| {
+                        apply_knead_cards(&window, &listing);
+                    });
+                }
+            });
+        }
         desktop::follow_look(move || {
-            repaint();
             let appearance = data::load_appearance();
+            let bar = desktop::load_bar();
             let _ = look_weak.upgrade_in_event_loop(move |window| {
                 apply_appearance(&window, &appearance);
+                apply_bar_settings(&window, &bar);
             });
+            let _ = knead_tx.send(());
         });
-        theme::watch_changes(recolour);
-    }
+        let knead_weak = window.as_weak();
+        let wall_weak = window.as_weak();
+        bread_ui::follow!(
+            move |all| {
+                let w = knead_weak.clone();
+                let _ = w.upgrade_in_event_loop(move |w| {
+                    apply_palette_from(&w, &all, true);
+                    apply_theme_cards(&w, &data::shell_themes());
+                });
+            },
+            move |all| {
+                if let Some(w) = wall_weak.upgrade() {
+                    apply_palette_from(&w, &all, false);
+                    apply_theme_cards(&w, &data::shell_themes());
+                }
+            }
+        )
+    };
 
     let weak = window.as_weak();
     window.on_theme_selected(move |id| {
@@ -753,6 +827,9 @@ fn main() -> anyhow::Result<()> {
         let weak = window.as_weak();
         window.on_page_changed(move || {
             if let Some(window) = weak.upgrade() {
+                if keep_session {
+                    remember_page(window.get_page().as_str());
+                }
                 apply_place(&window);
             }
             loader.check();
@@ -1301,6 +1378,72 @@ fn page_destination(page: &str) -> &str {
     }
 }
 
+fn resumed() -> bool {
+    std::env::var_os("KNEAD_RESUME").is_some_and(|value| value == "1")
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Session {
+    page: String,
+}
+
+fn session_path() -> Option<std::path::PathBuf> {
+    let absolute = |name| {
+        std::env::var_os(name)
+            .map(std::path::PathBuf::from)
+            .filter(|path| path.is_absolute())
+    };
+    let base =
+        absolute("XDG_STATE_HOME").or_else(|| Some(absolute("HOME")?.join(".local/state")))?;
+    Some(base.join("bos-settings/session.json"))
+}
+
+fn known_page(page: &str) -> bool {
+    let page = page_destination(page);
+    PAGES.iter().any(|(id, ..)| *id == page) || INNER.iter().any(|(id, ..)| *id == page)
+}
+
+/// The page that was open before a crash, if this is a crash recovery.
+fn saved_page() -> Option<String> {
+    if !resumed() {
+        return None;
+    }
+    let text = std::fs::read_to_string(session_path()?).ok()?;
+    let session: Session = serde_json::from_str(&text).ok()?;
+    let page = page_destination(&session.page);
+    known_page(page).then(|| page.to_owned())
+}
+
+fn remember_page(page: &str) {
+    let page = page_destination(page);
+    if !known_page(page) {
+        return;
+    }
+    let Some(path) = session_path() else {
+        return;
+    };
+    let Some(parent) = path.parent() else {
+        return;
+    };
+    let session = Session {
+        page: page.to_owned(),
+    };
+    let done = (|| -> std::io::Result<()> {
+        std::fs::create_dir_all(parent)?;
+        let bytes = serde_json::to_vec(&session).map_err(std::io::Error::other)?;
+        let temporary = parent.join(format!("session-{}.tmp", std::process::id()));
+        std::fs::write(&temporary, bytes)?;
+        if let Err(error) = std::fs::rename(&temporary, &path) {
+            let _ = std::fs::remove_file(&temporary);
+            return Err(error);
+        }
+        Ok(())
+    })();
+    if let Err(error) = done {
+        eprintln!("bos-settings: could not save the page: {error}");
+    }
+}
+
 enum Instance {
     Primary(std::fs::File, std::os::unix::net::UnixListener),
     Forwarded,
@@ -1587,41 +1730,29 @@ fn save_png(path: &str, frame: &slint::SharedPixelBuffer<slint::Rgba8Pixel>) -> 
     image.save(path).map_err(|error| error.to_string())
 }
 
-fn apply_palette(window: &AppWindow) {
-    let Some(palette) = theme::load() else { return };
+fn apply_palette_from(window: &AppWindow, all: &bread_ui::serde_json::Value, from_knead: bool) {
+    if from_knead {
+        bread_ui::apply_knead!(window.global::<Theme>(), all);
+    } else {
+        bread_ui::apply_wallpaper!(window.global::<Theme>(), all);
+    }
     let theme = window.global::<Theme>();
-    theme.set_bg(theme::solid(palette.bg));
-    theme.set_surface(theme::solid(palette.surface));
-    theme.set_surface_2_soft(theme::solid(theme::mix(palette.bg, palette.accent, 0.11)));
-    // Mixed the way the shell mixes its panels, so the two match.
-    theme.set_surface(theme::solid(theme::mix(palette.bg, palette.accent, 0.07)));
-    theme.set_surface_2(theme::solid(theme::mix(palette.bg, palette.accent, 0.16)));
-    theme.set_bg_2(theme::solid(theme::mix(palette.bg, palette.accent, 0.03)));
-    if prefs::load().reduce_motion {
-        theme.set_quick(0);
-        theme.set_move(0);
-    }
-    theme.set_track(theme::with_alpha(palette.fg, 0.14));
-    theme.set_hover(theme::with_alpha(palette.fg, 0.05));
-    theme.set_fg(theme::solid(palette.fg));
-    theme.set_muted(theme::with_alpha(palette.fg, 0.66));
-    theme.set_faint(theme::with_alpha(palette.fg, 0.5));
-    theme.set_accent(theme::solid(palette.accent));
-    theme.set_on_accent(theme::solid(palette.on_accent));
-    // Red always means danger, and amber care, so they do not follow the
-    // wallpaper. They only get darker on a light one.
-    theme.set_red(theme::solid(palette.red));
-    theme.set_amber(theme::solid(palette.amber));
-    theme.set_avatar(theme::avatar_image(palette.accent));
-    theme.set_line(theme::with_alpha(palette.fg, 0.08));
-    // app.css: color-mix(in oklab, accent 18%, transparent). Keep it
-    // translucent so it picks up each surface it sits on (page, sidebar,
-    // cards) the way the old app does.
-    theme.set_accent_soft(theme::with_alpha(palette.accent, 0.18));
-    theme.set_accent_line(theme::with_alpha(palette.accent, 0.55));
+    let reduce = prefs::load().reduce_motion;
+    theme.set_reduced_motion(reduce);
+    theme.set_motion(if reduce { 0 } else { 250 });
+    theme.set_fade(if reduce { 0 } else { 125 });
     if font_installed("Varela Round") {
-        theme.set_body("Varela Round".into());
+        theme.set_font("Varela Round".into());
     }
+    let accent = theme.get_accent();
+    let rgba = theme::Rgba {
+        r: accent.red(),
+        g: accent.green(),
+        b: accent.blue(),
+    };
+    window
+        .global::<Brand>()
+        .set_avatar(theme::avatar_image(rgba));
 }
 
 /// Match app.css's responsive rules: a 64px rail and 32px page gutters under
@@ -1741,8 +1872,80 @@ fn apply_theme_cards(window: &AppWindow, themes: &[data::shell_preview::ThemeInf
     window.set_themes(slint::ModelRc::new(slint::VecModel::from(cards)));
 }
 
+fn slint_colour(rgba: [u8; 4]) -> slint::Color {
+    slint::Color::from_argb_u8(rgba[3], rgba[0], rgba[1], rgba[2])
+}
+
+fn apply_knead_cards(window: &AppWindow, listing: &knead_theme::Listing) {
+    let mut images: std::collections::HashMap<String, slint::Image> =
+        std::collections::HashMap::new();
+    let cards: Vec<KneadThemeCard> = listing
+        .themes
+        .iter()
+        .map(|theme| {
+            let sketches: Vec<KneadSketch> = theme
+                .sketches
+                .iter()
+                .map(|sketch| {
+                    let wallpaper = if sketch.wallpaper.is_empty() {
+                        slint::Image::default()
+                    } else {
+                        images
+                            .entry(sketch.wallpaper.clone())
+                            .or_insert_with(|| {
+                                load_image(&sketch.wallpaper, 360, 220)
+                                    .map(image_from_rgba)
+                                    .unwrap_or_default()
+                            })
+                            .clone()
+                    };
+                    KneadSketch {
+                        caption: sketch.caption.clone().into(),
+                        has_wallpaper: wallpaper.size().width > 0,
+                        wallpaper,
+                        backdrop: slint_colour(sketch.backdrop),
+                        panel: slint_colour(sketch.panel),
+                        text: slint_colour(sketch.text),
+                        active_border: slint_colour(sketch.active_border),
+                        inactive_border: slint_colour(sketch.inactive_border),
+                        raise: slint_colour(sketch.raise),
+                        raise2: slint_colour(sketch.raise2),
+                        on_accent: slint_colour(sketch.on_accent),
+                        line: slint_colour(sketch.line),
+                        shadow: slint_colour(sketch.shadow),
+                        rounding: sketch.rounding,
+                        panel_radius: sketch.panel_radius,
+                        bar_radius: sketch.bar_radius,
+                        card_radius: sketch.card_radius,
+                        gaps_in: sketch.gaps_in,
+                        gaps_out: sketch.gaps_out,
+                        border_size: sketch.border_size,
+                        shadow_enabled: sketch.shadow_enabled,
+                        bar_position: sketch.bar_position.clone().into(),
+                        bar_height: sketch.bar_height,
+                        bar_width: sketch.bar_width,
+                        font: sketch.font.clone().into(),
+                        font_size: sketch.font_size,
+                    }
+                })
+                .collect();
+            KneadThemeCard {
+                id: theme.id.clone().into(),
+                name: theme.name.clone().into(),
+                error: theme.error.clone().unwrap_or_default().into(),
+                chosen: theme.chosen,
+                sketches: slint::ModelRc::new(slint::VecModel::from(sketches)),
+            }
+        })
+        .collect();
+    window.set_knead_themes(slint::ModelRc::new(slint::VecModel::from(cards)));
+    window.set_knead_theme_error(listing.error.clone().unwrap_or_default().into());
+    window.set_active_theme(listing.chosen.clone().unwrap_or_default().into());
+}
+
 fn apply_extra(window: &AppWindow, extra: &data::Extra) {
     apply_theme_cards(window, &extra.themes);
+    apply_knead_cards(window, &extra.knead);
     window.set_active_theme(extra.active_theme.clone().into());
     window.set_wallpaper_name(extra.wallpaper_name.clone().into());
     window.set_wallpaper_path(extra.wallpaper.clone().unwrap_or_default().into());
@@ -2023,7 +2226,7 @@ fn apply_home_data(
             id: tile.id.into(),
             title: tile.title.clone().into(),
             detail: tile.detail.clone().into(),
-            icon: icons::commands(tile.glyph).into(),
+            icon: icons::name(tile.glyph).into(),
             on: tile.on,
             enabled: tile.enabled,
         })
@@ -2062,7 +2265,7 @@ fn summary_models(summaries: &[data::Summary]) -> Vec<HomeSummary> {
                 detail: detail.clone().into(),
                 label: "".into(),
                 fraction: 0.0,
-                icon: icons::commands("bluetooth").into(),
+                icon: icons::name("bluetooth").into(),
             },
             data::Summary::Storage { detail, fraction } => HomeSummary {
                 kind: "storage".into(),
@@ -2094,6 +2297,21 @@ fn apply_appearance(window: &AppWindow, appearance: &data::Appearance) {
     window.set_shadow_range(appearance.shadow_range as f32);
     window.set_resize_on_border(appearance.resize_on_border);
     window.set_layout_index(if appearance.layout == "master" { 1 } else { 0 });
+}
+
+fn apply_bar_settings(window: &AppWindow, bar: &desktop::BarSettings) {
+    window.set_bar_position_index(desktop::position_index(&bar.position) as i32);
+    window.set_bar_workspaces(bar.item_shown("workspaces"));
+    window.set_bar_search(bar.item_shown("search"));
+    window.set_bar_media(bar.item_shown("media"));
+    window.set_bar_clock(bar.item_shown("clock"));
+    window.set_bar_automations(bar.item_shown("automations"));
+    window.set_bar_system(bar.item_shown("system"));
+    window.set_bar_bluetooth(bar.item_shown("bluetooth"));
+    window.set_bar_wifi(bar.item_shown("wifi"));
+    window.set_bar_battery(bar.item_shown("battery"));
+    window.set_bar_control(bar.item_shown("control"));
+    window.set_bar_widgets(bar.item_shown("widgets"));
 }
 
 fn read_appearance(window: &AppWindow) -> data::Appearance {
@@ -2279,7 +2497,7 @@ fn nav_groups(update_count: usize) -> Vec<NavGroup> {
         }
         .into(),
         hint: (*hint).into(),
-        icon: icons::commands(icon).into(),
+        icon: icons::name(icon).into(),
         page: PAGES
             .iter()
             .find(|(_, _, group)| group == id)
@@ -2351,7 +2569,7 @@ fn home_tasks() -> Vec<HomeTask> {
     .map(|(label, hint, icon, page)| HomeTask {
         label: label.into(),
         hint: hint.into(),
-        icon: icons::commands(icon).into(),
+        icon: icons::name(icon).into(),
         page: page.into(),
     })
     .collect()
