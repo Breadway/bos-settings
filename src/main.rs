@@ -18,7 +18,6 @@ mod data;
 mod desktop;
 mod display_rescue;
 mod displays;
-mod extra_icons;
 mod firewall;
 mod icons;
 mod ime;
@@ -259,7 +258,7 @@ fn main() -> anyhow::Result<()> {
         apply_palette_from(&window, &all, false);
     }
     apply_metrics(&window);
-    window.set_search_icon(icons::SEARCH.into());
+    window.set_search_icon(icons::name("search").into());
     set_nav(&window, 0);
     window.set_tasks(slint::ModelRc::new(slint::VecModel::from(home_tasks())));
 

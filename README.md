@@ -17,7 +17,6 @@ a picture of one, with `--width` and `--height` if needed.
 - `src/`: what each page shows and does. `pagedata.rs` builds the pages, and
   `desktop.rs` knows whether Hyprland or Knead is running
 - `ui/`: how it looks, in Slint
-- `scripts/gen-icons.py`: makes `src/icons.rs` from the Lucide icons
 
 The Tauri and Svelte app that came before is in the history, up to `v0.10.0`.
 
