@@ -15233,7 +15233,6 @@ mod sound_tests {
     //! title, padding), Row.svelte:28-63 (.field-row/.control), and
     //! frontend/src/lib/styles/app.css:160-168 (.devgrid/.dev-card/.ico).
 
-    use crate::icons::commands;
     use crate::sound::{AppStream, Device};
 
     fn device(
@@ -15436,7 +15435,7 @@ mod sound_tests {
             assert_eq!(row.id, format!("pick:sinks:{id}"));
             assert_eq!(row.label.as_str(), *label);
             assert_eq!(row.hint.as_str(), *hint);
-            assert_eq!(row.icon.as_str(), commands(icon));
+            assert_eq!(row.icon.as_str(), crate::icons::name(icon));
             assert_eq!(row.checked, *in_use);
             assert_eq!(row.selected, *cell);
         }
@@ -15457,7 +15456,7 @@ mod sound_tests {
         // Sound.svelte:177-188: current selected device volume, Volume2 icon
         // for an unmuted sink, percent text and 0..150 range.
         assert_eq!(volume.id, "vol:sinks");
-        assert_eq!(volume.icon.as_str(), commands("volume"));
+        assert_eq!(volume.icon.as_str(), crate::icons::name("volume"));
         assert_eq!(volume.value, "53%");
         assert_eq!(volume.amount, 53.0);
         assert_eq!((volume.min, volume.max), (0.0, 150.0));
@@ -15506,7 +15505,7 @@ mod sound_tests {
             assert_eq!(row.id, format!("pick:sources:{id}"));
             assert_eq!(row.label.as_str(), *label);
             assert_eq!(row.hint.as_str(), *hint);
-            assert_eq!(row.icon.as_str(), commands(icon));
+            assert_eq!(row.icon.as_str(), crate::icons::name(icon));
             assert_eq!(row.checked, *in_use);
             assert_eq!(row.selected, *cell);
         }
@@ -15523,7 +15522,7 @@ mod sound_tests {
         assert_eq!(disclosure.action, "Show");
         let volume = &input.rows[5];
         // Sound.svelte:181: unmuted source volume button uses the Mic glyph.
-        assert_eq!(volume.icon.as_str(), commands("mic"));
+        assert_eq!(volume.icon.as_str(), crate::icons::name("mic"));
         assert_eq!(volume.value, "94%");
         assert_eq!(volume.amount, 94.0);
         assert_eq!(volume.action, "Mute");
@@ -15595,7 +15594,7 @@ mod sound_tests {
         assert_eq!(hidden.id, "pick:sinks:alsa_output.monitor");
         assert_eq!(hidden.label, "Monitor of Output");
         assert_eq!(hidden.hint, "Virtual");
-        assert_eq!(hidden.icon.as_str(), commands("speaker"));
+        assert_eq!(hidden.icon.as_str(), crate::icons::name("speaker"));
         assert!(!hidden.checked);
         assert_eq!(hidden.selected, 0);
 
@@ -15610,7 +15609,7 @@ mod sound_tests {
         assert_eq!(hidden_inputs[1].label, "Null Input");
         assert_eq!(hidden_inputs[0].selected, 0);
         assert_eq!(hidden_inputs[1].selected, 1);
-        assert_eq!(hidden_inputs[0].icon.as_str(), commands("mic"));
+        assert_eq!(hidden_inputs[0].icon.as_str(), crate::icons::name("mic"));
         assert_eq!(
             input
                 .rows
@@ -15749,7 +15748,7 @@ mod sound_tests {
         let output = &page.blocks[0];
         let volume = output.rows.last().expect("volume row");
         // Sound.svelte:181-186: muted sink uses VolumeX and "Muted".
-        assert_eq!(volume.icon.as_str(), commands("volume-x"));
+        assert_eq!(volume.icon.as_str(), crate::icons::name("volume-x"));
         assert_eq!(volume.value, "Muted");
         assert_eq!(volume.action, "Unmute");
         assert_eq!(volume.amount, 0.0);
@@ -16672,7 +16671,7 @@ extra:x:1000:carol\n";
             "height: 40px;",
             "border-radius: 20px;",
             "source: Brand.avatar;",
-            "color: #ffffff;",
+            "color: Theme.fg;",
             "font-size: 16px;",
         ] {
             assert!(
@@ -19922,9 +19921,9 @@ mod sharing_tests {
         let phone = row(&page, "Nearby devices", "phone-link");
         let firewall = row(&page, "Remote login", "firewall");
         let ssh = row(&page, "Remote login", "ssh");
-        assert_eq!(receive.icon, crate::icons::SHARE);
-        assert_eq!(phone.icon, crate::extra_icons::PHONE);
-        assert_eq!(firewall.icon, crate::icons::SHIELD);
+        assert_eq!(receive.icon, crate::icons::name("share"));
+        assert_eq!(phone.icon, crate::icons::name("phone"));
+        assert_eq!(firewall.icon, crate::icons::name("shield"));
         assert_ne!(receive.icon, phone.icon);
         assert_ne!(phone.icon, firewall.icon);
         assert_eq!(ssh.kind, "toggle");

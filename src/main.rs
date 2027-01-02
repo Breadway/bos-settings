@@ -18,7 +18,6 @@ mod data;
 mod desktop;
 mod display_rescue;
 mod displays;
-mod extra_icons;
 mod firewall;
 mod icons;
 mod ime;
@@ -160,6 +159,15 @@ mod tests {
             .unwrap();
         assert_eq!(updates.badge.as_str(), "12");
     }
+
+    #[test]
+    fn known_pages_accept_aliases_and_their_sections() {
+        assert!(super::known_page("home"));
+        assert!(super::known_page("network"));
+        assert!(super::known_page("vpn"));
+        assert!(super::known_page("nightlight"));
+        assert!(!super::known_page("not-a-page"));
+    }
 }
 
 fn main() -> anyhow::Result<()> {
@@ -234,7 +242,9 @@ fn main() -> anyhow::Result<()> {
                 if client.take(512).read_to_string(&mut target).is_ok() {
                     let _ = weak.upgrade_in_event_loop(move |window| {
                         if !target.is_empty() {
-                            window.set_page(page_destination(&target).into());
+                            let target = page_destination(&target).to_string();
+                            window.set_page(target.as_str().into());
+                            remember_page(&target);
                         }
                         let _ = window.show();
                     });
@@ -243,11 +253,12 @@ fn main() -> anyhow::Result<()> {
         });
         lock
     });
-    if let Some(all) = bread_ui::look::palette_path().and_then(|p| bread_ui::look::read_palette(&p)) {
+    if let Some(all) = bread_ui::look::palette_path().and_then(|p| bread_ui::look::read_palette(&p))
+    {
         apply_palette_from(&window, &all, false);
     }
     apply_metrics(&window);
-    window.set_search_icon(icons::SEARCH.into());
+    window.set_search_icon(icons::name("search").into());
     set_nav(&window, 0);
     window.set_tasks(slint::ModelRc::new(slint::VecModel::from(home_tasks())));
 
@@ -542,8 +553,15 @@ fn main() -> anyhow::Result<()> {
         width = Some(width.unwrap_or(1920));
         height = Some(height.unwrap_or(1200));
     }
+    if page.is_none() && screenshot.is_none() {
+        page = saved_page();
+    }
+    let keep_session = screenshot.is_none();
     if let Some(page) = page {
         window.set_page(page_destination(&page).into());
+    }
+    if keep_session {
+        remember_page(window.get_page().as_str());
     }
     let height = height.unwrap_or_else(|| {
         width
@@ -809,6 +827,9 @@ fn main() -> anyhow::Result<()> {
         let weak = window.as_weak();
         window.on_page_changed(move || {
             if let Some(window) = weak.upgrade() {
+                if keep_session {
+                    remember_page(window.get_page().as_str());
+                }
                 apply_place(&window);
             }
             loader.check();
@@ -1357,6 +1378,72 @@ fn page_destination(page: &str) -> &str {
     }
 }
 
+fn resumed() -> bool {
+    std::env::var_os("KNEAD_RESUME").is_some_and(|value| value == "1")
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Session {
+    page: String,
+}
+
+fn session_path() -> Option<std::path::PathBuf> {
+    let absolute = |name| {
+        std::env::var_os(name)
+            .map(std::path::PathBuf::from)
+            .filter(|path| path.is_absolute())
+    };
+    let base =
+        absolute("XDG_STATE_HOME").or_else(|| Some(absolute("HOME")?.join(".local/state")))?;
+    Some(base.join("bos-settings/session.json"))
+}
+
+fn known_page(page: &str) -> bool {
+    let page = page_destination(page);
+    PAGES.iter().any(|(id, ..)| *id == page) || INNER.iter().any(|(id, ..)| *id == page)
+}
+
+/// The page that was open before a crash, if this is a crash recovery.
+fn saved_page() -> Option<String> {
+    if !resumed() {
+        return None;
+    }
+    let text = std::fs::read_to_string(session_path()?).ok()?;
+    let session: Session = serde_json::from_str(&text).ok()?;
+    let page = page_destination(&session.page);
+    known_page(page).then(|| page.to_owned())
+}
+
+fn remember_page(page: &str) {
+    let page = page_destination(page);
+    if !known_page(page) {
+        return;
+    }
+    let Some(path) = session_path() else {
+        return;
+    };
+    let Some(parent) = path.parent() else {
+        return;
+    };
+    let session = Session {
+        page: page.to_owned(),
+    };
+    let done = (|| -> std::io::Result<()> {
+        std::fs::create_dir_all(parent)?;
+        let bytes = serde_json::to_vec(&session).map_err(std::io::Error::other)?;
+        let temporary = parent.join(format!("session-{}.tmp", std::process::id()));
+        std::fs::write(&temporary, bytes)?;
+        if let Err(error) = std::fs::rename(&temporary, &path) {
+            let _ = std::fs::remove_file(&temporary);
+            return Err(error);
+        }
+        Ok(())
+    })();
+    if let Err(error) = done {
+        eprintln!("bos-settings: could not save the page: {error}");
+    }
+}
+
 enum Instance {
     Primary(std::fs::File, std::os::unix::net::UnixListener),
     Forwarded,
@@ -1654,10 +1741,18 @@ fn apply_palette_from(window: &AppWindow, all: &bread_ui::serde_json::Value, fro
     theme.set_reduced_motion(reduce);
     theme.set_motion(if reduce { 0 } else { 250 });
     theme.set_fade(if reduce { 0 } else { 125 });
-    if font_installed("Varela Round") { theme.set_font("Varela Round".into()); }
+    if font_installed("Varela Round") {
+        theme.set_font("Varela Round".into());
+    }
     let accent = theme.get_accent();
-    let rgba = theme::Rgba { r: accent.red(), g: accent.green(), b: accent.blue() };
-    window.global::<Brand>().set_avatar(theme::avatar_image(rgba));
+    let rgba = theme::Rgba {
+        r: accent.red(),
+        g: accent.green(),
+        b: accent.blue(),
+    };
+    window
+        .global::<Brand>()
+        .set_avatar(theme::avatar_image(rgba));
 }
 
 /// Match app.css's responsive rules: a 64px rail and 32px page gutters under
