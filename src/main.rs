@@ -254,7 +254,8 @@ fn main() -> anyhow::Result<()> {
         });
         lock
     });
-    if let Some(all) = bread_ui::look::palette_path().and_then(|p| bread_ui::look::read_palette(&p)) {
+    if let Some(all) = bread_ui::look::palette_path().and_then(|p| bread_ui::look::read_palette(&p))
+    {
         apply_palette_from(&window, &all, false);
     }
     apply_metrics(&window);
@@ -1741,10 +1742,18 @@ fn apply_palette_from(window: &AppWindow, all: &bread_ui::serde_json::Value, fro
     theme.set_reduced_motion(reduce);
     theme.set_motion(if reduce { 0 } else { 250 });
     theme.set_fade(if reduce { 0 } else { 125 });
-    if font_installed("Varela Round") { theme.set_font("Varela Round".into()); }
+    if font_installed("Varela Round") {
+        theme.set_font("Varela Round".into());
+    }
     let accent = theme.get_accent();
-    let rgba = theme::Rgba { r: accent.red(), g: accent.green(), b: accent.blue() };
-    window.global::<Brand>().set_avatar(theme::avatar_image(rgba));
+    let rgba = theme::Rgba {
+        r: accent.red(),
+        g: accent.green(),
+        b: accent.blue(),
+    };
+    window
+        .global::<Brand>()
+        .set_avatar(theme::avatar_image(rgba));
 }
 
 /// Match app.css's responsive rules: a 64px rail and 32px page gutters under
