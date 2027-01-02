@@ -11277,6 +11277,26 @@ fn parse_i64(action: &str, min: i64, max: i64, unit: &str) -> Result<i64, String
 }
 
 fn desktop_action(id: &str, action: &str) -> Result<(), String> {
+    if let Some(key) = id.strip_prefix("dive:") {
+        use crate::config;
+        let path = config::config_dir().join("breaddive/config.toml");
+        let mut doc = config::load_doc(&path);
+        match key {
+            "hud" | "clipboard" | "accessibility" | "speak" if action == "toggle" => {
+                let old = config::get_bool(&doc, &[key]).unwrap_or(false);
+                config::set_bool(&mut doc, &[key], !old);
+            }
+            "decide" | "instruct" if action.starts_with("input:") => {
+                let text = action[6..].trim();
+                if text.is_empty() {
+                    return Err("Enter a model identifier".into());
+                }
+                config::set_str(&mut doc, &[key], text);
+            }
+            _ => return Err("Unknown Breaddive setting".into()),
+        }
+        return config::save_doc(&path, &doc);
+    }
     if action == "action" && id.starts_with("box-edit:") {
         let open = disclosure_open(id, false);
         disclosure_state().lock().unwrap().insert(id.into(), !open);
@@ -13273,6 +13293,52 @@ fn desktop() -> Page {
         }
     }
     p = p.push(shots);
+
+    let path = crate::config::config_dir().join("breaddive/config.toml");
+    if path.exists() {
+        let doc = crate::config::load_doc(&path);
+        let mut dive = group("Breaddive");
+        for (key, label) in [("decide", "Action model"), ("instruct", "Planning model")] {
+            dive.rows.push(Row {
+                kind: "input".into(),
+                id: format!("dive:{key}"),
+                label: label.into(),
+                value: crate::config::get_str(&doc, &[key]).unwrap_or_default(),
+                action: "Save".into(),
+                ..Row::default()
+            });
+        }
+        for (key, label, hint) in [
+            (
+                "hud",
+                "Desktop overlay",
+                "Preview pointer actions before they run.",
+            ),
+            (
+                "clipboard",
+                "Paste text",
+                "Replaces clipboard contents when typing.",
+            ),
+            (
+                "accessibility",
+                "Accessibility labels",
+                "Send active window labels to the model.",
+            ),
+            (
+                "speak",
+                "Read responses aloud",
+                "Use local speech synthesis.",
+            ),
+        ] {
+            dive.rows.push(toggle(
+                &format!("dive:{key}"),
+                label,
+                hint,
+                crate::config::get_bool(&doc, &[key]).unwrap_or(false),
+            ));
+        }
+        p = p.push(dive);
+    }
 
     let mut clip = group("Clipboard");
     clip.rows = vec![
