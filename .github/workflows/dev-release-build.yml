@@ -1,80 +1,16 @@
 name: dev release build
 
-# GitHub-hosted build half of the dev track (INFRA-327): builds the
-# dev-track binaries on ubuntu-latest exactly as the Forgejo
-# dev-release build step does (dev-deps resolution to main, no
-# --locked for docker-style repos). Publishing to dl.breadway.dev
-# stays on the Forgejo dev-release workflow during the dual-run.
 on:
   push:
-    branches: ['main']
+    branches: [main]
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
+  packages: read
 
 jobs:
-  build:
-    runs-on: ubuntu-latest
-    steps:
-      - name: build prerequisites
-        run: |
-          set -euo pipefail
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq libfontconfig1-dev libfreetype-dev \
-            libxkbcommon-dev libwayland-dev pkg-config
-
-      - uses: dtolnay/rust-toolchain@1.96.0
-
-      - uses: actions/checkout@v4
-
-      - name: clone bread-ecosystem (main)
-        run: |
-          set -euo pipefail
-          ECOSYSTEM_CI_DIR="$(mktemp -d /tmp/bread-ecosystem-dev-XXXXXX)"
-          git clone --branch main https://git.breadway.dev/Breadway/bread-ecosystem.git "${ECOSYSTEM_CI_DIR}"
-          echo "ECOSYSTEM_CI_DIR=${ECOSYSTEM_CI_DIR}" >> "$GITHUB_ENV"
-
-      - name: resolve dev dependencies to main
-        run: |
-          set -euo pipefail
-          bash "${ECOSYSTEM_CI_DIR}/scripts/dev-deps.sh" --root .
-          rm -rf "${ECOSYSTEM_CI_DIR}"
-
-      - name: build
-        run: cargo build --release
-
-      - name: capture debug symbols
-        run: |
-          set -euo pipefail
-          mkdir -p symbols
-          cp target/release/bos-settings symbols/
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: bos-settings-dev-symbols
-          path: symbols/
-
-      - name: install cargo-about
-        run: cargo install cargo-about --locked --version 0.9.3 --features cli
-
-      - name: generate third-party notices
-        run: cargo about generate --locked --config about.toml --output-file THIRD_PARTY_NOTICES.txt about.hbs
-
-      - name: stage artifacts
-        run: |
-          set -euo pipefail
-          mkdir -p dist
-          cp "target/release/bos-settings" "dist/bos-settings-x86_64"
-          strip "dist/bos-settings-x86_64"
-          sha256sum "dist/bos-settings-x86_64" | awk '{print $1}' > "dist/bos-settings-x86_64.sha256"
-          cp "packaging/bos-settings.desktop" dist/
-          cp "LICENSE" dist/
-          cp "bakery.toml" dist/
-          cp "dev-deps.lock.txt" dist/
-          cp "THIRD_PARTY_NOTICES.txt" dist/
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: bos-settings-dev-binaries
-          path: dist/
+  release:
+    uses: Breadway/ci/.github/workflows/release.yml@v5
+    with:
+      track: dev
