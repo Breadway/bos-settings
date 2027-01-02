@@ -1,61 +1,20 @@
 name: check
 
-# lint-pins keeps dependencies on release tags. The build and the tests then use
-# those dependencies' own main, as the dev track does, so that a change across
-# repos can be tried before anything is tagged.
 on:
   pull_request:
-    branches: ['main']
+    branches: [main]
   push:
-    branches: ['feature/**', 'fix/**', 'main']
+    branches: [main]
   workflow_dispatch:
 
 permissions:
   contents: read
+  packages: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   check:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: build prerequisites
-        run: |
-          set -euo pipefail
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq libfontconfig1-dev libfreetype-dev \
-            libxkbcommon-dev libwayland-dev pkg-config
-
-      - uses: dtolnay/rust-toolchain@1.96.0
-        with:
-          components: clippy, rustfmt
-
-      - uses: Swatinem/rust-cache@v2
-
-      - name: clone bread-ecosystem (main)
-        run: |
-          set -euo pipefail
-          ECOSYSTEM_CI_DIR="$(mktemp -d /tmp/bread-ecosystem-check-XXXXXX)"
-          git clone --branch main https://git.breadway.dev/Breadway/bread-ecosystem.git "${ECOSYSTEM_CI_DIR}"
-          echo "ECOSYSTEM_CI_DIR=${ECOSYSTEM_CI_DIR}" >> "$GITHUB_ENV"
-
-      - name: lint git.breadway.dev dependency pins
-        run: bash "${ECOSYSTEM_CI_DIR}/scripts/lint-pins.sh" --root .
-
-      - name: the committed lockfile builds
-        run: cargo check --locked
-
-      - name: resolve dev dependencies to main
-        run: |
-          set -euo pipefail
-          bash "${ECOSYSTEM_CI_DIR}/scripts/dev-deps.sh" --root .
-          rm -rf "${ECOSYSTEM_CI_DIR}"
-
-      - name: fmt
-        run: cargo fmt --all -- --check
-
-      - name: clippy
-        run: cargo clippy --all-targets -- -D warnings
-
-      - name: test
-        run: cargo test
+    uses: Breadway/ci/.github/workflows/check.yml@v5
